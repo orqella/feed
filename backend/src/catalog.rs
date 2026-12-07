@@ -286,6 +286,10 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                     text("topic_id", "Topic ID", false),
                     "Optional PieFed topic filter; use instead of a community.",
                 ),
+                with_help(
+                    text("feed_id", "Feed ID", false),
+                    "Optional PieFed feed filter; use instead of a community.",
+                ),
                 select(
                     "sort",
                     "Sort",

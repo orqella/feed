@@ -11,7 +11,7 @@ Phase 0 is in progress in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
-- [x] Rust workspace with axum, SQLx/SQLite, migrations, token auth.
+- [x] Rust crate with axum, SQLx/SQLite, migrations, token auth.
 - [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
 - [x] UI status page and overview card that tolerate a stopped sidecar.
 - [x] Build/check scripts and CI skeleton.
