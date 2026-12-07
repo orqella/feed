@@ -5,6 +5,25 @@ target system; the implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
+## Contents
+
+1. [Summary](#1-summary)
+2. [Goals and non-goals](#2-goals-and-non-goals)
+3. [Product model](#3-product-model)
+4. [Architecture](#4-architecture)
+5. [Storage](#5-storage)
+6. [Ingestion](#6-ingestion)
+7. [Source adapters](#7-source-adapters)
+8. [Ranking](#8-ranking)
+9. [HTTP API](#9-http-api)
+10. [UI](#10-ui)
+11. [Security and privacy](#11-security-and-privacy)
+12. [Portability and operations](#12-portability-and-operations)
+13. [Failure modes](#13-failure-modes)
+14. [Decisions and alternatives](#14-decisions-and-alternatives)
+15. [Open questions](#15-open-questions)
+16. [References](#16-references)
+
 ## 1. Summary
 
 Feed is a personal, local-first reader for public content. It ingests from
