@@ -601,6 +601,7 @@ Docs: http://opml.org/spec2.opml
 | Nostr | No central API; relay set, event verification, and key management are a separate project | Possible later |
 | Tildes | No documented public API; RSS is limited/uncertain | Check later |
 | Dev.to | Free public API (`/api/articles?tag=...&top=...`), easy to add | Could be a quick adapter |
+| Product Hunt | GraphQL API requires a developer token/OAuth; not anonymous | Authenticated phase |
 | Podcasts | Already covered by RSS enclosures; playback UI is the missing piece | Phase 5 UI |
 | Hacker News comments | Requires recursive item fetching and a comment tree | On-demand later |
 | Lemmy/Mastodon comments | On-demand detail endpoints exist | On-demand later |
