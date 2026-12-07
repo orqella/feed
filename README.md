@@ -9,8 +9,9 @@ iframe. There is no Feed account, cloud service, or telemetry.
 
 > **Status: v0.1.0 design + scaffold.** The Rust sidecar starts, opens and
 > migrates its SQLite store, and serves health/status metadata. Ingestion,
-> reading, and ranking are not implemented yet. The plan is in
-> [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+> reading, and ranking are not implemented yet. The page tab is enabled; the
+> overview card is hidden by default until Phase 1 has real items. The plan is
+> in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 ## Why this shape
 

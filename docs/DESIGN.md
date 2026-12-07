@@ -94,11 +94,13 @@ by canonical URL for display. Grouping must never discard local state.
 
 ### 3.3 Channels
 
-A channel is a saved view with an ordered list of sources and/or filter rules:
+A channel is a saved view with source membership plus filter rules. Source
+membership lives in the `channel_sources` join table; the API accepts a
+`sources` array and maintains the join transactionally. The filter document
+holds everything else:
 
 ```json
 {
-  "sources": ["source-uuid", "source-uuid"],
   "labels": ["ai"],
   "include_tags": ["rust", "systems"],
   "exclude_tags": ["crypto"],
@@ -113,9 +115,9 @@ A channel is a saved view with an ordered list of sources and/or filter rules:
 }
 ```
 
-If `sources` is empty, the channel applies to all enabled sources. Channels
-are cheap rows; the list query applies the filters in SQL and then ranks the
-candidate set. Built-in channels are virtual:
+If `channel_sources` has no rows, the channel applies to all enabled sources.
+Channels are cheap rows; the list query applies the filters in SQL and then
+ranks the candidate set. Built-in channels are virtual:
 
 - **All** — every enabled source, chronological or recommended.
 - **For You** — every enabled source, ranked, with exploration and diversity.
