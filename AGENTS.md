@@ -1,0 +1,84 @@
+# AGENTS
+
+## What this is
+
+An Orqella module. `module.toml` is the contract, `ui/` is the static page
+bundle served in the module iframe, and `backend/` is a Rust sidecar. The UI is
+plain HTML/CSS/JS with no build step. Runtime data lives in `data/` and is
+ignored by git.
+
+Read `docs/DESIGN.md`, `docs/SOURCES.md`, and
+`docs/IMPLEMENTATION_PLAN.md` before changing behavior. The design docs are
+part of the deliverable, not stale commentary.
+
+## Non-negotiables
+
+- The sidecar binds `127.0.0.1:$ORQELLA_MODULE_PORT` and requires
+  `X-Orqella-Module-Token` on every request, including `/health`.
+- Never log the token, authorization headers, or full upstream response
+  bodies. Never put credentials in `module.toml`, git, or the UI.
+- The sidecar runs with `cwd` = module root. Keep mutable state under `data/`.
+  Do not read or write arbitrary host paths.
+- Every outbound URL goes through the safe HTTP client
+  (`backend/src/http_client.rs`): http/https only, no userinfo, private/
+  loopback/link-local address rejection, redirect re-checks, timeouts, and a
+  response-size cap. Do not call `reqwest::get` directly from an adapter.
+- Sanitize untrusted HTML with the allow-list in `backend/src/sanitize.rs`
+  before returning it to the page. The UI must never inject raw upstream HTML.
+- Use SQLx runtime queries and numbered migrations. Do not use compile-time
+  `query!` macros that need a live database. Migrations are forward-only.
+- Keep the module anonymous-first. Do not add auth-required sources without a
+  documented secret-storage design and a user-facing warning.
+- Source adapters must respect declared rate limits and `Retry-After`, send a
+  descriptive User-Agent, and use conditional requests where supported.
+- Do not commit `backend/bin/`, `backend/target/`, `data/`, models, caches, or
+  logs.
+
+## Build and validate
+
+```bash
+./scripts/build-backend.sh
+orqella module check .
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
+```
+
+Install locally with `orqella module dev .`. The `backend` permission is
+sensitive; approve it in Settings → Modules before expecting the page to reach
+the sidecar.
+
+## Backend layout
+
+- `src/main.rs` — environment, logging, pool, migrations, server lifecycle.
+- `src/config.rs` — environment and module config parsing.
+- `src/db.rs` — pool options, migrations, status queries.
+- `src/http.rs` — router, token middleware, handlers, error shape.
+- `src/catalog.rs` — the source-kind catalog returned to the UI.
+- `src/adapters/` — one module per source kind, plus the shared contract.
+- `src/scheduler.rs` — due-source polling, concurrency, backoff.
+- `src/rank.rs` — features, scoring, diversity, explanations.
+- `src/sanitize.rs` — HTML allow-list and link rewriting.
+- `src/http_client.rs` — the only outbound HTTP client.
+
+When adding an adapter, also add its catalog entry, a recorded fixture test, a
+row in `docs/SOURCES.md`, and (if the behavior is non-obvious) a note in the
+design. Do not add a generic "fetch this URL" adapter outside the RSS family.
+
+## UI rules
+
+- Load `/assets/theme.css`, `/assets/module.css`, then `app.css`.
+- Use theme tokens and the shipped primitives. Do not hard-code a palette.
+- Respect `context.theme` / `context.theme_id` for non-CSS decisions.
+- Use `window.orqella.call("backend.request", ...)`; do not invent a bridge or
+  try to read the shell cookie.
+- Handle loading, empty, error, offline/sidecar-stopped, and narrow-screen
+  states. The page must remain useful when the sidecar is not running.
+- Do not add an external JS dependency or a dev server without a deliberate
+  decision recorded in the design.
+
+## Documentation
+
+Update the docs when a contract changes: endpoint, table, source kind, ranking
+signal, permission, packaging step, or retention rule. Keep `module.toml`,
+`README.md`, and `docs/IMPLEMENTATION_PLAN.md` consistent with the code.

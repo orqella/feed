@@ -1,0 +1,385 @@
+# Feed — implementation plan
+
+This plan turns [`DESIGN.md`](DESIGN.md) into milestones. Estimates are
+engineer-days for one person who knows the codebase; they are ranges, not
+commitments. The ordering is deliberate: make ingestion and reading reliable
+before adding recommendation complexity.
+
+## Current status
+
+Phase 0 is in progress in this repository:
+
+- [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
+- [x] README, AGENTS, design, source research, implementation plan.
+- [x] Rust workspace with axum, SQLx/SQLite, migrations, token auth.
+- [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
+- [x] UI status page and overview card that tolerate a stopped sidecar.
+- [x] Build/check scripts and CI skeleton.
+- [ ] Live source adapters (Phase 1).
+- [ ] Reader UI (Phase 1).
+- [ ] Recommendation engine (Phase 4).
+
+The repo is intentionally design-first: the contracts and failure modes are
+written down before the adapters multiply.
+
+## Milestone map
+
+| Milestone | Outcome | Estimate |
+| --- | --- | --- |
+| M0 — Scaffold | Installable module, Rust sidecar, SQLite, status UI | 1–2 d (mostly done) |
+| M1 — Useful reader | HN + Lobsters + RSS, list/reader, source management | 6–10 d |
+| M2 — Social/federated | Bluesky, Mastodon, Lemmy, PieFed | 6–10 d |
+| M3 — Research/gaming | arXiv, HF, Steam, YouTube, GitHub | 4–7 d |
+| M4 — Personalization | Channels, For You, feedback, explanations, eval | 10–15 d |
+| M5 — Release | Packaging, artifacts, polish, docs, index | 5–10 d |
+
+Total: roughly 32–54 engineer-days. A usable private reader is M1; the
+recommendation differentiator lands in M4. Do not start M4 before M1 is stable.
+
+## M0 — Scaffold (1–2 d)
+
+### Deliverables
+
+- [x] `module.toml` with `entry`, `overview`, `node_scope = "hub"`,
+  `permissions = ["backend", "storage"]`, config fields.
+- [x] `backend/` Cargo project: axum, tokio, SQLx SQLite (bundled), chrono,
+  tracing, serde.
+- [x] Environment parsing:
+  `ORQELLA_MODULE_PORT`, `ORQELLA_MODULE_TOKEN`, `ORQELLA_MODULE_CONFIG`,
+  `FEED_DATA_DIR`, `HOME`.
+- [x] SQLite pool with WAL/foreign keys/busy timeout; embedded migrations.
+- [x] Token middleware with constant-time comparison; loopback bind.
+- [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
+- [x] UI page and overview card with loading/empty/error/offline states.
+- [x] `scripts/build-backend.sh`, `scripts/check.sh`, CI workflow.
+- [x] `.gitignore` excludes `data/`, `backend/target/`, `backend/bin/`.
+
+### Acceptance
+
+```bash
+./scripts/build-backend.sh
+orqella module check .
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
+```
+
+- Sidecar starts with a test token, serves `/health`, creates `data/feed.db`,
+  runs migrations, and returns counts.
+- Requests without the token get `401`.
+- `/health` returns 503 if the DB cannot be opened.
+- The page shows a useful "sidecar not running" card when `backend` is not
+  granted or the sidecar is stopped.
+- `orqella module check .` passes.
+
+### Notes
+
+- Verify FTS5 is present in the bundled SQLite build with a smoke test. If a
+  target lacks it, record the fallback in `/api/v1/status`.
+- Do not add `sandbox = false`. The sidecar only needs its own directory and
+  network; test bubblewrap on Linux.
+
+## M1 — Useful reader (6–10 d)
+
+This is the first version worth using daily.
+
+### Backend
+
+- [ ] `SafeClient` (timeouts, size caps, redirect re-checks, private-address
+  rejection, user-agent, `Retry-After`).
+- [ ] `Adapter` trait, registry, typed config validation, catalog metadata.
+- [ ] `hackernews` adapter:
+  - lists: top/new/best/ask/show/jobs;
+  - Algolia front page/search path;
+  - bounded item hydration and deleted/dead handling.
+- [ ] `lobsters` adapter: hottest/newest/tag; JSON primary, RSS fallback.
+- [ ] `rss` adapter: RSS/Atom/JSON Feed via feed-rs; conditional GET; OPML
+  import/export.
+- [ ] Scheduler: due-source polling, per-host limiter, concurrency cap, jitter,
+  exponential backoff, manual refresh lane.
+- [ ] Normalization, canonical URL, dedupe key, FTS write, item upsert.
+- [ ] Retention task + `PRAGMA optimize` + WAL checkpoint.
+- [ ] API: items list/detail/state/interactions/impressions; sources CRUD,
+  test, refresh; status; meta.
+- [ ] Error envelope and request body limit.
+- [ ] Fixture tests for each adapter; integration tests for source CRUD,
+  pagination, read/save/hide, and a mocked scheduler run.
+
+### UI
+
+- [ ] App shell: channel rail, item list, reader pane (desktop); single column
+  with reader sheet (mobile).
+- [ ] Add/edit source modal driven by `/api/v1/meta`.
+- [ ] Source health panel: last success/error, next fetch, item count, refresh.
+- [ ] List states: loading, empty, no sources, source error, sidecar offline.
+- [ ] Read/save/hide actions with optimistic UI; unread counts.
+- [ ] Keyboard: j/k, o/Enter, s, m, h, r, /, Esc.
+- [ ] Overview card: top 3 unread For You/All items + counts, setup link.
+- [ ] Theme tokens, narrow-screen pass.
+
+### Acceptance
+
+- Add HN top, Lobsters hottest, and three RSS feeds in under two minutes.
+- A manual refresh returns new items; a scheduled refresh runs unattended.
+- 500+ items load in under 2 seconds; no duplicate `(source, external_id)`
+  rows; restart preserves state.
+- Read/save/hide survive restart; unread counts update.
+- A failing source does not block other sources; its error is visible.
+- `cargo test`, clippy, fmt, and `orqella module check .` pass.
+- Idle memory < 80 MB with ~5k items.
+
+### Not in M1
+
+- Bluesky/Mastodon/Lemmy/PieFed, arXiv/HF/Steam/YouTube/GitHub.
+- Recommendations beyond a simple chronological/engagement sort.
+- Article extraction, comments, embeddings, MCP.
+
+## M2 — Social and federated (6–10 d)
+
+### Backend
+
+- [ ] `bluesky`: custom feed URI + author feed; cursor; filters; no anonymous
+  search (surface an explanatory error if selected).
+- [ ] `mastodon`: public/tag/trends; instance capability probe; spoiler text;
+  media; rate-limit headers.
+- [ ] `lemmy`: v3 community/instance listings; instance probe; removed/deleted
+  handling; optional NSFW flag.
+- [ ] `piefed`: alpha post/list; community/topic/feed; separate config and
+  tolerant parsing.
+- [ ] Per-host limiters for instances; auth error classification
+  (`needs_attention`, no fast retry).
+- [ ] Source test endpoint returns a sample item and warnings for each kind.
+- [ ] Fixture tests for all four; a recorded "field moved" test that returns a
+  warning instead of crashing.
+
+### UI
+
+- [ ] Kind-specific field forms for instance/community/hashtag/feed URI.
+- [ ] "Needs attention" badge and edit flow for auth/instance errors.
+- [ ] Spoiler/content-warning disclosure.
+- [ ] Source labels for channels (e.g., `fediverse`, `ai`).
+
+### Acceptance
+
+- Add one source of each kind and fetch at least one page.
+- 429/`Retry-After` is honored; logs show the wait, not a retry storm.
+- A disabled public timeline or auth-required instance produces a clear,
+  actionable error; no credential prompt in v1.
+- No source-specific token or header appears in logs.
+- All fixtures pass offline; live smoke test is manual and optional.
+
+## M3 — Research and gaming (4–7 d)
+
+### Backend
+
+- [ ] `arxiv`: query builder, Atom parsing, 3-second delay, 24h schedule,
+  attribution string.
+- [ ] `huggingface`: models/datasets/spaces trending + daily papers; mode
+  select; page size; optional blog RSS via the RSS adapter.
+- [ ] `steam`: app ID, feed filters, `contents` normalization, RSS fallback.
+- [ ] `youtube`: handle/URL to channel id resolution, channel RSS, 15-item
+  limit, graceful failure.
+- [ ] `github`: releases/tags/commits Atom, conditional GET, public repos only.
+- [ ] Cross-source dedupe hints: arXiv id and canonical URL.
+- [ ] Fixture tests and a "source removed/renamed" test for each.
+
+### UI
+
+- [ ] Add-source presets for arXiv categories, HF modes, Steam app IDs, YouTube
+  channel, GitHub repo.
+- [ ] "Research" and "Gaming" starter packs (opt-in, editable).
+- [ ] App ID/channel/repo helper text and validation.
+
+### Acceptance
+
+- arXiv fetch respects the 3-second delay and does not poll more than daily.
+- HF models/datasets/spaces/papers each return items; daily papers dedupe
+  against arXiv by id.
+- Steam app 440 returns news; YouTube Fireship-style channel resolves and
+  returns 15 videos; GitHub releases Atom returns entries.
+- Failures are isolated per source and visible in the health panel.
+
+## M4 — Personalization (10–15 d)
+
+### Channels
+
+- [ ] Channel CRUD, reorder, source membership, labels, include/exclude tags
+  and keywords, authors/domains/languages, media, max age, sort.
+- [ ] Live preview count in the editor.
+- [ ] Built-in All/For You/Saved; user channels in the rail.
+- [ ] Channel-filtered unread counts, cached for 30s.
+
+### Ranking v1
+
+- [ ] Candidate query with hard filters and a 5k cap.
+- [ ] Deterministic features: freshness, engagement, channel match, seen/read
+  penalties, source/kind/tag/author/domain affinity.
+- [ ] Hand-tuned score with unit tests and normalization.
+- [ ] Diversity caps (2/source, 2/author, 3/domain per 20) with relaxation.
+- [ ] Exploration slot (1 in 20) with an explanation label.
+- [ ] `why` endpoint and "Why this?" UI.
+- [ ] Save/hide/more/less interactions update state immediately.
+
+### Online learning
+
+- [ ] `interest_weights` load/update, bias, blend with prior, clamp.
+- [ ] Feature extraction from item/source metadata.
+- [ ] Logistic update on save/open-with-dwell/hide/more/less; weak skip.
+- [ ] 180-day lazy half-life; reset endpoint and UI.
+- [ ] "Based on N interactions" indicator.
+- [ ] Offline replay harness (`feed-server eval` or test binary) comparing
+  chronological, engagement, and learned ranking (nDCG@20, precision@10,
+  recall@50, AUC, diversity, coverage).
+- [ ] A deterministic seed for replay tests.
+
+### Optional embeddings (spike, only if needed)
+
+- [ ] `fastembed` behind a feature flag; model download to `data/models/`.
+- [ ] Embed title+summary; store f32/int8; cosine over top 2k candidates.
+- [ ] Offline comparison: does it improve nDCG over tags/BM25? If not, drop it.
+- [ ] UI shows model status/size and an off switch.
+
+### Acceptance
+
+- For You beats a chronological baseline on the user's replay set (or the
+  feature is disabled by default and the result is documented).
+- Every recommended item has a readable explanation; reset restores the
+  hand-tuned behavior.
+- Hide/mute/less-like takes effect on the next list load.
+- Top 20 has no more than the caps; exploration is present but not disruptive.
+- Ranking p95 < 100 ms for 5k candidates at 50k items.
+- Unit tests cover feature extraction, blending, clamping, diversity, and
+  reset.
+
+## M5 — Release and polish (5–10 d)
+
+### Packaging
+
+- [ ] Release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`).
+- [ ] Build matrix: linux-x86_64, linux-aarch64, macos-x86_64,
+  macos-aarch64, windows-x86_64.
+- [ ] GitHub Actions: fmt, clippy, test, build, upload artifacts, SHA-256.
+- [ ] `[[backend.artifacts]]` entries for each platform; verify checksums.
+- [ ] `orqella module sign`; trust instructions; module index entry.
+- [ ] Clean-machine install test: no Rust, Python, or system SQLite required.
+
+### Product polish
+
+- [ ] Reader mode (opt-in) with the safe client, size cap, readability
+  extraction, and a clear privacy note.
+- [ ] On-demand comments for HN/Lemmy/Mastodon (read-only) if time allows.
+- [ ] OPML import/export UI; JSON export/import.
+- [ ] Backup/restore doc and `VACUUM INTO` export.
+- [ ] Retention settings UI (config field already exists).
+- [ ] Accessibility pass: focus, labels, contrast, reduced motion, screen
+  reader basics.
+- [ ] Mobile QA: 360–430 px widths, reader sheet, keyboard-less flows.
+- [ ] Error copy pass; no raw upstream HTML or token in errors.
+- [ ] Performance check at 50k items and 100 days.
+
+### Documentation
+
+- [ ] Update README with screenshots and a 5-minute first-run guide.
+- [ ] Refresh `docs/SOURCES.md` against live endpoints.
+- [ ] Add an About/privacy panel in the UI.
+- [ ] Add a `CHANGELOG.md` if the release cadence warrants it.
+- [ ] Record the final decision points in `DESIGN.md` (hub scope, embeddings,
+  auth, retention).
+
+### Acceptance
+
+- Fresh Linux install works from the signed artifact with no toolchain.
+- macOS and Windows artifacts start and open the DB (manual check; document
+  any code-signing caveats).
+- Backup/restore round-trips a 10k-item DB.
+- Upgrade from v0.1.0 runs migrations and preserves read/saved state.
+- `orqella module check .`, clippy, fmt, tests, and a clean-machine install
+  pass.
+- No telemetry, no unconfigured network calls, no secrets in logs.
+
+## Suggested two-week sequence
+
+If the goal is a usable private reader quickly:
+
+1. **Day 1:** Finish M0; verify FTS5, token auth, sandbox start.
+2. **Days 2–4:** `SafeClient`, adapter trait, HN + Lobsters + RSS, database
+   upsert, scheduler.
+3. **Days 5–7:** Items/sources API, list/reader UI, add-source form, health
+   panel.
+4. **Days 8–9:** Retention, error states, keyboard, mobile, tests.
+5. **Day 10:** Install, use it for a day, fix the top three annoyances.
+6. Then decide whether M2 or M3 is more valuable before M4. Do not start the
+   ranker with fewer than a few hundred interactions.
+
+## Test strategy
+
+### Unit
+
+- Adapter parsing from fixtures (JSON, Atom, RSS, JSON Feed).
+- Canonical URL and dedupe rules (utm, fragments, http→https, case).
+- HTML sanitization (script, event handler, javascript/data URLs, iframes).
+- SSRF guard (private, loopback, link-local, IPv6, redirects, userinfo).
+- Scheduler backoff/jitter and rate-limit arithmetic.
+- Ranker: feature extraction, normalization, blending, clamping, diversity,
+  exploration bounds, reset.
+
+### Integration
+
+- SQLx migrations on an empty and previous-schema DB.
+- Axum `oneshot` requests: auth, CRUD, pagination, errors, body limits.
+- `wiremock` upstream: conditional GET, 304, 429 + Retry-After, 5xx, malformed
+  payloads.
+- A scheduler run against two mocked sources with different intervals and a
+  shared host.
+- Retention/prune with saved items and FTS cleanup.
+
+### Manual
+
+- Add each source kind against a live instance, then disable it.
+- Leave the module running for 48 hours; check for leaks, duplicate items,
+  rate-limit errors, and DB growth.
+- Phone at 390 px; desktop at 1440 px; both built-in light and dark themes.
+- Stop the sidecar and confirm the page/overview degrade gracefully.
+- Restore a backup on a clean install.
+
+### CI
+
+- Linux: fmt, clippy `-D warnings`, tests, `orqella module check` if the CLI is
+  available.
+- Build artifacts on tags/`workflow_dispatch`, not every push, to conserve
+  Actions minutes (matching the org's current CI policy).
+- No live API calls in CI. A separate manual smoke workflow can hit public
+  endpoints and report differences.
+
+## Risks and mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+| --- | --- | --- | --- |
+| Source API drift | Medium | Broken adapter | Fixtures, tolerant parsing, per-source health, quick releases |
+| Rate limiting/blocking | Medium | Missing items | Conservative intervals, per-host limiter, Retry-After, user-agent |
+| SSRF/HTML XSS | Low but severe | Local compromise | Single safe client, allow-list sanitizer, tests, no raw HTML |
+| SQLite WAL on network drives | Low | Corruption | Data stays in the local module dir; document no network shares |
+| FTS5 unavailable on a target | Low | Search degraded | Build smoke test, LIKE fallback, status warning |
+| Recommendation cold start | High | "For You" feels random | Blend with priors, exploration, channels, easy reset |
+| Filter bubble | Medium | Narrow reading | Diversity caps, exploration, source/tag mute controls |
+| Model download size (optional) | Medium | First-run friction | Off by default, separate feature, visible size |
+| macOS/Windows signing | Medium | Install friction | Sign/notarize in release; document Gatekeeper/SmartScreen |
+| Module binary size | Low | Install size | Strip/LTO; optional musl; measure each release |
+| Auth scope creep | Medium | Secrets risk | Anonymous-first; dedicated secret design before adding auth |
+| Legal/ToS changes | Low | Source removal | Per-source terms links; removable adapters; no scraping |
+| Backup inconsistency | Medium | Data loss | `VACUUM INTO`, checkpoint, stop-sidecar guidance |
+
+## Definition of done for v1.0
+
+- A new user can install, add three sources, read, save, and hide items
+  without reading documentation.
+- Unattended ingestion runs for a week with no duplicate items and visible
+  source health.
+- For You is explainable, resettable, diverse, and measurably better than
+  chronological on the user's own replay set.
+- All data is in one portable SQLite file; export/import and backup/restore
+  work.
+- No runtime dependencies beyond the Orqella daemon and the signed binary.
+- `orqella module check .`, fmt, clippy, tests, and a clean-machine install
+  pass.
+- The docs match the code; the source catalog is current.

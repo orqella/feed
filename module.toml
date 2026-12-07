@@ -1,0 +1,78 @@
+schema = 1
+id = "feed"
+name = "Feed"
+version = "0.1.0"
+api_version = "1"
+description = "A local-first feed reader and personal recommender for free public sources."
+entry = "ui/index.html"
+overview = "ui/overview.html"
+# The card is built but stays off the default dashboard until the reader has
+# real items. Flip this to true when Phase 1 lands.
+overview_default = false
+page_default = true
+icon = "ui/icon.svg"
+node_scope = "hub"
+permissions = ["backend", "storage"]
+
+[ui]
+overview_width = 2
+overview_height = 3
+
+[backend]
+kind = "sidecar"
+command = ["backend/bin/feed-server"]
+health_path = "/health"
+ready_timeout_ms = 15000
+
+# Release builds add one [[backend.artifacts]] entry per platform with a direct
+# URL and SHA-256 (or a module-relative path). See docs/IMPLEMENTATION_PLAN.md.
+# [[backend.artifacts]]
+# platform = "linux-x86_64"
+# url = "https://example.com/feed-server-linux-x86_64"
+# sha256 = "..."
+
+[[config.fields]]
+key = "default_refresh_minutes"
+type = "number"
+label = "Default refresh interval"
+default = 15
+min = 5
+max = 240
+step = 5
+help = "Starting interval for new sources. Each source can override it."
+
+[[config.fields]]
+key = "retention_days"
+type = "number"
+label = "Keep items for (days)"
+default = 90
+min = 7
+max = 365
+step = 1
+help = "Saved items are kept until you remove them. Raw API payloads are pruned sooner."
+
+[[config.fields]]
+key = "recommendations"
+type = "boolean"
+label = "Personal recommendations"
+default = true
+help = "Rank the For You view from local reading, saving, and hiding signals."
+
+[[config.fields]]
+key = "load_remote_images"
+type = "boolean"
+label = "Load images from source sites"
+default = false
+help = "Off keeps your IP address away from third-party image hosts. Links still open normally."
+
+[[config.fields]]
+key = "log_level"
+type = "select"
+label = "Log level"
+default = "info"
+options = [
+  { value = "error", label = "Error" },
+  { value = "warn", label = "Warn" },
+  { value = "info", label = "Info" },
+  { value = "debug", label = "Debug" },
+]

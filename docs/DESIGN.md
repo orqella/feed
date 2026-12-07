@@ -1,0 +1,1055 @@
+# Feed — design
+
+Status: v0.1.0, design accepted for scaffolding. This document describes the
+target system; the implementation plan is in
+[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
+in [`SOURCES.md`](SOURCES.md).
+
+## 1. Summary
+
+Feed is a personal, local-first reader for public content. It ingests from
+free, documented APIs and feeds, normalizes everything into one item model,
+stores it in a single SQLite file, and presents a reader plus an explainable
+recommendation view. It is an Orqella module with a Rust sidecar; there is no
+Feed server, account, or cloud dependency.
+
+The product has three layers:
+
+1. **Sources** — one configured endpoint each (an HN list, a Lemmy community,
+   an arXiv query, an RSS URL, and so on).
+2. **Channels** — user-defined views that combine sources and filters
+   ("Rust", "AI research", "Gaming"). Built-in views are All, For You, and
+   Saved.
+3. **Ranking** — deterministic channel filters plus a transparent, locally
+   learned score. The user can always see why an item was ranked, hide or mute
+   signals, and reset the model.
+
+The first usable version is deliberately small: Hacker News, Lobsters, and
+generic RSS, with a list/reader UI. The federated, research, and gaming
+adapters follow once the storage, scheduler, and reader are reliable.
+
+## 2. Goals and non-goals
+
+### Goals
+
+- Read public content from a broad set of free sources without an account.
+- One portable data file; no external database, broker, or model service.
+- Reliable unattended ingestion: conditional requests, rate limits, backoff,
+  per-source health, and no duplicate items.
+- A reader that is fast on 50k items and useful on a phone.
+- Personal ranking that is explainable, local, and easy to reset.
+- A module that installs from a signed release with no runtime toolchain.
+
+### Non-goals (v1)
+
+- Posting, replying, voting, or any write-back to source platforms.
+- Reading private/authenticated timelines. Anonymous public access only.
+- Full-text article extraction by default. Reader mode is an opt-in later
+  feature because it introduces SSRF and copyright questions.
+- Multi-user accounts or sync between Feed installations. Orqella machine
+  access is the only sharing mechanism.
+- A hosted recommendation service or cross-user collaborative filtering.
+- A general-purpose RSS-to-everything automation engine.
+
+## 3. Product model
+
+### 3.1 Sources
+
+A source is one configured ingestion endpoint. The user adds it from a
+kind-specific form generated from the adapter catalog.
+
+Examples:
+
+| Kind | One source is... |
+| --- | --- |
+| `hackernews` | a list: top, new, best, ask, show, jobs, or a search query |
+| `lobsters` | hottest, newest, or a tag |
+| `rss` | one feed URL (RSS, Atom, or JSON Feed) |
+| `bluesky` | a custom feed AT-URI, or one author's feed |
+| `mastodon` | an instance plus a hashtag, public timeline, or trends |
+| `lemmy` | an instance plus a community (or an instance-wide listing) |
+| `piefed` | a PieFed instance plus a community/topic/feed |
+| `steam` | one app ID |
+| `arxiv` | one search query or category set |
+| `huggingface` | trending models, datasets, spaces, or daily papers |
+| `youtube` | one channel |
+| `github` | one repository plus releases, tags, or commits |
+
+Sources have a user-editable name, labels (for channel rules), an interval, an
+enabled flag, and health state. A source can be paused without deleting its
+items.
+
+### 3.2 Items
+
+An item is a normalized row from one source. It keeps:
+
+- stable identity: `(source_id, external_id)` plus a canonical URL;
+- display data: title, author, published time, summary, sanitized content,
+  language, tags, media, score/comments if the source exposes them;
+- local state: read, saved, hidden, seen count, last shown, dwell;
+- provenance: the original URL, source kind, and a raw payload for debugging.
+
+Cross-posted links (the same article submitted to HN and Lobsters) are grouped
+by canonical URL for display. Grouping must never discard local state.
+
+### 3.3 Channels
+
+A channel is a saved view with an ordered list of sources and/or filter rules:
+
+```json
+{
+  "sources": ["source-uuid", "source-uuid"],
+  "labels": ["ai"],
+  "include_tags": ["rust", "systems"],
+  "exclude_tags": ["crypto"],
+  "include_keywords": ["compiler"],
+  "exclude_keywords": ["hiring"],
+  "authors": [],
+  "domains": [],
+  "languages": ["en"],
+  "media": "any",
+  "max_age_hours": 168,
+  "sort": "recommended"
+}
+```
+
+If `sources` is empty, the channel applies to all enabled sources. Channels
+are cheap rows; the list query applies the filters in SQL and then ranks the
+candidate set. Built-in channels are virtual:
+
+- **All** — every enabled source, chronological or recommended.
+- **For You** — every enabled source, ranked, with exploration and diversity.
+- **Saved** — items with `saved_at`, independent of source health.
+
+A channel is not a folder. The same item can appear in several channels, and
+read/saved state is global.
+
+### 3.4 First run
+
+The page starts with no sources and a short explanation. The user can add a
+source, import OPML, or choose a starter pack (Tech news, AI research,
+Fediverse, Gaming). Starter packs are opt-in; nothing is fetched before the
+user adds a source. Each pack is a list of pre-filled source forms that the
+user can edit before saving.
+
+## 4. Architecture
+
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│ Orqella shell                                                      │
+│  module page (opaque-origin iframe)                                │
+│    window.orqella.call("backend.request", { method, path, body })  │
+└───────────────────────────────┬────────────────────────────────────┘
+                                │ daemon adds X-Orqella-Module-Token
+┌───────────────────────────────▼────────────────────────────────────┐
+│ feed-server (Rust, 127.0.0.1:$ORQELLA_MODULE_PORT)                 │
+│                                                                    │
+│  axum router ── token middleware ── JSON handlers                  │
+│       │                                                            │
+│       ├── reader/query service ── SQLite (data/feed.db, WAL, FTS5) │
+│       ├── channel service ────────┘                                │
+│       ├── ranker ──────────────── interest_weights, interactions   │
+│       └── scheduler ── adapter registry ── safe HTTP client        │
+│                              │                                     │
+│                              ▼                                     │
+│                     free public APIs / feeds                       │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+### Why a sidecar
+
+The host APIs cannot run a scheduler, keep a database, or fetch arbitrary
+public APIs. A sidecar is the supported Orqella mechanism for real server-side
+work. It runs as the logged-in user, is sandboxed by default, and is started
+and stopped with the module.
+
+### Why Rust
+
+- Ingestion is concurrent and long-running, with per-host rate limits and
+  backoff. Tokio fits naturally.
+- A single binary with bundled SQLite avoids Python venvs, system packages, and
+  version drift.
+- The data path is hot; Rust keeps memory predictable on a 50k-item store.
+- The same code can later expose MCP tools or a CLI without a second runtime.
+
+The cost is a slower first build and a per-platform release matrix. That is
+acceptable for a data-heavy first-party module.
+
+### Why SQLite
+
+- One file, transactional, WAL, FTS5, JSON functions, excellent tooling.
+- Bundled into the binary (`libsqlite3-sys` via SQLx), so no system SQLite
+  dependency.
+- Handles this workload (one user, 10–50 sources, 5k–50k items) without
+  tuning.
+- A key-value store would push filtering, pagination, counts, and full-text
+  search into application code. SQLite is the smaller total system.
+
+## 5. Storage
+
+### 5.1 Location and durability
+
+- Database: `<module>/data/feed.db`.
+- `FEED_DATA_DIR` overrides the directory for tests and local experiments.
+- `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`,
+  `synchronous=NORMAL`.
+- The directory is created with user-only permissions where the platform
+  supports it; the DB file is not encrypted. Document full-disk encryption as
+  the protection for reading history.
+- A consistent export uses `VACUUM INTO`, not a raw copy of the live DB. Orqella
+  backups include the module data directory; a WAL checkpoint before a backup is
+  recommended, and the export endpoint is the safe path.
+
+### 5.2 Schema (v1 target)
+
+IDs are UUID v7 text (sortable, no coordination). Timestamps are RFC 3339 UTC
+text for readability and lexicographic ordering. All foreign keys cascade on
+delete except where noted.
+
+```sql
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE sources (
+  id                    TEXT PRIMARY KEY,
+  kind                  TEXT NOT NULL,
+  name                  TEXT NOT NULL,
+  config_json           TEXT NOT NULL,
+  labels_json           TEXT NOT NULL DEFAULT '[]',
+  enabled               INTEGER NOT NULL DEFAULT 1,
+  interval_seconds      INTEGER NOT NULL,
+  next_fetch_at         TEXT,
+  etag                  TEXT,
+  last_modified         TEXT,
+  cursor_json           TEXT,
+  last_fetch_at         TEXT,
+  last_success_at       TEXT,
+  last_error            TEXT,
+  consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+);
+
+CREATE TABLE items (
+  id             TEXT PRIMARY KEY,
+  source_id      TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  external_id    TEXT NOT NULL,
+  url            TEXT,
+  canonical_url  TEXT,
+  dedupe_key     TEXT,
+  title          TEXT NOT NULL,
+  author         TEXT,
+  author_url     TEXT,
+  published_at   TEXT,
+  fetched_at     TEXT NOT NULL,
+  summary_html   TEXT,
+  content_html   TEXT,
+  content_text   TEXT,
+  language       TEXT,
+  tags_json      TEXT NOT NULL DEFAULT '[]',
+  media_json     TEXT NOT NULL DEFAULT '[]',
+  score          REAL,
+  comments_count INTEGER,
+  raw_json       TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  UNIQUE (source_id, external_id)
+);
+
+CREATE INDEX items_published_idx ON items (published_at DESC);
+CREATE INDEX items_source_idx    ON items (source_id, published_at DESC);
+CREATE INDEX items_canonical_idx ON items (canonical_url);
+CREATE INDEX items_dedupe_idx    ON items (dedupe_key);
+
+CREATE TABLE item_state (
+  item_id      TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  read_at      TEXT,
+  saved_at     TEXT,
+  hidden_at    TEXT,
+  seen_count   INTEGER NOT NULL DEFAULT 0,
+  last_shown_at TEXT,
+  dwell_ms     INTEGER NOT NULL DEFAULT 0,
+  updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE channels (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  filter_json TEXT NOT NULL,
+  sort        TEXT NOT NULL DEFAULT 'recommended',
+  position    INTEGER NOT NULL DEFAULT 0,
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE channel_sources (
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  PRIMARY KEY (channel_id, source_id)
+);
+
+CREATE TABLE interactions (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id   TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  kind      TEXT NOT NULL,
+  value     REAL NOT NULL DEFAULT 1,
+  surface   TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE interest_weights (
+  feature    TEXT PRIMARY KEY,
+  weight     REAL NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE embeddings (
+  item_id    TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  model      TEXT NOT NULL,
+  dim        INTEGER NOT NULL,
+  vector     BLOB NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE fetch_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id    TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  started_at   TEXT NOT NULL,
+  finished_at  TEXT,
+  status       TEXT NOT NULL,
+  http_status  INTEGER,
+  items_seen   INTEGER NOT NULL DEFAULT 0,
+  items_new    INTEGER NOT NULL DEFAULT 0,
+  error        TEXT,
+  duration_ms  INTEGER
+);
+```
+
+Search uses FTS5 when available:
+
+```sql
+CREATE VIRTUAL TABLE items_fts USING fts5(
+  item_id UNINDEXED,
+  title,
+  body,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+```
+
+The application writes items and their FTS row in one transaction. A build
+smoke test checks `CREATE VIRTUAL TABLE ... USING fts5`; if a platform binary
+lacks FTS5, the query layer falls back to indexed `LIKE` and records a warning
+in `/api/v1/status`. This is a portability hedge, not the expected path.
+
+### 5.3 Retention
+
+| Data | Default | Rule |
+| --- | --- | --- |
+| Items | 90 days | Deleted unless saved; configurable 7–365 days |
+| Raw source payloads | 7 days | Nulled before the item is deleted |
+| `fetch_runs` | 30 days | Aggregated status remains in `sources` |
+| Interactions | 365 days | Learned weights persist; raw rows age out |
+| Saved items | forever | Explicit unsave makes them eligible again |
+| Embeddings | item lifetime | Deleted with the item |
+
+A daily maintenance task prunes, runs `PRAGMA optimize`, and checkpoints WAL.
+`VACUUM` runs when free pages exceed 10% of the file, at most monthly.
+
+### 5.4 Migrations
+
+- SQLx numbered migrations in `backend/migrations/`.
+- Forward-only. Every migration must work on a DB created by the previous
+  release, not just on an empty database.
+- A pre-migration copy (`feed.db.pre-<version>`) is made before any migration
+  that drops or rewrites data. Normal schema additions do not need a copy.
+- The `meta` table stores an installation ID and the last maintenance/export
+  timestamps; SQLx's `_sqlx_migrations` table is the schema authority.
+
+## 6. Ingestion
+
+### 6.1 Adapter contract
+
+```rust
+#[async_trait]
+pub trait Adapter: Send + Sync {
+    fn kind(&self) -> &'static str;
+    fn meta(&self) -> SourceKindMeta;
+    fn validate(&self, config: &serde_json::Value) -> Result<ValidatedConfig, AdapterError>;
+
+    async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError>;
+}
+
+pub struct FetchResult {
+    pub items: Vec<NormalizedItem>,
+    pub next_cursor: Option<serde_json::Value>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub not_modified: bool,
+    pub warnings: Vec<String>,
+}
+```
+
+`FetchContext` supplies the safe HTTP client, the source row and validated
+config, the stored cursor/ETag/Last-Modified, the clock, and a per-host limiter.
+Adapters never construct their own client and never write to the database.
+
+`SourceKindMeta` is the catalog entry the UI uses to render the add/edit form:
+
+```json
+{
+  "kind": "lemmy",
+  "label": "Lemmy",
+  "description": "A Lemmy community or instance listing.",
+  "auth": "none",
+  "fields": [
+    { "key": "instance", "type": "text", "label": "Instance", "required": true,
+      "placeholder": "lemmy.world" },
+    { "key": "community", "type": "text", "label": "Community", "required": true,
+      "placeholder": "technology" },
+    { "key": "sort", "type": "select", "label": "Sort", "default": "Hot",
+      "options": ["Hot", "New", "TopDay", "TopWeek", "Active"] }
+  ],
+  "default_interval_seconds": 900,
+  "min_interval_seconds": 300,
+  "docs": "https://join-lemmy.org/api/main"
+}
+```
+
+The field schema is UI metadata only. The adapter validates its own typed
+config with serde; the backend never trusts client JSON without that step.
+
+`AdapterError` has explicit classes because the scheduler reacts differently:
+
+| Class | Example | Behavior |
+| --- | --- | --- |
+| `Transient` | timeout, connection reset, 5xx | Backoff with jitter; retry |
+| `RateLimited` | 429, `Retry-After` | Wait at least the advertised delay |
+| `Auth` | 401/403 on an auth-required mode | Mark `needs_attention`; do not retry fast |
+| `InvalidConfig` | bad instance/URL/query | Disable scheduling until edited |
+| `Parse` | unexpected shape/version | Backoff; surface a warning with the source |
+| `Permanent` | 404 for a removed community | Backoff long; UI offers edit/remove |
+
+### 6.2 Safe HTTP client
+
+All egress uses one `SafeClient` wrapper around reqwest:
+
+- `http`/`https` only; reject URLs with userinfo or non-http schemes.
+- Resolve the host, reject loopback, private, link-local, multicast,
+  unspecified, and cloud-metadata ranges (IPv4 and IPv6), then pin the resolved
+  address for the request to prevent DNS rebinding.
+- Manual redirects (max 5), re-checking every hop with the same rules.
+- Connect timeout 10s, total timeout 30s, response cap 10 MB (2 MB for JSON
+  APIs, configurable per adapter), `Content-Encoding` support.
+- A descriptive User-Agent with the module version and a project URL; no
+  secrets.
+- No automatic retries for non-idempotent requests. Feed/API reads are
+  idempotent and may retry twice with jitter for transient errors.
+- Honor `Retry-After` and per-host rate-limit headers.
+- rustls with a bundled root store, so the binary does not depend on a system
+  OpenSSL or CA layout.
+
+The same client is used for user-supplied RSS URLs, which is why the private
+address rejection is mandatory. This protects local Orqella services, the
+machine's metadata endpoint, and the user's LAN.
+
+### 6.3 Scheduler
+
+- A single scheduler task wakes every 15s and selects due sources:
+  `enabled = 1 AND (next_fetch_at IS NULL OR next_fetch_at <= now)`.
+- At most 4 fetches run concurrently; each host has its own limiter so one
+  instance cannot monopolize the pool.
+- Jitter is added to every interval (±10%) so a restart does not synchronize
+  every source.
+- Each run is recorded in `fetch_runs`. Success updates `last_success_at`;
+  failure sets `last_error`, increments `consecutive_failures`, and computes
+  `next_fetch_at` with exponential backoff (5m, 15m, 1h, 6h, capped at 24h).
+- Manual refresh bypasses the schedule but not the per-host limiter; it uses a
+  separate "user requested" lane so it is not blocked behind a long backoff.
+- Shutdown cancels in-flight fetches and checkpoints WAL. A source run is
+  atomic at the item level; a crash may lose a partial page but never corrupt
+  the store.
+
+### 6.4 Fetch lifecycle
+
+1. Acquire the source lock (skip if a run is already in flight).
+2. Send a conditional request (`If-None-Match`, `If-Modified-Since`) when the
+   adapter supports it. A 304 updates `last_fetch_at` and finishes.
+3. Parse the response into `NormalizedItem`s. Stop at the adapter's item cap
+   (default 100 per run) or when a cursor is exhausted.
+4. In one transaction:
+   - upsert by `(source_id, external_id)`, updating mutable fields (score,
+     comments, title, summary) but never local state;
+   - insert new state rows with `read_at = NULL`;
+   - compute `canonical_url` and `dedupe_key`;
+   - update the FTS row;
+   - update cursor, ETag, last-modified, and source health.
+5. Commit, then update the scheduler's next-fetch time.
+
+If a page yields no new items and the adapter is cursor-based, the adapter may
+stop after the first page; if it is a "top N" list, it refreshes scores for the
+known items and stops.
+
+### 6.5 Normalization rules
+
+- Titles: strip HTML tags, collapse whitespace, trim, cap at 500 characters.
+- Authors: display name where available; keep the profile URL separately.
+- Published time: source timestamp; fall back to fetched time. Store UTC.
+- Summary: sanitized HTML (limited tags) plus a plain-text version for search
+  and ranking.
+- Content: only what the source provides. No article fetch in v1.
+- Tags: source tags plus adapter-derived labels (e.g., arXiv category, Steam
+  feed name, GitHub repo).
+- Media: image/video URLs and alt text; no bytes are stored.
+- Dedupe:
+  - `canonical_url`: lowercase scheme/host, strip `utm_*`, `fbclid`, `gclid`,
+    fragment, default ports, and common tracking parameters; resolve `http` to
+    `https` for comparison only.
+  - `dedupe_key`: canonical URL when present; otherwise a normalized
+    title+domain hash.
+  - Cross-source groups are computed at query time by `dedupe_key`; the reader
+    shows one primary item and "also on" badges. Saved/read state applies to
+    the primary item; the API can return group members.
+
+### 6.6 Rate limits and politeness
+
+| Source | Default interval | Constraint |
+| --- | --- | --- |
+| Hacker News | 5 min | Cap item lookups per run; Algolia for lists |
+| Lobsters | 10 min | One request per configured feed |
+| RSS | 30 min | Conditional GET; honor `Retry-After` |
+| Bluesky | 10 min | Public AppView per-IP limits; conservative |
+| Mastodon | 15 min | 300 requests / 5 min per IP; honor headers |
+| Lemmy | 15 min | Per-instance; one community per source |
+| PieFed | 15 min | Per-instance; conservative |
+| Steam | 30 min | One request per app |
+| arXiv | 24 h | 3 s between calls; once/day per query |
+| Hugging Face | 60 min | Public Hub API; conservative |
+| YouTube | 60 min | Channel RSS; one request |
+| GitHub | 60 min | Atom feeds; conditional GET |
+
+Adapters can declare a higher minimum; the scheduler never goes below it. The
+UI shows the effective interval and the next run.
+
+## 7. Source adapters
+
+The per-source endpoint details, auth requirements, quotas, and caveats are in
+[`SOURCES.md`](SOURCES.md). The build order is:
+
+1. `hackernews`, `lobsters`, `rss` (MVP)
+2. `bluesky`, `mastodon`, `lemmy`, `piefed` (federated/social)
+3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
+4. `opml` import/export (not an ingestion adapter; a source-management tool)
+
+Each adapter is a separate module with its own config struct, fixture tests,
+and rate-limit declaration. A new source kind must not add fields to the
+`sources` table; it belongs in `config_json` and the catalog.
+
+## 8. Ranking
+
+### 8.1 Philosophy
+
+Feed is not trying to maximize engagement. The goal is "show me the items I
+would have chosen to read, without hiding the rest." The ranker is therefore:
+
+- **Transparent**: every score decomposes into named features.
+- **Reversible**: reset interests, mute a source/tag/author, switch to
+  chronological.
+- **Diverse**: caps per source/author/domain and an exploration budget.
+- **Local**: no behavioral data leaves the machine.
+
+### 8.2 Candidate set
+
+For a channel, the SQL query applies hard filters:
+
+- enabled sources, channel membership/labels;
+- not hidden;
+- published/fetched within `max_age_hours` (default 14 days for For You);
+- include/exclude tags, keywords, authors, domains, languages, media;
+- optional unread-only.
+
+The candidate set is capped at 5,000 items (most recent first) before ranking.
+At 50k items this is a few milliseconds of indexed work.
+
+### 8.3 Features
+
+Deterministic features are computed from the item and its source:
+
+| Feature | Meaning |
+| --- | --- |
+| `freshness` | exponential decay by source half-life |
+| `engagement` | `log1p(score) + log1p(comments)`, normalized per source |
+| `source_affinity` | learned weight for `source:<id>` |
+| `kind_affinity` | learned weight for `kind:<kind>` |
+| `tag_affinity` | mean learned weight for the item's tags |
+| `author_affinity` | learned weight for `author:<name>` |
+| `domain_affinity` | learned weight for `domain:<host>` |
+| `channel_match` | boost for explicit channel sources/labels |
+| `seen_penalty` | `min(seen_count, 5) * w_seen` without an open |
+| `read_penalty` | large negative for already read, unless "show read" |
+| `saved_boost` | saved items sort first in Saved, not in For You |
+| `exploration` | small random jitter for exploration candidates |
+
+Freshness half-lives are source-specific: news 6h, social 12h, blogs 3d,
+research 3d, releases 7d, games 7d. These are priors, not hard rules.
+
+### 8.4 Score v1 (hand-tuned)
+
+```text
+base = 0.45 * freshness
+     + 0.20 * engagement
+     + 0.15 * channel_match
+     + 0.10 * (tag_affinity + author_affinity + domain_affinity) / 3
+     + 0.10 * (source_affinity + kind_affinity) / 2
+     - 0.15 * seen_penalty
+     - 0.50 * read_penalty
+```
+
+Weights are configurable in the ranker module and covered by unit tests.
+Values are normalized to 0..1 before weighting where possible.
+
+### 8.5 Online learning
+
+After v1 is useful, a logistic model learns from interactions:
+
+- Positive: save (strong), open with dwell > 5s, "more like this".
+- Negative: hide, "less like this", open with dwell < 2s (weak).
+- Neutral/weak: impression without open, mark read without open.
+
+Each item produces sparse features:
+
+```text
+source:<id>  kind:<kind>  tag:<tag>  author:<name>  domain:<host>
+lang:<code>  media:<type>  hour:<0-23>  day:<0-6>
+```
+
+Weights live in `interest_weights` keyed by the feature string. The model is a
+logistic function over the sum, with a prior score blended in until enough
+interactions exist:
+
+```text
+p = sigmoid(bias + Σ w_f * x_f)
+score = blend * p + (1 - blend) * base
+blend = min(1, interactions / 50)
+```
+
+Update on an explicit signal:
+
+```text
+w_f += learning_rate * (label - p) * x_f
+learning_rate ≈ 0.05, decayed for frequent features
+```
+
+- Weights are clamped to a safe range (for example ±5) so one click cannot
+  dominate.
+- A half-life (180 days) is applied lazily from `updated_at` when weights are
+  loaded, so stale interests fade without a nightly full-table rewrite.
+- The model is rebuilt in memory at startup from `interest_weights`; a missing
+  or corrupt row is ignored.
+- `POST /api/v1/rank/reset` clears weights and interaction-derived state.
+- The UI shows "based on N interactions" and a reset link.
+
+This is deliberately not collaborative filtering: there is one user and no
+server to pool data. Content-based features plus explicit feedback are the
+right tool.
+
+### 8.6 Diversity and exploration
+
+Greedy selection after scoring:
+
+- At most 2 items per source, 2 per author, and 3 per domain in any 20-item
+  page. If the candidate set cannot fill the page, relax caps in order.
+- MMR-style re-ranking uses tag Jaccard similarity in v1; embeddings can
+  replace it later.
+- 1 in 20 slots (5%) is reserved for exploration: the highest-scoring item from
+  a source not yet represented on the page, or a recent item with strong
+  engagement but a low learned score. Explorations are labeled in the "Why
+  this?" panel.
+
+This prevents a single prolific source or a single interest from taking over
+the page without hiding content.
+
+### 8.7 Optional embeddings (later)
+
+- Crate: `fastembed` with a small local model (for example a 384-dimension
+  sentence-transformer), ONNX runtime, model cached under `data/models/`.
+- Embed `title + summary` (truncated) for new items; batch on a background
+  task; store f32 or int8 in `embeddings`.
+- Interest vector = weighted mean of saved/opened embeddings minus hidden/
+  skipped embeddings, with time decay.
+- Cosine similarity is one extra feature; brute-force over the 2,000 most
+  recent candidates is cheap.
+- This is behind a build/runtime flag and is never required. The default
+  binary is keyword/tag-only, so first run has no model download.
+
+### 8.8 Evaluation
+
+- Offline replay: train on the first 80% of interactions by time, test on the
+  last 20%; compare nDCG@20, precision@10, recall@50, AUC, diversity, and
+  source coverage against chronological and engagement-only baselines.
+- A `feed-server eval --db <path>` subcommand (or a small test binary) runs the
+  replay without starting the HTTP server.
+- The UI exposes a tuning panel with the top positive/negative features, a
+  reset, and a "why this?" explanation. There is no hidden model.
+- Never optimize for raw click-through alone; saves and dwell are stronger
+  signals, and the diversity caps are part of the objective.
+
+## 9. HTTP API
+
+All routes require `X-Orqella-Module-Token`. The sidecar binds loopback only.
+Responses are JSON; errors use:
+
+```json
+{ "error": { "code": "invalid_config", "message": "..." } }
+```
+
+### 9.1 Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Liveness + version; 503 if the DB is unavailable |
+| GET | `/api/v1/meta` | Version, features, source-kind catalog, starter packs |
+| GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
+| GET | `/api/v1/items` | Paginated items; filters and sort |
+| GET | `/api/v1/items/:id` | Full item, sanitized content, group members |
+| POST | `/api/v1/items/:id/state` | Set read/saved/hidden |
+| POST | `/api/v1/items/:id/interactions` | Record open/dwell/save/hide/more/less |
+| POST | `/api/v1/impressions` | Batch seen counts for a rendered page |
+| GET | `/api/v1/items/:id/why` | Feature contributions for the current rank |
+| GET | `/api/v1/search` | FTS search with the same filters |
+| GET | `/api/v1/sources` | List sources with health |
+| POST | `/api/v1/sources` | Create a source from kind + config |
+| GET | `/api/v1/sources/:id` | One source |
+| PATCH | `/api/v1/sources/:id` | Edit name/config/labels/interval/enabled |
+| DELETE | `/api/v1/sources/:id` | Delete source and its items |
+| POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
+| POST | `/api/v1/sources/test` | Validate a config without saving |
+| GET | `/api/v1/channels` | Built-ins + user channels with counts |
+| POST | `/api/v1/channels` | Create a channel |
+| PATCH | `/api/v1/channels/:id` | Edit a channel |
+| DELETE | `/api/v1/channels/:id` | Delete a channel |
+| POST | `/api/v1/channels/reorder` | Reorder user channels |
+| POST | `/api/v1/rank/reset` | Clear learned weights |
+| POST | `/api/v1/maintenance/prune` | Run retention now |
+| GET | `/api/v1/export?format=json\|opml` | Consistent data export |
+| POST | `/api/v1/import` | OPML or JSON import |
+
+### 9.2 List query
+
+`GET /api/v1/items` parameters:
+
+- `channel` — built-in id (`all`, `for-you`, `saved`) or a channel UUID.
+- `source` — source UUID (repeatable or comma-separated).
+- `sort` — `recommended`, `new`, `top`.
+- `state` — `unread`, `saved`, `all` (default `unread` for reader views).
+- `q` — full-text query.
+- `cursor` — opaque base64 `(published_at, id)` cursor.
+- `limit` — capped at 100 (default 30).
+- `include_read` — boolean; overrides `state` for channel previews.
+- `max_age_hours` — optional override.
+
+Response:
+
+```json
+{
+  "items": [
+    {
+      "id": "019...",
+      "source": { "id": "019...", "kind": "lobsters", "name": "Lobsters" },
+      "title": "...",
+      "url": "https://...",
+      "author": "...",
+      "published_at": "2026-12-07T12:00:00Z",
+      "summary": "<p>...</p>",
+      "tags": ["rust"],
+      "score": 42.0,
+      "comments": 18,
+      "state": { "read": false, "saved": false, "hidden": false },
+      "why": ["saved tag:rust", "source:lobsters", "fresh"]
+    }
+  ],
+  "next_cursor": "...",
+  "counts": { "unread": 123, "total": 456 },
+  "generated_at": "2026-12-07T12:00:00Z"
+}
+```
+
+`why` is included only for recommended sorts or on the detail endpoint to keep
+list responses small.
+
+### 9.3 Cursors and pagination
+
+Cursors encode the last `(published_at, id)` and the sort mode, then are
+HMAC-signed with an in-memory key or simply base64-encoded with validation.
+They are not security boundaries; they only prevent malformed queries. Items
+inserted after the first page do not disturb the cursor. The client resets the
+cursor when the channel changes.
+
+### 9.4 Refresh and source testing
+
+- `POST /api/v1/sources/:id/refresh` returns `202` with a run id; the UI polls
+  `/api/v1/status` or receives the next list refresh.
+- `POST /api/v1/sources/test` fetches one page with a 15s timeout, does not
+  write items, and returns a sample title plus any warning. This is the "Test"
+  button in the add-source form.
+- A source with `last_error` shows a badge in the UI; editing the config clears
+  the error and resets backoff.
+
+## 10. UI
+
+### 10.1 Layout
+
+Desktop:
+
+```text
+┌──────────────┬──────────────────────────────┬───────────────────────────┐
+│ Channels     │ Item list                    │ Reader                    │
+│  For You     │  [source] Title       2h     │  Title                    │
+│  All         │  summary…                    │  by author · source       │
+│  Saved       │                              │  sanitized content        │
+│  Rust        │  ...                         │  tags · actions           │
+│ Sources      │                              │  why this?                │
+│  HN          │                              │                           │
+│  Lobsters    │                              │                           │
+└──────────────┴──────────────────────────────┴───────────────────────────┘
+```
+
+Mobile: one column. Channels are a horizontal strip or a sheet; the list is
+primary; the reader opens as a full-screen sheet. The overview card uses the
+same API and shows the top three unread For You items plus counts.
+
+### 10.2 Interactions
+
+- Click/Enter opens the reader and marks read after a 2s dwell (or immediately
+  with `m`).
+- `j`/`k` move, `o`/Enter open, `s` save, `m` toggle read, `h` hide,
+  `r` refresh, `/` search, `Esc` close.
+- Save, hide, "more like this", and "less like this" update local state
+  immediately and post the interaction in the background. Failures are shown
+  in a toast; the optimistic state remains until the next load.
+- Impressions are batched (one request per rendered page, max 100 ids).
+- The reader shows the original link, source, author, published time, tags,
+  score/comments (if available), and a "Why this?" disclosure.
+- External links use `target="_blank" rel="noopener noreferrer nofollow"`.
+
+### 10.3 Source management
+
+- Add source: a modal with a kind picker and the fields from `/api/v1/meta`.
+  The form validates locally for required fields, then calls `sources/test`
+  before saving. The user can save anyway if the test fails (with the error
+  shown), because instances can be temporarily down.
+- Edit source: same form; changing the interval or config resets backoff.
+- Source health: last success, last error, next fetch, item count, and a
+  manual refresh.
+- Delete source: confirmation explains that its items are deleted; saved items
+  from that source are also deleted (there is no cross-source copy).
+
+### 10.4 Channels
+
+- Built-ins cannot be edited or deleted.
+- A channel editor exposes source membership, labels, include/exclude tags and
+  keywords, language, media type, max age, and sort.
+- A live preview count ("42 unread") is computed before saving.
+- Channel order is drag-and-drop, stored in `channels.position`.
+
+### 10.5 Empty, error, and offline states
+
+- No sources: explain the three-layer model and offer starter packs / OPML.
+- Sidecar stopped or `backend` not granted: show a clear card with the exact
+  Settings path and a Retry button. The page must not be blank.
+- Source failing: the list still renders cached items; the source health panel
+  explains the failure.
+- No unread items: show a calm empty state with a "Show read" action.
+- Narrow screen: no horizontal scrolling; the reader is a sheet; long titles
+  wrap.
+
+### 10.6 Visual system
+
+Use `/assets/theme.css`, `/assets/module.css`, and `app.css`. Theme tokens only
+(`--bg`, `--panel`, `--ink`, `--muted`, `--line`, `--mint`, `--accent`,
+`--amber`, `--red`, `--radius`, `--font-sans`, `--font-mono`). Use the shipped
+primitives (`.card`, `.button`, `.field`, `.chip`, `.empty`, `.eyebrow`,
+`.lede`, `.row`, `.spread`, `.wrap`, `.muted`, `.small`, `.mono`, `.grid-2`,
+`.metric`, `.icon-button`) before adding module-specific styles.
+
+Source badges use a small set of semantic colors derived from tokens; no
+hard-coded palette. Respect `context.theme` for any canvas/chart surface.
+
+## 11. Security and privacy
+
+### 11.1 Trust boundaries
+
+- The page iframe is untrusted from the daemon's point of view; it calls only
+  `backend.request` and storage. It never receives the sidecar token.
+- The sidecar is trusted code running as the user, but it treats every upstream
+  payload as untrusted input.
+- Source APIs are untrusted; their HTML, URLs, and JSON are validated.
+
+### 11.2 Controls
+
+- Token authentication on every route, constant-time comparison, loopback bind.
+- Request body limit (for example 256 KB) and JSON depth/size limits.
+- HTML allow-list (ammonia): no scripts, styles, iframes, forms, event handlers,
+  `javascript:` URLs, or `data:` URLs except small images if explicitly allowed.
+  Rewrite links with `rel` and `target`; strip `on*` attributes.
+- SSRF guard described in §6.2; no exception for "trusted" sources.
+- No shell execution, no file access outside `data/` and the module directory.
+- No secrets in v1. If authenticated sources are added:
+  - store tokens in `data/secrets.json` with mode `0600` (portable) or a future
+    Orqella secrets API, never in `module.toml` or the UI;
+  - redact tokens and headers from logs and errors;
+  - show a "clear credentials" action;
+  - document that the file is plaintext at rest.
+- Outbound requests identify the module in the User-Agent; no browser cookies
+  or tracking identifiers are sent.
+- Remote images are opt-in. When enabled, they are loaded with
+  `referrerpolicy="no-referrer"` and `loading="lazy"`; the source's image host
+  sees the user's IP.
+- No telemetry, analytics, crash upload, or remote config. The only network
+  traffic is the configured sources and optional model downloads.
+
+### 11.3 Content and legal
+
+- Store only what the source API/feed provides; link to the original. Do not
+  bypass paywalls, login walls, or robots controls.
+- Honor each API's terms and rate limits. arXiv attribution: "Thank you to
+  arXiv for use of its open access interoperability." Include this in the
+  About panel and README.
+- Do not use arXiv names/logos in a way that implies endorsement.
+- YouTube channel RSS is undocumented and subject to YouTube's terms; treat it
+  as an optional, user-enabled adapter and be ready to remove it.
+- The user is responsible for the sources they add; the module does not
+  redistribute content.
+
+## 12. Portability and operations
+
+### 12.1 Packaging
+
+- `backend/bin/feed-server` is the local-dev fallback path in `module.toml`.
+- Release artifacts are `[[backend.artifacts]]` entries with a direct URL and
+  SHA-256, or module-relative paths for private builds.
+- Target matrix: `linux-x86_64`, `linux-aarch64`, `macos-x86_64`,
+  `macos-aarch64`, `windows-x86_64`. Add `windows-aarch64` if demand exists.
+- Build profile: `lto = "thin"`, `codegen-units = 1`, `strip = true`; release
+  binary target under 30 MB. Use rustls, not OpenSSL. SQLite is bundled.
+- macOS: sign/notarize the binary if distributing publicly; Gatekeeper may
+  otherwise block downloaded artifacts.
+- Windows: sign the executable to avoid SmartScreen warnings; the Job Object
+  provides lifecycle/memory limits but not filesystem isolation.
+- Sign the module repository with `orqella module sign`; publish the publisher
+  key and trust instructions. Artifact hashes are independent of the module
+  signature and must be updated whenever a binary changes.
+- The module index pins a commit and the tree digest; the daemon verifies it.
+
+### 12.2 Sandbox
+
+The sidecar needs only its module directory and network access. It does not
+need host home access or credentials. Keep the default sandbox (do not set
+`sandbox = false`), and document bubblewrap as a prerequisite on Linux. If a
+platform's sandbox blocks SQLite WAL or rustls, fix the sandbox profile rather
+than disabling isolation by default.
+
+### 12.3 Health and logs
+
+- `/health` is cheap and checks the DB with `SELECT 1`; return 503 on failure.
+- `/api/v1/status` returns version, uptime, schema version, DB/WAL bytes,
+  item/source counts, per-source health, scheduler queue depth, last prune,
+  and feature flags (FTS5, embeddings).
+- Logs use `tracing` with source id/kind, run duration, HTTP status, and counts.
+  Never log tokens, headers, or full bodies. Default `info`; `debug` is
+  available in module settings.
+- A sidecar log is captured by Orqella; the UI links to the health panel, not
+  the raw log, for normal users.
+
+### 12.4 Backup and restore
+
+- Preferred export: `GET /api/v1/export?format=json` or
+  `VACUUM INTO 'data/feed-export-<date>.db'`.
+- Orqella backups include `data/`; the DB is in WAL mode, so a live copy can
+  miss the WAL. The module runs a checkpoint before the backup if the daemon
+  signals it; otherwise document stopping the sidecar for a raw copy.
+- Restore: stop the sidecar, replace `data/feed.db`, start; migrations run.
+- Keep the last pre-migration copy until the new version has started cleanly.
+
+### 12.5 Resource expectations
+
+| Metric | Target |
+| --- | --- |
+| Idle memory | < 80 MB |
+| Ingest memory | < 150 MB |
+| Cold start | < 1.5 s |
+| List query p95 | < 50 ms at 50k items |
+| Rank p95 | < 100 ms for 5k candidates |
+| DB size | < 250 MB for 50k items + 90 days |
+| Binary | < 30 MB |
+
+If the DB grows past ~1M items, revisit FTS/retention and consider a separate
+archive file. That is outside the v1 envelope.
+
+## 13. Failure modes
+
+| Failure | User-visible behavior | Recovery |
+| --- | --- | --- |
+| Sidecar stopped / permission missing | Page shows a setup card; overview card says offline | Grant `backend`; retry |
+| Source 401/403 | Source health "needs attention"; cached items remain | Edit config or remove |
+| Source 429 | Backoff; "rate limited until ..." | Wait; honor Retry-After |
+| Source parse/version change | Warning with source kind; backoff | Adapter update |
+| SQLite locked/corrupt | `/health` 503; UI banner | Restart; restore backup |
+| Disk full | Fetch fails; write error surfaced | Free space; prune |
+| Clock skew | Freshness scores off; timestamps still ordered | Correct system clock |
+| Network offline | Sources back off; cached items readable | Reconnect |
+| FTS5 missing | Search falls back to LIKE; status warns | Use a build with FTS5 |
+| Model download fails (optional) | Embeddings disabled; keyword ranking continues | Retry or disable |
+
+## 14. Decisions and alternatives
+
+| Decision | Choice | Alternatives considered | Why |
+| --- | --- | --- | --- |
+| Runtime | Rust sidecar | Python sidecar | No venv, predictable ingestion, single binary |
+| Storage | SQLite bundled | JSON files, sled/redb, Postgres | Transactions, indexes, FTS, portability, no service |
+| Search | FTS5 + LIKE fallback | Tantivy | One store, enough for 50k items |
+| HTTP | axum + reqwest/rustls | actix, native-tls | Small, current, portable TLS |
+| Feed parsing | feed-rs | hand-written XML | Handles RSS/Atom/JSON Feed |
+| HTML | ammonia allow-list | raw HTML, DOMPurify in the page | Server-side trust boundary |
+| Ranking | transparent linear + online logistic | collaborative filtering, LLM ranking | One user, local, explainable |
+| Embeddings | optional fastembed | cloud embeddings, Ollama | No service, optional download |
+| Auth | anonymous first | OAuth/app passwords in v1 | Most public content works; avoids secrets |
+| Scope | `hub` | `node`/`aggregate` | One ingestion point; recommendations are personal |
+| UI | static HTML/CSS/JS | React/esbuild | No build step, small module, easy to audit |
+
+## 15. Open questions
+
+These are intentionally unresolved; defaults are noted so implementation can
+continue.
+
+1. **Hub vs node scope.** Default: `hub`, one Feed per Orqella hub. If the user
+   wants separate reading histories per machine, switch to `node` and accept
+   duplicate fetching. The DB is not synchronized either way.
+2. **Authenticated timelines.** Default: later. Bluesky search/home, Mastodon
+   home, and Reddit need credentials. Add them only with a secret-storage design
+   and a clear warning.
+3. **Embeddings.** Default: off. Ship keyword/tag ranking first; measure whether
+   embeddings materially improve offline nDCG before adding a model download.
+4. **Starter pack contents.** Default: curated but opt-in. The exact RSS/blog
+   list should be chosen by the user, not hard-coded as a default subscription.
+5. **Notifications/digest.** Default: none in v1. A daily "unread digest" card
+   or MCP tool can come later; no push infrastructure.
+6. **MCP tools.** Default: later. Candidates: `feed.digest`, `feed.search`,
+   `feed.save`, `feed.status`. Requires the `mcp` permission and a sidecar
+   endpoint; keep tools read-only first.
+7. **Retention.** Default: 90 days for items, saved forever. Revisit after
+   measuring DB growth and actual reading patterns.
+8. **Reddit.** Default: not in v1. Official API requires OAuth and app
+   registration; RSS is unreliable/blocked. Revisit as an optional adapter.
+9. **Release remote.** Local repo now; publish under `orqella/feed` or the
+   user's namespace when ready. Signing and artifact hosting are release tasks.
+
+## 16. References
+
+- Orqella module spec: https://github.com/orqella/orqella/blob/main/docs/MODULE_SPEC.md
+- Orqella host API: https://github.com/orqella/orqella/blob/main/docs/HOST_API.md
+- Orqella theme contract: https://github.com/orqella/orqella/blob/main/docs/THEME.md
+- Source API notes: [`SOURCES.md`](SOURCES.md)
+- Implementation plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)

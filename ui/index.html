@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Feed</title>
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/module.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="feed-page">
+    <header class="page-head feed-head">
+      <div>
+        <p class="eyebrow">Local-first reader</p>
+        <h1>Feed</h1>
+        <p class="lede">Public sources, one portable store, ranked for one person.</p>
+      </div>
+      <div class="feed-head-actions">
+        <span class="chip feed-badge" id="feed-badge" data-tone="wait">Connecting…</span>
+        <button class="button ghost" type="button" id="feed-refresh">Refresh status</button>
+      </div>
+    </header>
+
+    <section class="card feed-hero" aria-labelledby="feed-hero-title">
+      <div class="feed-hero-copy">
+        <p class="eyebrow" id="feed-phase">Phase 0 · scaffold</p>
+        <h2 id="feed-hero-title">The plumbing is ready. Ingestion is next.</h2>
+        <p class="muted" id="feed-hero-text">
+          The Rust sidecar is running, the SQLite store is open, and the module
+          bridge is authenticated. The reader and source adapters land in Phase 1.
+        </p>
+      </div>
+      <div class="feed-counts" aria-label="Store counts">
+        <div class="feed-count">
+          <span class="feed-count-value" id="feed-count-sources">—</span>
+          <span class="feed-count-label">sources</span>
+        </div>
+        <div class="feed-count">
+          <span class="feed-count-value" id="feed-count-items">—</span>
+          <span class="feed-count-label">items</span>
+        </div>
+        <div class="feed-count">
+          <span class="feed-count-value" id="feed-count-unread">—</span>
+          <span class="feed-count-label">unread</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="feed-steps" aria-label="How Feed works">
+      <article class="card feed-step">
+        <p class="eyebrow">01 · Sources</p>
+        <h3>Free public streams</h3>
+        <p class="small muted">Hacker News, Lobsters, RSS, Bluesky, Mastodon, Lemmy, PieFed, Steam, arXiv, Hugging Face, YouTube, and GitHub.</p>
+      </article>
+      <article class="card feed-step">
+        <p class="eyebrow">02 · Channels</p>
+        <h3>Your own slices</h3>
+        <p class="small muted">Combine sources, tags, authors, domains, and keywords into views like “Rust” or “AI research”.</p>
+      </article>
+      <article class="card feed-step">
+        <p class="eyebrow">03 · For You</p>
+        <h3>Explainable, local ranking</h3>
+        <p class="small muted">Learn from opens, dwell, saves, and hides. See why each item was chosen. Reset or mute anything.</p>
+      </article>
+    </section>
+
+    <section class="feed-status-grid" aria-label="Sidecar status">
+      <article class="card feed-status">
+        <div class="row spread">
+          <p class="eyebrow">Sidecar</p>
+          <span class="feed-dot" id="feed-sidecar-dot" data-tone="wait"></span>
+        </div>
+        <p class="feed-status-value" id="feed-version">—</p>
+        <p class="small muted" id="feed-uptime">Waiting for the sidecar…</p>
+      </article>
+      <article class="card feed-status">
+        <div class="row spread">
+          <p class="eyebrow">Storage</p>
+          <span class="chip" id="feed-fts">—</span>
+        </div>
+        <p class="feed-status-value" id="feed-size">—</p>
+        <p class="small muted mono feed-path" id="feed-db">—</p>
+      </article>
+      <article class="card feed-status">
+        <div class="row spread">
+          <p class="eyebrow">Queue</p>
+          <span class="chip" id="feed-scheduler">—</span>
+        </div>
+        <p class="feed-status-value" id="feed-due">—</p>
+        <p class="small muted">Due source checks. The scheduler starts in Phase 1.</p>
+      </article>
+    </section>
+
+    <section class="card feed-sources" aria-labelledby="feed-sources-title">
+      <div class="row spread">
+        <div>
+          <p class="eyebrow">Source catalog</p>
+          <h2 id="feed-sources-title">What Feed will read</h2>
+        </div>
+        <span class="chip" id="feed-source-count">—</span>
+      </div>
+      <div class="feed-source-grid" id="feed-source-grid" aria-live="polite">
+        <span class="feed-source-chip">Loading catalog…</span>
+      </div>
+      <p class="small muted feed-note">
+        Every adapter is anonymous-first. Nothing is fetched until you add a source.
+      </p>
+    </section>
+
+    <section class="card feed-offline" id="feed-offline" hidden aria-live="polite">
+      <p class="eyebrow">Sidecar unavailable</p>
+      <h2>The page is installed, but the backend is not reachable.</h2>
+      <p class="muted" id="feed-offline-text">
+        Approve the <strong>backend</strong> permission for Feed in
+        Settings → Modules, then retry. The page stays usable as a status surface
+        when the sidecar is stopped.
+      </p>
+      <div class="row feed-offline-actions">
+        <button class="button" type="button" id="feed-retry">Retry</button>
+        <span class="small muted mono" id="feed-error-detail"></span>
+      </div>
+    </section>
+
+    <footer class="feed-footer small muted">
+      <span>Feed v0.1.0 · design + scaffold</span>
+      <span id="feed-node">hub</span>
+    </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

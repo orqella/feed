@@ -1,0 +1,5 @@
+/data/
+/backend/target/
+/backend/bin/
+*.log
+.DS_Store

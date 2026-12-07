@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Feed</title>
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/module.css">
+  <link rel="stylesheet" href="overview.css">
+</head>
+<body>
+  <main class="feed-ov">
+    <div class="row spread feed-ov-head">
+      <div>
+        <p class="eyebrow">Feed</p>
+        <h2>Your reading queue</h2>
+      </div>
+      <span class="chip feed-ov-badge" id="feed-ov-badge" data-tone="wait">Connecting…</span>
+    </div>
+
+    <p class="feed-ov-line" id="feed-ov-line">Starting the sidecar…</p>
+    <p class="small muted feed-ov-sub" id="feed-ov-sub">Public sources, one local store.</p>
+
+    <div class="feed-ov-stats" aria-label="Feed counts">
+      <div><span id="feed-ov-sources">—</span><small>sources</small></div>
+      <div><span id="feed-ov-unread">—</span><small>unread</small></div>
+      <div><span id="feed-ov-saved">—</span><small>saved</small></div>
+    </div>
+
+    <div class="row spread feed-ov-foot">
+      <span class="small muted" id="feed-ov-note">Design + scaffold</span>
+      <button type="button" class="button ghost small-button" id="feed-ov-open">Open</button>
+    </div>
+  </main>
+  <script src="overview.js"></script>
+</body>
+</html>

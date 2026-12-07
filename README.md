@@ -1,0 +1,120 @@
+# Feed
+
+A local-first feed reader and personal recommender for Orqella.
+
+Feed pulls public content from free, legitimate APIs and feeds, keeps it in a
+single local SQLite file, and ranks it for one person. It is an Orqella module:
+the daemon manages its lifecycle and the page is served in the normal module
+iframe. There is no Feed account, cloud service, or telemetry.
+
+> **Status: v0.1.0 design + scaffold.** The Rust sidecar starts, opens and
+> migrates its SQLite store, and serves health/status metadata. Ingestion,
+> reading, and ranking are not implemented yet. The plan is in
+> [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+
+## Why this shape
+
+- **Rust sidecar.** Ingestion is long-running, concurrent, and data-heavy.
+  A single Rust binary avoids a Python virtualenv and gives predictable
+  resource use.
+- **SQLite, bundled into the binary.** One portable file under `data/`, with
+  WAL, transactions, FTS5 search, and no external database service. The module
+  is still a module: copy the directory (or restore an Orqella backup) and the
+  data comes with it.
+- **Anonymous-first.** The useful public surfaces of Bluesky, Mastodon, Lemmy,
+  PieFed, Hacker News, Lobsters, arXiv, Hugging Face, Steam, YouTube, GitHub,
+  and ordinary RSS are readable without an account. Authenticated timelines are
+  a later option, not a prerequisite.
+- **Local recommendations.** An explainable, online linear ranker learns from
+  opens, dwell, saves, and hides. Keyword/tag features come first; optional
+  local embeddings are a later, separately packaged feature.
+
+## Planned sources
+
+| Source | Public access | Notes |
+| --- | --- | --- |
+| Hacker News | Firebase + Algolia | Top/new/best/front page and search |
+| Lobsters | JSON + RSS | Hottest/newest/tag feeds |
+| RSS / Atom / JSON Feed | Any feed URL | OPML import/export; the universal fallback |
+| Bluesky | Public AppView | Custom feeds and author feeds; search needs auth |
+| Mastodon | Public + tag timelines | Instance may restrict anonymous previews |
+| Lemmy | API v3 | Community and instance listings; v3 compat in Lemmy 1.0 |
+| PieFed | `/api/alpha` | Separate adapter from Lemmy |
+| Steam News | `ISteamNews/GetNewsForApp` | Add app IDs; no key |
+| arXiv | Atom API | 3-second delay, once-per-day queries |
+| Hugging Face | Hub API | Trending models/datasets/spaces and daily papers |
+| YouTube | Channel RSS | Resolve a handle once, then poll the feed |
+| GitHub | Releases/tags/commits Atom | Public repositories only |
+
+The detailed endpoint, auth, quota, and caveat table is
+[`docs/SOURCES.md`](docs/SOURCES.md).
+
+## Architecture
+
+```text
+Orqella shell
+  └── module page (sandboxed iframe)
+        └── window.orqella.call("backend.request", ...)
+              └── feed-server (Rust, 127.0.0.1:<allocated port>)
+                    ├── axum HTTP API, token-authenticated
+                    ├── scheduler + per-source adapters
+                    ├── safe HTTP client (timeouts, size caps, SSRF checks)
+                    ├── SQLite: data/feed.db (WAL, FTS5)
+                    └── ranker: transparent features + online updates
+```
+
+The daemon starts the sidecar in the module directory and sets
+`ORQELLA_MODULE_PORT`, `ORQELLA_MODULE_TOKEN`, `ORQELLA_MODULE_CONFIG`, and
+`HOME=<module>/data/home`. Runtime data lives in `data/`; it is ignored by git.
+
+## Development
+
+```bash
+# Build the Rust sidecar into backend/bin/feed-server
+./scripts/build-backend.sh
+
+# Validate the module manifest and files
+orqella module check .
+
+# Install/update the local module and open it
+orqella module dev .
+```
+
+`backend/bin/` and `backend/target/` are ignored. A direct git install needs
+the release artifacts declared in `module.toml`; local development uses the
+built binary fallback.
+
+Backend checks:
+
+```bash
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
+```
+
+## Data and privacy
+
+- `data/feed.db` contains sources, items, reading state, and learned interest
+  weights. It is not encrypted; use full-disk encryption if the reading history
+  matters. The sidecar never reads the shell cookie or the sidecar token of any
+  other module.
+- All outbound requests go through one client with timeouts, response size
+  caps, redirect checks, and private-address rejection.
+- Feed HTML is sanitized with an allow-list before it reaches the iframe.
+- Remote images are off by default; turning them on reveals your IP to the
+  source's image host. Links always open the original page.
+- No analytics, crash reporting, or recommendation service is contacted. The
+  only network traffic is the sources you configure.
+
+## Documentation
+
+- [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, data model, ingestion,
+  ranking, API, UI, security, portability, and open questions.
+- [`docs/SOURCES.md`](docs/SOURCES.md) — per-source API notes and caveats.
+- [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — milestones,
+  tasks, acceptance criteria, risks, and release packaging.
+- [`AGENTS.md`](AGENTS.md) — conventions for agents editing this repository.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
