@@ -1,7 +1,7 @@
 # Feed — design
 
-Status: v0.1.0, design accepted for scaffolding. This document describes the
-target system; the implementation plan is in
+Status: v0.1.0, design draft for review. This document describes the target
+system; the implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
