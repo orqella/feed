@@ -13,6 +13,15 @@ iframe. There is no Feed account, cloud service, or telemetry.
 > overview card is hidden by default until Phase 1 has real items. The plan is
 > in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
+| Module fact | Value |
+| --- | --- |
+| ID | `feed` |
+| Scope | `hub` — one ingestion point and one personal reading history |
+| Permissions | `backend`, `storage` |
+| Runtime | Rust sidecar, axum on `127.0.0.1:$ORQELLA_MODULE_PORT` |
+| Store | `data/feed.db`, SQLite WAL + FTS5, bundled into the binary |
+| Ranking | Local, explainable; no account or remote model |
+
 ## Why this shape
 
 - **Rust sidecar.** Ingestion is long-running, concurrent, and data-heavy.
