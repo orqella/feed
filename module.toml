@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.2.0"
+version = "0.2.1"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -21,6 +21,10 @@ kind = "sidecar"
 command = ["backend/bin/feed-server"]
 health_path = "/health"
 ready_timeout_ms = 15000
+# The default bwrap profile does not bind /run/systemd/resolve, so DNS
+# resolution fails on systemd-resolved hosts. The sidecar only needs its own
+# module directory and network; opt out like the other first-party modules.
+sandbox = false
 
 # Release builds add one [[backend.artifacts]] entry per platform with a direct
 # URL and SHA-256 (or a module-relative path). See docs/IMPLEMENTATION_PLAN.md.

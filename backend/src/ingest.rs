@@ -69,6 +69,7 @@ pub struct Ingestor {
     client: SafeClient,
     limiter: HostLimiter,
     locks: Mutex<HashSet<String>>,
+    concurrency: tokio::sync::Semaphore,
     settings: IngestSettings,
 }
 
@@ -87,6 +88,7 @@ impl Ingestor {
             )),
             limiter: HostLimiter::new(),
             locks: Mutex::new(HashSet::new()),
+            concurrency: tokio::sync::Semaphore::new(4),
             settings,
         })
     }
@@ -100,6 +102,15 @@ impl Ingestor {
             return Err(IngestError::NotFound);
         };
 
+        // Manual refreshes and scheduler runs share one ingest budget. Without
+        // this, a "refresh all" click can open a dozen SQLite writers at once
+        // and the last ones hit SQLITE_BUSY.
+        let _permit = self
+            .concurrency
+            .acquire()
+            .await
+            .map_err(|_| IngestError::Other("ingest queue closed".to_string()))?;
+
         {
             let mut locks = self.locks.lock().await;
             if !locks.insert(source.id.clone()) {
@@ -110,6 +121,17 @@ impl Ingestor {
         let result = self.refresh_locked(&source, manual).await;
         self.locks.lock().await.remove(&source.id);
         if let Err(error) = &result {
+            if matches!(error, IngestError::Database(_)) {
+                let next_fetch_at =
+                    self.backoff_at(&source, &AdapterError::Transient(error.to_string()));
+                let _ = repo::mark_fetch_failure(
+                    &self.pool,
+                    &source.id,
+                    &next_fetch_at,
+                    &error.to_string(),
+                )
+                .await;
+            }
             tracing::warn!(
                 source = %source.id,
                 kind = %source.kind,

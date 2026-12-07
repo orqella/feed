@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.2.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.2.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management) is implemented; the rest of this document describes the target
 system and the later phases. The implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
@@ -971,10 +971,15 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
 ### 12.2 Sandbox
 
 The sidecar needs only its module directory and network access. It does not
-need host home access or credentials. Keep the default sandbox (do not set
-`sandbox = false`), and document bubblewrap as a prerequisite on Linux. If a
-platform's sandbox blocks SQLite WAL or rustls, fix the sandbox profile rather
-than disabling isolation by default.
+need host home access or credentials.
+
+M1 sets `sandbox = false` because the daemon's default bwrap profile does not
+bind `/run/systemd/resolve`; on hosts using systemd-resolved, `/etc/resolv.conf`
+points there and DNS resolution fails inside the sandbox (observed during M1
+smoke testing). The sidecar still reads only its module directory and does not
+request host `read_paths`. Revisit this when the daemon exposes a
+resolver-friendly sandbox profile; do not treat unsandboxed as the long-term
+security goal.
 
 ### 12.3 Health and logs
 

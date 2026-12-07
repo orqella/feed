@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.2.0 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
+> **Status: v0.2.1 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
 > Civitai ingest into a local SQLite store; the page has a list/reader, source
 > management, OPML import/export, search, save/read/hide state, and a working
 > overview card. Personal ranking is still Phase 4. The plan is in
@@ -61,6 +61,28 @@ iframe. There is no Feed account, cloud service, or telemetry.
 The detailed endpoint, auth, quota, and caveat table is
 [`docs/SOURCES.md`](docs/SOURCES.md).
 
+## Suggested starter pack
+
+A balanced first run:
+
+| Name | Kind | Why |
+| --- | --- | --- |
+| Hacker News · Top | `hackernews` | Broad tech news |
+| Lobsters · Hottest | `lobsters` | Programming/community signal |
+| Civitai · Trending | `civitai` | AI model releases, SFW by default |
+| Rust Blog | `rss` | Project news |
+| Simon Willison | `rss` | AI/LLM tooling |
+| Phoronix | `rss` | Linux and hardware |
+| Ars Technica | `rss` | General tech reporting |
+| Hugging Face Blog | `rss` | ML platform updates |
+| Rust Releases | `rss` | GitHub releases Atom |
+| Fireship · YouTube | `rss` | Video channel RSS |
+| arXiv · cs.AI | `rss` | AI papers |
+| LWN Headlines | `rss` | Linux news |
+
+These are examples, not defaults. Each can be paused or removed in
+**Sources**; nothing is created on a fresh install until the user adds it.
+
 ## Architecture
 
 ```text
@@ -111,7 +133,10 @@ cargo test --manifest-path backend/Cargo.toml
   matters. The sidecar never reads the shell cookie or the sidecar token of any
   other module.
 - All outbound requests go through one client with timeouts, response size
-  caps, redirect checks, and private-address rejection.
+  caps, redirect checks, and private-address rejection. The sidecar opts out
+  of the default filesystem sandbox because the bwrap profile cannot reach
+  systemd-resolved's `/run/systemd/resolve`; it still only reads its module
+  directory and network. Other first-party modules make the same tradeoff.
 - Feed HTML is sanitized with an allow-list before it reaches the iframe.
 - Remote images are off by default; turning them on reveals your IP to the
   source's image host. Links always open the original page.

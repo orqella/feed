@@ -81,8 +81,11 @@ cargo test --manifest-path backend/Cargo.toml
 
 - Verify FTS5 is present in the bundled SQLite build with a smoke test. If a
   target lacks it, record the fallback in `/api/v1/status`.
-- Do not add `sandbox = false`. The sidecar only needs its own directory and
-  network; test bubblewrap on Linux.
+- The default bwrap profile does not bind `/run/systemd/resolve`, so DNS
+  resolution fails inside the sandbox on systemd-resolved hosts. M1 sets
+  `sandbox = false` and documents the tradeoff; the sidecar only reads its
+  module directory and network. Revisit when the daemon exposes a
+  resolver-friendly profile.
 
 ## M1 — Useful reader (6–10 d)
 
