@@ -103,7 +103,15 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
     }
 
     let canonical_url = item.url.as_deref().and_then(canonical_url);
-    let dedupe_key = dedupe_key(canonical_url.as_deref(), &item.title, item.url.as_deref());
+    let dedupe_url = item
+        .dedupe_url
+        .as_deref()
+        .and_then(crate::normalize::canonical_url);
+    let dedupe_key = dedupe_key(
+        dedupe_url.as_deref().or(canonical_url.as_deref()),
+        &item.title,
+        item.url.as_deref(),
+    );
 
     if item.external_id.trim().is_empty() {
         item.external_id = dedupe_key.clone();
@@ -418,6 +426,7 @@ mod tests {
                 media: Vec::new(),
                 score: None,
                 comments_count: None,
+                dedupe_url: None,
                 raw_json: None,
             },
             "rss",
@@ -464,6 +473,57 @@ mod tests {
                 Some("https://example.com/a")
             ),
             dedupe_key(Some("https://example.com/a"), "Different", None)
+        );
+    }
+
+    #[test]
+    fn prepare_uses_an_explicit_dedupe_url() {
+        let paper = prepare(
+            crate::model::NormalizedItem {
+                external_id: "2601.00001".to_string(),
+                url: Some("https://huggingface.co/papers/2601.00001".to_string()),
+                dedupe_url: Some("https://arxiv.org/abs/2601.00001".to_string()),
+                title: "A paper".to_string(),
+                author: None,
+                author_url: None,
+                published_at: None,
+                summary_html: None,
+                content_html: None,
+                content_text: None,
+                language: None,
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: None,
+            },
+            "huggingface",
+        );
+        let arxiv = prepare(
+            crate::model::NormalizedItem {
+                external_id: "http://arxiv.org/abs/2601.00001v2".to_string(),
+                url: Some("http://arxiv.org/abs/2601.00001v2".to_string()),
+                dedupe_url: Some("https://arxiv.org/abs/2601.00001".to_string()),
+                title: "A paper".to_string(),
+                author: None,
+                author_url: None,
+                published_at: None,
+                summary_html: None,
+                content_html: None,
+                content_text: None,
+                language: None,
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: None,
+            },
+            "arxiv",
+        );
+        assert_eq!(paper.dedupe_key, arxiv.dedupe_key);
+        assert_eq!(
+            paper.canonical_url.as_deref(),
+            Some("https://huggingface.co/papers/2601.00001")
         );
     }
 }

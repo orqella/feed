@@ -7,12 +7,13 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.2.5 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
-> Civitai ingest into a local SQLite store; the page has a list/reader, source
-> management, OPML import/export, search, save/read/hide state, a resizable
-> reader pane, thumbnails, and a working overview card. Feeds that supply
-> Markdown are rendered as formatted HTML. Personal ranking is still Phase 4.
-> The plan is in
+> **Status: v0.3.0 M2/M3 reader.** Hacker News, Lobsters, generic RSS/Atom,
+> Civitai, Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam,
+> YouTube, and GitHub ingest into a local SQLite store; the page has a
+> list/reader, source management, OPML import/export, search, save/read/hide
+> state, a resizable reader pane, thumbnails, and a working overview card.
+> Feeds that supply Markdown are rendered as formatted HTML. Personal ranking
+> is still Phase 4. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -39,10 +40,10 @@ iframe. There is no Feed account, cloud service, or telemetry.
   are a later option, not a prerequisite.
 - **Local recommendations.** An explainable, online linear ranker learns from
   opens, dwell, saves, and hides. Keyword/tag features come first; optional
-  local embeddings are a later, separately packaged feature. M1 ships
+  local embeddings are a later, separately packaged feature. M1–M3 ship
   chronological ordering and the interaction log the ranker will learn from.
 
-## Planned sources
+## Sources
 
 | Source | Public access | Notes |
 | --- | --- | --- |
@@ -72,14 +73,19 @@ A balanced first run:
 | Hacker News · Top | `hackernews` | Broad tech news |
 | Lobsters · Hottest | `lobsters` | Programming/community signal |
 | Civitai · Trending | `civitai` | AI model releases, SFW by default |
+| Bluesky · Science | `bluesky` | Public science feed without an account |
+| Mastodon · #rust | `mastodon` | Federated hashtag conversation |
+| Lemmy · technology | `lemmy` | Community link aggregation |
+| PieFed · technology | `piefed` | PieFed's own API and ranking |
+| arXiv · cs.CL | `arxiv` | Native arXiv query and Atom metadata |
+| Hugging Face · Daily Papers | `huggingface` | Curated AI papers with discussion |
+| Steam · Team Fortress 2 | `steam` | Game news and updates |
+| YouTube · Fireship | `youtube` | Channel videos via the public feed |
+| GitHub · rust-lang/rust | `github` | Releases, tags, or commits |
 | Rust Blog | `rss` | Project news |
 | Simon Willison | `rss` | AI/LLM tooling |
 | Phoronix | `rss` | Linux and hardware |
 | Ars Technica | `rss` | General tech reporting |
-| Hugging Face Blog | `rss` | ML platform updates |
-| Rust Releases | `rss` | GitHub releases Atom |
-| Fireship · YouTube | `rss` | Video channel RSS |
-| arXiv · cs.AI | `rss` | AI papers |
 | LWN Headlines | `rss` | Linux news |
 
 These are examples, not defaults. Each can be paused or removed in

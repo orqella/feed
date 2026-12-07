@@ -102,6 +102,7 @@ impl Adapter for LobstersAdapter {
         let response = ctx.client.get(&url, &headers, 10 * 1024 * 1024).await?;
         if response.is_not_modified() {
             return Ok(FetchResult {
+                next_cursor: None,
                 not_modified: true,
                 etag: response.etag,
                 last_modified: response.last_modified,
@@ -125,6 +126,7 @@ impl Adapter for LobstersAdapter {
 
         Ok(FetchResult {
             items,
+            next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
             not_modified: false,
@@ -166,6 +168,7 @@ fn map_story(story: Story) -> NormalizedItem {
         media: Vec::new(),
         score: story.score.map(|value| value as f64),
         comments_count: story.comment_count,
+        dedupe_url: None,
         raw_json: None,
     }
 }

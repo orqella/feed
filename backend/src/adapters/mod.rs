@@ -2,17 +2,27 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    http_client::{HttpError, SafeClient},
+    http_client::{HttpError, HttpResponse, SafeClient},
     model::NormalizedItem,
 };
 
+pub mod arxiv;
+pub mod bluesky;
 pub mod civitai;
+pub mod github;
 pub mod hackernews;
+pub mod huggingface;
+pub mod lemmy;
 pub mod lobsters;
+pub mod mastodon;
+pub mod piefed;
 pub mod rss;
+pub mod steam;
+pub mod youtube;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
@@ -81,6 +91,7 @@ pub struct ValidatedConfig {
 pub struct FetchContext<'a> {
     pub client: &'a SafeClient,
     pub config: &'a Value,
+    pub cursor: Option<&'a Value>,
     pub etag: Option<&'a str>,
     pub last_modified: Option<&'a str>,
     pub max_items: usize,
@@ -89,6 +100,7 @@ pub struct FetchContext<'a> {
 #[derive(Debug, Default)]
 pub struct FetchResult {
     pub items: Vec<NormalizedItem>,
+    pub next_cursor: Option<Value>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub not_modified: bool,
@@ -115,6 +127,15 @@ impl AdapterRegistry {
             Arc::new(lobsters::LobstersAdapter),
             Arc::new(rss::RssAdapter),
             Arc::new(civitai::CivitaiAdapter),
+            Arc::new(bluesky::BlueskyAdapter),
+            Arc::new(mastodon::MastodonAdapter),
+            Arc::new(lemmy::LemmyAdapter),
+            Arc::new(piefed::PieFedAdapter),
+            Arc::new(arxiv::ArxivAdapter),
+            Arc::new(huggingface::HuggingFaceAdapter),
+            Arc::new(steam::SteamAdapter),
+            Arc::new(youtube::YouTubeAdapter),
+            Arc::new(github::GitHubAdapter),
         ];
         Self {
             adapters: adapters
@@ -164,6 +185,89 @@ pub fn host_of(url: &str) -> Result<String, AdapterError> {
         .ok_or_else(|| AdapterError::InvalidConfig("URL has no host".to_string()))
 }
 
+pub async fn conditional_get(
+    ctx: &FetchContext<'_>,
+    url: &str,
+) -> Result<Option<HttpResponse>, AdapterError> {
+    let mut headers = Vec::new();
+    if let Some(etag) = ctx.etag {
+        headers.push(("If-None-Match", etag));
+    }
+    if let Some(last_modified) = ctx.last_modified {
+        headers.push(("If-Modified-Since", last_modified));
+    }
+    let response = ctx.client.get(url, &headers, 10 * 1024 * 1024).await?;
+    if response.is_not_modified() {
+        return Ok(None);
+    }
+    if !response.is_success() {
+        return Err(AdapterError::from(HttpError::Status {
+            status: response.status,
+            retry_after: response.retry_after.clone(),
+        }));
+    }
+    Ok(Some(response))
+}
+
+pub async fn conditional_json<T: DeserializeOwned>(
+    ctx: &FetchContext<'_>,
+    url: &str,
+) -> Result<Option<(T, HttpResponse)>, AdapterError> {
+    let Some(response) = conditional_get(ctx, url).await? else {
+        return Ok(None);
+    };
+    let value = serde_json::from_slice(&response.body)
+        .map_err(|error| AdapterError::Parse(error.to_string()))?;
+    Ok(Some((value, response)))
+}
+
+/// Accept `example.social`, `https://example.social`, and a trailing slash;
+/// return the origin with no path. Credentials and unsupported schemes are
+/// rejected. The safe HTTP client still resolves and checks the host.
+pub fn normalize_instance(raw: &str) -> Result<String, AdapterError> {
+    let raw = raw.trim().trim_end_matches('/');
+    if raw.is_empty() {
+        return Err(AdapterError::InvalidConfig(
+            "instance is required".to_string(),
+        ));
+    }
+    let candidate = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let url = url::Url::parse(&candidate)
+        .map_err(|error| AdapterError::InvalidConfig(format!("invalid instance: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AdapterError::InvalidConfig(
+            "instance must be http or https".to_string(),
+        ));
+    }
+    if url.host_str().is_none() {
+        return Err(AdapterError::InvalidConfig(
+            "instance has no host".to_string(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AdapterError::InvalidConfig(
+            "instance credentials are not allowed".to_string(),
+        ));
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err(AdapterError::InvalidConfig(
+            "instance must be an origin, not a path".to_string(),
+        ));
+    }
+    Ok(
+        format!("{}://{}", url.scheme(), url.host_str().unwrap_or_default())
+            + url
+                .port()
+                .map(|port| format!(":{port}"))
+                .unwrap_or_default()
+                .as_str(),
+    )
+}
+
 pub fn checking_url(url: &str) -> Result<(), AdapterError> {
     let parsed = url::Url::parse(url)
         .map_err(|error| AdapterError::InvalidConfig(format!("invalid URL: {error}")))?;
@@ -181,4 +285,25 @@ pub fn checking_url(url: &str) -> Result<(), AdapterError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_instances_and_rejects_paths() {
+        assert_eq!(
+            normalize_instance("example.social/").expect("host"),
+            "https://example.social"
+        );
+        assert_eq!(
+            normalize_instance("http://example.social:8080").expect("host"),
+            "http://example.social:8080"
+        );
+        assert!(normalize_instance("https://example.social/about").is_err());
+        assert!(normalize_instance("https://user@example.social").is_err());
+        assert!(normalize_instance("file:///etc/passwd").is_err());
+        assert!(normalize_instance("").is_err());
+    }
 }

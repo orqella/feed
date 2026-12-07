@@ -3,8 +3,8 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07; the rest are from current public documentation and should be
-re-checked when the adapter is built.
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.3.0;
+later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
 
@@ -44,9 +44,11 @@ re-checked when the adapter is built.
 | `github` | One repo + feed type | `github.com/{owner}/{repo}/releases.atom` | none | 60 min | 3 |
 | `opml` | Import/export (not ingestion) | OPML file | n/a | n/a | 1 |
 
-`*` Mastodon instances may disable anonymous public/hashtag previews. The
-adapter probes `/api/v1/instance` and reports a clear "instance requires auth"
-error rather than retrying.
+`*` Mastodon instances may disable anonymous public/hashtag previews. On
+2026-12-07 `mastodon.social` answered `422` ("This method requires an
+authenticated user") for `/api/v1/timelines/public`, while the hashtag and
+trends endpoints still worked. The adapter maps that status to a clear
+"use a hashtag feed or another instance" error rather than retrying.
 
 ## 1. Hacker News
 
@@ -279,8 +281,9 @@ Docs: https://docs.joinmastodon.org/methods/timelines/,
 https://docs.joinmastodon.org/api/rate-limits/,
 https://docs.joinmastodon.org/entities/Instance/
 
-**Verified 2026-12-07:** the documented public and tag endpoints are current;
-instance access rules are exposed via `/api/v1/instance`.
+**Verified 2026-12-07:** the tag and trends endpoints worked anonymously on
+`mastodon.social`; the public timeline returned `422` and was mapped to an
+actionable auth/instance error. Not every instance behaves the same way.
 
 ## 6. Lemmy
 
@@ -506,13 +509,15 @@ quotes; `submittedDate:[YYYYMMDDTTTT+TO+YYYYMMDDTTTT]`.
 
 - The API asks for a **3-second delay** between calls and recommends no more
   than one call per day for the same query because results update on a daily
-  submission cycle. Schedule at 24h, not 15m.
+  submission cycle. The adapter schedules at 24h and enforces a one-hour
+  per-source minimum, so a manual refresh cannot become a poll.
 - `max_results` is capped at 30,000 in slices of 2,000; do not request huge
   pages.
 - arXiv requests attribution: "Thank you to arXiv for use of its open access
   interoperability." Do not use arXiv branding as an endorsement.
-- HF daily papers often link to the same arXiv papers; dedupe by arXiv id when
-  both adapters are enabled.
+- HF daily papers often link to the same arXiv papers. The HF adapter sets a
+  dedupe hint to `https://arxiv.org/abs/{id}`, and the arXiv adapter strips
+  version suffixes, so the same paper groups across both sources.
 
 Docs: https://info.arxiv.org/help/api/index.html,
 https://info.arxiv.org/help/api/user-manual.html,
@@ -555,7 +560,9 @@ not require one.
   additions.
 - Trending scores are relative and change; store the raw score and timestamp.
 - Daily papers are a curated subset; they are not a full arXiv replacement.
-- Dedupe HF daily papers against arXiv by arXiv id.
+- Dedupe HF daily papers against arXiv by arXiv id. Implemented through the
+  adapter's `dedupe_url` hint, which leaves the HF discussion link as the
+  item's open target.
 
 Docs: https://huggingface.co/docs/hub/en/api,
 https://huggingface.co/docs/hub/en/api-endpoints (OpenAPI playground link)
@@ -578,14 +585,16 @@ available). It is public and does not use the Data API quota.
 ### Resolving a channel
 
 The user can paste a channel URL (`https://www.youtube.com/@handle`,
-`/channel/{id}`, `/c/{name}`, `/user/{name}`). Resolve once at source creation:
+`/channel/{id}`, `/c/{name}`, `/user/{name}`). Resolve on the first fetch and
+cache the id in the source's `cursor_json`:
 
 - `/channel/{id}` is already a channel id.
 - `@handle` and `/c/` pages contain a `channelId` in the HTML. Fetch the page
   with the same safe client, extract `"channelId":"..."`, and store it.
 - If resolution fails, ask for the `UC...` channel id.
 
-Do not fetch the channel page on every poll; store the resolved id.
+Do not fetch the channel page on every poll; the cached id is reused until the
+source config is edited (which clears the cursor).
 
 ### Mapping
 

@@ -44,6 +44,7 @@ impl Adapter for RssAdapter {
         let response = ctx.client.get(&url, &headers, 10 * 1024 * 1024).await?;
         if response.is_not_modified() {
             return Ok(FetchResult {
+                next_cursor: None,
                 not_modified: true,
                 etag: response.etag,
                 last_modified: response.last_modified,
@@ -73,6 +74,7 @@ impl Adapter for RssAdapter {
 
         Ok(FetchResult {
             items,
+            next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
             not_modified: false,
@@ -242,6 +244,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         media,
         score: None,
         comments_count: None,
+        dedupe_url: None,
         raw_json: None,
     })
 }

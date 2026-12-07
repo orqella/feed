@@ -16,6 +16,7 @@ pub struct SourceRow {
     pub next_fetch_at: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub cursor_json: Option<String>,
     pub last_fetch_at: Option<String>,
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
@@ -26,6 +27,12 @@ pub struct SourceRow {
 impl SourceRow {
     pub fn config(&self) -> Value {
         serde_json::from_str(&self.config_json).unwrap_or(Value::Null)
+    }
+
+    pub fn cursor(&self) -> Option<Value> {
+        self.cursor_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
     }
 
     pub fn labels(&self) -> Vec<String> {
@@ -41,6 +48,9 @@ impl SourceRow {
 pub struct NormalizedItem {
     pub external_id: String,
     pub url: Option<String>,
+    /// Optional canonical URL used only for cross-source grouping. The item
+    /// still keeps `url` as its display/open target.
+    pub dedupe_url: Option<String>,
     pub title: String,
     pub author: Option<String>,
     pub author_url: Option<String>,

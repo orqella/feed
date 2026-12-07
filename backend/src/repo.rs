@@ -228,6 +228,7 @@ pub struct FetchSuccess<'a> {
     pub next_fetch_at: &'a str,
     pub etag: Option<&'a str>,
     pub last_modified: Option<&'a str>,
+    pub cursor_json: Option<&'a str>,
 }
 
 pub async fn mark_fetch_success(
@@ -239,12 +240,14 @@ pub async fn mark_fetch_success(
     sqlx::query(
         "UPDATE sources SET next_fetch_at = ?, etag = COALESCE(?, etag),
          last_modified = COALESCE(?, last_modified),
+         cursor_json = COALESCE(?, cursor_json),
          last_fetch_at = ?, last_success_at = ?, last_error = NULL, consecutive_failures = 0,
          updated_at = ? WHERE id = ?",
     )
     .bind(success.next_fetch_at)
     .bind(success.etag)
     .bind(success.last_modified)
+    .bind(success.cursor_json)
     .bind(&now)
     .bind(&now)
     .bind(&now)
@@ -354,7 +357,10 @@ pub async fn upsert_items(
     items: &[crate::normalize::PreparedItem],
     fts_enabled: bool,
 ) -> sqlx::Result<UpsertOutcome> {
-    let mut tx = pool.begin().await?;
+    // `BEGIN IMMEDIATE` takes the write lock before the first read. A
+    // deferred transaction that reads and then writes can fail with
+    // SQLITE_BUSY without waiting when several refreshes land together.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let fetched_at = now_rfc3339();
     let mut seen_external = HashSet::new();
     let mut new_count = 0usize;
@@ -1223,6 +1229,7 @@ mod tests {
                 media: Vec::new(),
                 score: Some(4.0),
                 comments_count: Some(2),
+                dedupe_url: None,
                 raw_json: None,
             },
             "rss",

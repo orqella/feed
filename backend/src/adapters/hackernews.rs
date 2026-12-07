@@ -128,6 +128,7 @@ impl HackerNewsAdapter {
                     media: Vec::new(),
                     score: hit.points.map(|value| value as f64),
                     comments_count: hit.num_comments,
+                    dedupe_url: None,
                     raw_json: None,
                 })
             })
@@ -135,6 +136,7 @@ impl HackerNewsAdapter {
 
         Ok(FetchResult {
             items,
+            next_cursor: None,
             etag: http.etag,
             last_modified: http.last_modified,
             not_modified: false,
@@ -183,6 +185,7 @@ impl HackerNewsAdapter {
 
         Ok(FetchResult {
             items,
+            next_cursor: None,
             etag: http.etag,
             last_modified: http.last_modified,
             not_modified: false,
@@ -228,6 +231,7 @@ fn map_item(item: HnItem, list: &str) -> Option<NormalizedItem> {
         media: Vec::new(),
         score: item.score.map(|value| value as f64),
         comments_count: item.descendants,
+        dedupe_url: None,
         raw_json: serde_json::to_string(&json!({
             "id": item.id,
             "score": item.score,

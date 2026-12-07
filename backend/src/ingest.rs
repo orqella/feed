@@ -157,9 +157,11 @@ impl Ingestor {
 
         let run_id = repo::start_fetch_run(&self.pool, &source.id).await?;
         let started = Instant::now();
+        let cursor = source.cursor();
         let ctx = FetchContext {
             client: &self.client,
             config: &validated.config,
+            cursor: cursor.as_ref(),
             etag: source.etag.as_deref(),
             last_modified: source.last_modified.as_deref(),
             max_items: self.settings.max_items,
@@ -181,6 +183,10 @@ impl Ingestor {
                 )
                 .await?;
                 let next_fetch_at = self.next_fetch_at(source, adapter.min_interval_seconds());
+                let cursor_json = fetch
+                    .next_cursor
+                    .as_ref()
+                    .and_then(|value| serde_json::to_string(value).ok());
                 if fetch.not_modified {
                     repo::mark_fetch_not_modified(
                         &self.pool,
@@ -204,6 +210,7 @@ impl Ingestor {
                                 .last_modified
                                 .as_deref()
                                 .or(source.last_modified.as_deref()),
+                            cursor_json: cursor_json.as_deref(),
                         },
                     )
                     .await?;
@@ -281,6 +288,7 @@ impl Ingestor {
         let ctx = FetchContext {
             client: &self.client,
             config: &validated.config,
+            cursor: None,
             etag: None,
             last_modified: None,
             max_items: 1,

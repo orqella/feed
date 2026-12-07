@@ -1,8 +1,9 @@
 # Feed — design
 
-Status: v0.2.5. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
-management) is implemented; the rest of this document describes the target
-system and the later phases. The implementation plan is in
+Status: v0.3.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+management) and M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
+Steam, YouTube, GitHub) are implemented. Personalization (M4) remains the
+target described later in this document. The implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -44,9 +45,10 @@ The product has three layers:
    learned score. The user can always see why an item was ranked, hide or mute
    signals, and reset the model.
 
-The first usable version is deliberately small: Hacker News, Lobsters,
-Civitai, and generic RSS, with a list/reader UI. The federated, research, and
-gaming adapters follow once the storage, scheduler, and reader are reliable.
+The first usable version covered Hacker News, Lobsters, Civitai, and generic
+RSS. The federated, research, and gaming adapters followed once storage,
+scheduling, and the reader were stable; all thirteen source kinds are now
+implemented. Personalization is the remaining major phase.
 
 ## 2. Goals and non-goals
 
@@ -561,9 +563,9 @@ UI shows the effective interval and the next run.
 ## 7. Source adapters
 
 The per-source endpoint details, auth requirements, quotas, and caveats are in
-[`SOURCES.md`](SOURCES.md). The build order is:
+[`SOURCES.md`](SOURCES.md). The implemented groups are:
 
-1. `hackernews`, `lobsters`, `rss`, `civitai` (MVP)
+1. `hackernews`, `lobsters`, `rss`, `civitai` (core reader)
 2. `bluesky`, `mastodon`, `lemmy`, `piefed` (federated/social)
 3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
 4. `opml` import/export (not an ingestion adapter; a source-management tool)

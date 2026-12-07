@@ -183,7 +183,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "Bluesky",
             description: "A public custom feed or one author's feed.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 2,
             default_interval_seconds: 600,
             min_interval_seconds: 300,
@@ -220,7 +220,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "Mastodon",
             description: "A hashtag, public timeline, or trending statuses on one instance.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -246,7 +246,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "Lemmy",
             description: "One community on a Lemmy instance.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -274,7 +274,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "PieFed",
             description: "One community or topic on a PieFed instance.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -302,6 +302,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                         ("Active", "Active"),
                     ],
                 ),
+                boolean("include_nsfw", "Include NSFW", false),
             ],
         },
         SourceKindMeta {
@@ -360,7 +361,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "Steam News",
             description: "News and announcements for one Steam app.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 3,
             default_interval_seconds: 1800,
             min_interval_seconds: 600,
@@ -381,7 +382,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "arXiv",
             description: "A category or search query from the arXiv API.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 3,
             default_interval_seconds: 86400,
             min_interval_seconds: 3600,
@@ -399,7 +400,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "Hugging Face",
             description: "Trending models, datasets, spaces, or daily papers.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -425,7 +426,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "YouTube channel",
             description: "The latest videos from one channel, via the public channel feed.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -435,7 +436,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                     text("channel", "Channel URL, handle, or ID", true),
                     "https://www.youtube.com/@Fireship",
                 ),
-                "Resolved to a UC... channel id once at save time.",
+                "Resolved to a UC... channel id on the first fetch and cached.",
             )],
         },
         SourceKindMeta {
@@ -443,7 +444,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             label: "GitHub",
             description: "Releases, tags, or commits from a public repository.",
             auth: "none",
-            available: false,
+            available: true,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -464,4 +465,23 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_catalog_kind_is_available_and_unique() {
+        let kinds = source_kinds();
+        let mut seen = HashSet::new();
+        for kind in &kinds {
+            assert!(seen.insert(kind.kind), "duplicate kind {}", kind.kind);
+            assert!(kind.available, "{} is still marked unavailable", kind.kind);
+            assert!(!kind.fields.is_empty(), "{} has no fields", kind.kind);
+        }
+        assert!(seen.contains("bluesky"));
+        assert!(seen.contains("github"));
+    }
 }

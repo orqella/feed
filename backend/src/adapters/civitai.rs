@@ -186,6 +186,7 @@ impl Adapter for CivitaiAdapter {
             .await?;
         if response.is_not_modified() {
             return Ok(FetchResult {
+                next_cursor: None,
                 not_modified: true,
                 etag: response.etag,
                 last_modified: response.last_modified,
@@ -215,6 +216,7 @@ impl Adapter for CivitaiAdapter {
 
         Ok(FetchResult {
             items,
+            next_cursor: None,
             // A top list starts at the top on every run; do not persist the
             // API cursor or a new model above the cursor would be missed.
             etag: response.etag,
@@ -296,6 +298,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
         media,
         score,
         comments_count: stats.and_then(|stats| stats.comments),
+        dedupe_url: None,
         raw_json: serde_json::to_string(&serde_json::json!({
             "id": model.id,
             "type": model.kind,

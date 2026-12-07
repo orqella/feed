@@ -7,7 +7,7 @@ before adding recommendation complexity.
 
 ## Current status
 
-M1 is implemented in this repository:
+M1, M2, and M3 are implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
@@ -15,6 +15,9 @@ M1 is implemented in this repository:
 - [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
 - [x] Safe HTTP client, SSRF guard, rate limiter, scheduler, retention task.
 - [x] Hacker News, Lobsters, RSS/Atom/JSON Feed, and Civitai adapters.
+- [x] Bluesky, Mastodon, Lemmy, and PieFed adapters.
+- [x] arXiv, Hugging Face, Steam, YouTube, and GitHub adapters.
+- [x] Per-source cursor storage for resolved values such as YouTube channel ids.
 - [x] Normalization, canonical URLs, cross-source dedupe, FTS search.
 - [x] Items/sources/state/interactions/impressions/OPML API.
 - [x] Reader UI, source management, health panel, keyboard actions, overview card.
@@ -25,7 +28,8 @@ M1 is implemented in this repository:
 - [ ] Recommendation engine (Phase 4).
 
 The repo is intentionally design-first: the contracts and failure modes are
-written down before the adapters multiply.
+written down before the adapters multiply. Live smoke tests cover one source
+per kind; adapter mapping and validation are covered offline.
 
 ## Milestone map
 
@@ -139,12 +143,12 @@ This is the first version worth using daily.
 - Add HN top, Lobsters hottest, and three RSS feeds in under two minutes.
 - A manual refresh returns new items; a scheduled refresh runs unattended.
 - 500+ items load in under 2 seconds; no duplicate `(source, external_id)`
-  rows; restart preserves state. **M1 smoke-tested at 63 raw items; the 500+
-  item/performance target still needs a long-running test.**
+  rows; restart preserves state. **Live smoke test: 21 sources, 699 items,
+  zero source errors after a concurrent refresh burst.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **16 tests pass
-  as of the M1 cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **35 tests pass
+  as of the M2/M3 cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -158,26 +162,31 @@ This is the first version worth using daily.
 
 ### Backend
 
-- [ ] `bluesky`: custom feed URI + author feed; cursor; filters; no anonymous
-  search (surface an explanatory error if selected).
-- [ ] `mastodon`: public/tag/trends; instance capability probe; spoiler text;
-  media; rate-limit headers.
-- [ ] `lemmy`: v3 community/instance listings; instance probe; removed/deleted
-  handling; optional NSFW flag.
-- [ ] `piefed`: alpha post/list; community/topic/feed; separate config and
+- [x] `bluesky`: custom feed URI + author feed; filters; first page per run;
+  no anonymous search (not offered).
+- [x] `mastodon`: public/tag/trends; spoiler text; media; actionable error for
+  instances that disable anonymous timelines.
+- [x] `lemmy`: v3 community/instance listings; removed/deleted handling;
+  optional NSFW flag.
+- [x] `piefed`: alpha post/list; community/topic/feed; separate config and
   tolerant parsing.
-- [ ] Per-host limiters for instances; auth error classification
-  (`needs_attention`, no fast retry).
-- [ ] Source test endpoint returns a sample item and warnings for each kind.
-- [ ] Fixture tests for all four; a recorded "field moved" test that returns a
-  warning instead of crashing.
+- [x] Per-host limiters for instances; auth error classification
+  (no fast retry).
+- [x] Source test endpoint returns a sample item and warnings for each kind.
+- [x] Mapping/validation tests for all four.
+- [ ] Instance capability probe (`/api/v1/instance`, `/api/v3/site`) and a
+  recorded "field moved" warning path.
+- [ ] Persisted pagination cursors for manual "load more" (scheduled polls
+  intentionally fetch the first page so new items are not missed).
 
 ### UI
 
-- [ ] Kind-specific field forms for instance/community/hashtag/feed URI.
-- [ ] "Needs attention" badge and edit flow for auth/instance errors.
-- [ ] Spoiler/content-warning disclosure.
-- [ ] Source labels for channels (e.g., `fediverse`, `ai`).
+- [x] Kind-specific field forms for instance/community/hashtag/feed URI.
+- [x] Source labels for channels (e.g., `fediverse`, `ai`).
+- [x] Source rows expose `last_error` and the edit flow.
+- [ ] A distinct "needs attention" badge for auth/instance errors.
+- [ ] Collapsible spoiler/content-warning disclosure (the warning is currently
+  shown inline before the body).
 
 ### Acceptance
 
@@ -192,27 +201,31 @@ This is the first version worth using daily.
 
 ### Backend
 
-- [ ] `arxiv`: query builder, Atom parsing, 3-second delay, 24h schedule,
-  attribution string.
-- [ ] `huggingface`: models/datasets/spaces trending + daily papers; mode
-  select; page size; optional blog RSS via the RSS adapter.
-- [ ] `steam`: app ID, feed filters, `contents` normalization, RSS fallback.
-- [ ] `youtube`: handle/URL to channel id resolution, channel RSS, 15-item
-  limit, graceful failure.
-- [ ] `github`: releases/tags/commits Atom, conditional GET, public repos only.
-- [ ] Cross-source dedupe hints: arXiv id and canonical URL.
-- [ ] Fixture tests and a "source removed/renamed" test for each.
+- [x] `arxiv`: query builder, Atom parsing, 24h schedule, and a one-hour
+  minimum between manual runs (stricter than the 3-second API courtesy).
+- [x] `huggingface`: models/datasets/spaces trending + daily papers; mode
+  select; page size.
+- [x] `steam`: app ID, feed filters, `contents` normalization.
+- [x] `youtube`: handle/URL to channel id resolution cached in `cursor_json`,
+  channel RSS, and graceful failure.
+- [x] `github`: releases/tags/commits Atom, conditional GET, public repos only.
+- [x] Cross-source dedupe hints: arXiv id (version-insensitive) groups arXiv
+  and Hugging Face daily-paper items by canonical URL.
+- [x] Mapping/validation tests for all five.
+- [ ] Steam RSS fallback when the Web API fails.
+- [ ] A "source removed/renamed" warning test for each.
 
 ### UI
 
-- [ ] Add-source presets for arXiv categories, HF modes, Steam app IDs, YouTube
-  channel, GitHub repo.
-- [ ] "Research" and "Gaming" starter packs (opt-in, editable).
-- [ ] App ID/channel/repo helper text and validation.
+- [x] Kind-specific fields, placeholders, and validation for arXiv categories,
+  HF modes, Steam app IDs, YouTube channels, and GitHub repos.
+- [ ] One-click add-source presets and opt-in starter packs.
+- [ ] Dedicated "Research" and "Gaming" channel labels/packs.
 
 ### Acceptance
 
-- arXiv fetch respects the 3-second delay and does not poll more than daily.
+- arXiv makes at most one request per source per run and is scheduled daily;
+  manual refreshes are spaced by the adapter's one-hour minimum.
 - HF models/datasets/spaces/papers each return items; daily papers dedupe
   against arXiv by id.
 - Steam app 440 returns news; YouTube Fireship-style channel resolves and
