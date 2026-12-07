@@ -1,0 +1,379 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::SqlitePool;
+use tokio::sync::Mutex;
+
+use crate::{
+    adapters::{AdapterError, AdapterRegistry, FetchContext},
+    http_client::{HostLimiter, SafeClient},
+    model::SourceRow,
+    normalize,
+    repo::{self, FetchRunFinish, FetchSuccess},
+};
+
+#[derive(Debug, Clone)]
+pub struct IngestSettings {
+    pub default_interval_seconds: u64,
+    pub retention_days: u64,
+    pub max_items: usize,
+    pub fts_enabled: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IngestError {
+    #[error("source not found")]
+    NotFound,
+    #[error("source is already refreshing")]
+    Busy,
+    #[error(transparent)]
+    Adapter(#[from] AdapterError),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RefreshOutcome {
+    pub source_id: String,
+    pub seen: usize,
+    pub new: usize,
+    pub not_modified: bool,
+    pub warnings: Vec<String>,
+    pub next_fetch_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TestItem {
+    pub title: String,
+    pub url: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TestOutcome {
+    pub host: String,
+    pub items: Vec<TestItem>,
+    pub warnings: Vec<String>,
+}
+
+pub struct Ingestor {
+    pool: SqlitePool,
+    registry: Arc<AdapterRegistry>,
+    client: SafeClient,
+    limiter: HostLimiter,
+    locks: Mutex<HashSet<String>>,
+    settings: IngestSettings,
+}
+
+impl Ingestor {
+    pub fn new(
+        pool: SqlitePool,
+        registry: Arc<AdapterRegistry>,
+        settings: IngestSettings,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            registry,
+            client: SafeClient::new(format!(
+                "Feed/{} (+https://orqella.io; Orqella module)",
+                env!("CARGO_PKG_VERSION")
+            )),
+            limiter: HostLimiter::new(),
+            locks: Mutex::new(HashSet::new()),
+            settings,
+        })
+    }
+
+    pub async fn refresh_source(
+        &self,
+        source_id: &str,
+        manual: bool,
+    ) -> Result<RefreshOutcome, IngestError> {
+        let Some(source) = repo::get_source(&self.pool, source_id).await? else {
+            return Err(IngestError::NotFound);
+        };
+
+        {
+            let mut locks = self.locks.lock().await;
+            if !locks.insert(source.id.clone()) {
+                return Err(IngestError::Busy);
+            }
+        }
+
+        let result = self.refresh_locked(&source, manual).await;
+        self.locks.lock().await.remove(&source.id);
+        if let Err(error) = &result {
+            tracing::warn!(
+                source = %source.id,
+                kind = %source.kind,
+                %error,
+                "source refresh failed"
+            );
+        }
+        result
+    }
+
+    async fn refresh_locked(
+        &self,
+        source: &SourceRow,
+        _manual: bool,
+    ) -> Result<RefreshOutcome, IngestError> {
+        let adapter = self
+            .registry
+            .get(&source.kind)
+            .ok_or_else(|| IngestError::Other(format!("unknown source kind `{}`", source.kind)))?;
+        let validated = adapter.validate(&source.config())?;
+        let minimum = Duration::from_secs(adapter.min_interval_seconds().max(1));
+        self.limiter.wait(&validated.host, minimum).await;
+
+        let run_id = repo::start_fetch_run(&self.pool, &source.id).await?;
+        let started = Instant::now();
+        let ctx = FetchContext {
+            client: &self.client,
+            config: &validated.config,
+            etag: source.etag.as_deref(),
+            last_modified: source.last_modified.as_deref(),
+            max_items: self.settings.max_items,
+        };
+
+        let result = adapter.fetch(&ctx).await;
+        match result {
+            Ok(fetch) => {
+                let prepared: Vec<_> = fetch
+                    .items
+                    .into_iter()
+                    .map(|item| normalize::prepare(item, &source.kind))
+                    .collect();
+                let outcome = repo::upsert_items(
+                    &self.pool,
+                    &source.id,
+                    &prepared,
+                    self.settings.fts_enabled,
+                )
+                .await?;
+                let next_fetch_at = self.next_fetch_at(source, adapter.min_interval_seconds());
+                if fetch.not_modified {
+                    repo::mark_fetch_not_modified(
+                        &self.pool,
+                        &source.id,
+                        &next_fetch_at,
+                        fetch.etag.as_deref().or(source.etag.as_deref()),
+                        fetch
+                            .last_modified
+                            .as_deref()
+                            .or(source.last_modified.as_deref()),
+                    )
+                    .await?;
+                } else {
+                    repo::mark_fetch_success(
+                        &self.pool,
+                        &source.id,
+                        FetchSuccess {
+                            next_fetch_at: &next_fetch_at,
+                            etag: fetch.etag.as_deref().or(source.etag.as_deref()),
+                            last_modified: fetch
+                                .last_modified
+                                .as_deref()
+                                .or(source.last_modified.as_deref()),
+                        },
+                    )
+                    .await?;
+                }
+
+                let status = if fetch.not_modified {
+                    "not_modified"
+                } else {
+                    "ok"
+                };
+                repo::finish_fetch_run(
+                    &self.pool,
+                    run_id,
+                    FetchRunFinish {
+                        status,
+                        http_status: None,
+                        items_seen: outcome.seen as i64,
+                        items_new: outcome.new as i64,
+                        error: None,
+                        duration_ms: started.elapsed().as_millis() as i64,
+                    },
+                )
+                .await?;
+
+                for warning in &fetch.warnings {
+                    tracing::warn!(source = %source.id, kind = %source.kind, "{warning}");
+                }
+
+                Ok(RefreshOutcome {
+                    source_id: source.id.clone(),
+                    seen: outcome.seen,
+                    new: outcome.new,
+                    not_modified: fetch.not_modified,
+                    warnings: fetch.warnings,
+                    next_fetch_at,
+                })
+            }
+            Err(error) => {
+                let next_fetch_at = self.backoff_at(source, &error);
+                repo::mark_fetch_failure(
+                    &self.pool,
+                    &source.id,
+                    &next_fetch_at,
+                    &error.to_string(),
+                )
+                .await?;
+                repo::finish_fetch_run(
+                    &self.pool,
+                    run_id,
+                    FetchRunFinish {
+                        status: "error",
+                        http_status: None,
+                        items_seen: 0,
+                        items_new: 0,
+                        error: Some(&error.to_string()),
+                        duration_ms: started.elapsed().as_millis() as i64,
+                    },
+                )
+                .await?;
+                Err(IngestError::Adapter(error))
+            }
+        }
+    }
+
+    pub async fn test_source(
+        &self,
+        kind: &str,
+        config: &Value,
+    ) -> Result<TestOutcome, IngestError> {
+        let adapter = self
+            .registry
+            .get(kind)
+            .ok_or_else(|| IngestError::Other(format!("unknown source kind `{kind}`")))?;
+        let validated = adapter.validate(config)?;
+        let ctx = FetchContext {
+            client: &self.client,
+            config: &validated.config,
+            etag: None,
+            last_modified: None,
+            max_items: 1,
+        };
+        let result = adapter.fetch(&ctx).await?;
+        let items = result
+            .items
+            .into_iter()
+            .map(|item| TestItem {
+                title: item.title,
+                url: item.url,
+                author: item.author,
+                published_at: item
+                    .published_at
+                    .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            })
+            .collect();
+        Ok(TestOutcome {
+            host: validated.host,
+            items,
+            warnings: result.warnings,
+        })
+    }
+
+    fn next_fetch_at(&self, source: &SourceRow, adapter_minimum: u64) -> String {
+        let interval = (source.interval_seconds.max(adapter_minimum as i64).max(60)) as u64;
+        let jittered = jitter(interval);
+        (Utc::now() + chrono::Duration::seconds(jittered as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    fn backoff_at(&self, source: &SourceRow, error: &AdapterError) -> String {
+        let base = source
+            .interval_seconds
+            .max(self.settings.default_interval_seconds as i64)
+            .max(300) as u64;
+        let failures = source.consecutive_failures.max(0) as u32 + 1;
+        let multiplier = 1u64.checked_shl(failures.min(5)).unwrap_or(32);
+        let mut delay = base.saturating_mul(multiplier).clamp(300, 86_400);
+        if let Some(retry_after) = error.retry_after().and_then(parse_retry_after) {
+            delay = retry_after.clamp(60, 86_400);
+        }
+        delay = match error {
+            AdapterError::Auth(_) => delay.max(21_600),
+            AdapterError::Permanent(_) => delay.max(86_400),
+            _ => delay,
+        };
+        (Utc::now() + chrono::Duration::seconds(delay as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    pub async fn run_scheduler(self: Arc<Self>) {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            let due = match repo::due_sources(&self.pool, 20).await {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!(%error, "could not query due sources");
+                    continue;
+                }
+            };
+            for source in due {
+                let permit = match semaphore.clone().acquire_owned().await {
+                    Ok(permit) => permit,
+                    Err(_) => continue,
+                };
+                let ingestor = self.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = ingestor.refresh_source(&source.id, false).await {
+                        tracing::debug!(
+                            source = %source.id,
+                            kind = %source.kind,
+                            %error,
+                            "scheduled refresh did not complete"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    pub async fn run_maintenance(self: Arc<Self>) {
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        loop {
+            if let Err(error) = repo::prune(
+                &self.pool,
+                self.settings.retention_days,
+                self.settings.fts_enabled,
+            )
+            .await
+            {
+                tracing::warn!(%error, "feed retention prune failed");
+            }
+            tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        }
+    }
+}
+
+fn jitter(base: u64) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let percent = 90 + nanos % 21; // 90..=110
+    (base.saturating_mul(percent) / 100).max(60)
+}
+
+fn parse_retry_after(value: &str) -> Option<u64> {
+    if let Ok(seconds) = value.trim().parse::<u64>() {
+        return Some(seconds);
+    }
+    chrono::DateTime::parse_from_rfc2822(value.trim())
+        .ok()
+        .map(|date| (date.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64)
+}

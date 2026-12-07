@@ -1,14 +1,12 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.1.0"
+version = "0.2.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
 overview = "ui/overview.html"
-# The card is built but stays off the default dashboard until the reader has
-# real items. Flip this to true when Phase 1 lands.
-overview_default = false
+overview_default = true
 page_default = true
 icon = "ui/icon.svg"
 node_scope = "hub"

@@ -1,24 +1,30 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 use crate::{
+    adapters::{AdapterError, AdapterRegistry},
     catalog,
     config::{ModuleConfig, Settings},
     db::{self, StatusSnapshot},
+    ingest::{Ingestor, TestOutcome},
+    model::{ItemDetail, ItemListResponse, ItemStateView, SourceView},
+    opml, repo,
 };
 
 const API_VERSION: &str = "1";
@@ -34,10 +40,19 @@ pub struct AppState {
     pub db_path: PathBuf,
     pub config: ModuleConfig,
     pub node: Option<String>,
+    pub registry: Arc<AdapterRegistry>,
+    pub ingestor: Arc<Ingestor>,
+    pub fts_enabled: bool,
 }
 
 impl AppState {
-    pub fn from_settings(pool: SqlitePool, settings: Settings) -> Self {
+    pub fn new(
+        pool: SqlitePool,
+        settings: Settings,
+        registry: Arc<AdapterRegistry>,
+        ingestor: Arc<Ingestor>,
+        fts_enabled: bool,
+    ) -> Self {
         Self {
             pool,
             token: Arc::from(settings.token),
@@ -47,6 +62,9 @@ impl AppState {
             db_path: settings.db_path,
             config: settings.module_config,
             node: settings.node,
+            registry,
+            ingestor,
+            fts_enabled,
         }
     }
 
@@ -60,6 +78,21 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/status", get(status))
+        .route("/api/v1/items", get(list_items))
+        .route("/api/v1/items/{id}", get(get_item))
+        .route("/api/v1/items/{id}/state", post(set_item_state))
+        .route("/api/v1/items/{id}/interactions", post(record_interaction))
+        .route("/api/v1/impressions", post(record_impressions))
+        .route("/api/v1/sources", get(list_sources).post(create_source))
+        .route("/api/v1/sources/test", post(test_source))
+        .route(
+            "/api/v1/sources/{id}",
+            get(get_source).patch(update_source).delete(delete_source),
+        )
+        .route("/api/v1/sources/{id}/refresh", post(refresh_source))
+        .route("/api/v1/export", get(export))
+        .route("/api/v1/import", post(import))
+        .route("/api/v1/maintenance/prune", post(prune))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), require_token))
         .layer(TraceLayer::new_for_http())
@@ -135,32 +168,27 @@ struct MetaResponse {
     api_version: &'static str,
     node_scope: &'static str,
     source_kinds: Vec<catalog::SourceKindMeta>,
+    builtin_channels: Vec<&'static str>,
     features: Features,
 }
 
-async fn meta(State(state): State<AppState>) -> Result<Json<MetaResponse>, ApiError> {
-    let fts5 = db::meta_value(&state.pool, "fts5")
-        .await
-        .map(|value| value.as_deref() == Some("1"))
-        .unwrap_or(false);
-
-    Ok(Json(MetaResponse {
+async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
+    Json(MetaResponse {
         name: "Feed",
         version: env!("CARGO_PKG_VERSION"),
         api_version: API_VERSION,
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
+        builtin_channels: vec!["all", "for-you", "saved"],
         features: Features {
-            // These flip to true as the corresponding phases land. Keeping
-            // them explicit lets the UI avoid advertising unfinished paths.
-            ingestion: false,
+            ingestion: true,
             recommendations: false,
-            search: fts5,
-            fts5,
+            search: state.fts_enabled,
+            fts5: state.fts_enabled,
             embeddings: false,
             remote_images: state.config.load_remote_images,
         },
-    }))
+    })
 }
 
 #[derive(Serialize)]
@@ -228,12 +256,528 @@ async fn status(State(state): State<AppState>) -> Result<Json<StatusResponse>, A
         },
         storage,
         scheduler: SchedulerStatus {
-            // The scheduler is introduced in Phase 1. Reporting the truth is
-            // more useful than pretending it is running.
-            running: false,
+            running: true,
             due_sources,
         },
     }))
+}
+
+#[derive(Serialize)]
+struct SourcesResponse {
+    sources: Vec<SourceView>,
+}
+
+async fn list_sources(State(state): State<AppState>) -> Result<Json<SourcesResponse>, ApiError> {
+    let sources = repo::source_views(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("sources_unavailable", error))?;
+    Ok(Json(SourcesResponse { sources }))
+}
+
+async fn get_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SourceView>, ApiError> {
+    repo::source_view(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("source_not_found", "That source does not exist."))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateSourceRequest {
+    kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    config: Value,
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    interval_seconds: Option<u64>,
+}
+
+async fn create_source(
+    State(state): State<AppState>,
+    Json(body): Json<CreateSourceRequest>,
+) -> Result<Response, ApiError> {
+    let adapter = state
+        .registry
+        .get(&body.kind)
+        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
+    let validated = adapter
+        .validate(&body.config)
+        .map_err(api_error_from_adapter)?;
+    let name = body
+        .name
+        .or(validated.name)
+        .unwrap_or_else(|| fallback_name(&body.kind, &validated.config));
+    let interval = body
+        .interval_seconds
+        .unwrap_or_else(|| adapter.default_interval_seconds())
+        .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+    let labels = body.labels.unwrap_or(validated.labels);
+
+    let source = repo::create_source(
+        &state.pool,
+        repo::NewSource {
+            kind: body.kind,
+            name,
+            config: validated.config,
+            labels,
+            enabled: body.enabled.unwrap_or(true),
+            interval_seconds: interval as i64,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("source_create_failed", error))?;
+
+    let view = repo::source_view(&state.pool, &source.id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?
+        .ok_or_else(|| ApiError::internal("source_unavailable", "Source disappeared"))?;
+    Ok((StatusCode::CREATED, Json(view)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchSourceRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    config: Option<Value>,
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    interval_seconds: Option<u64>,
+}
+
+async fn update_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchSourceRequest>,
+) -> Result<Json<SourceView>, ApiError> {
+    let existing = repo::get_source(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("source_not_found", "That source does not exist."))?;
+    let adapter = state
+        .registry
+        .get(&existing.kind)
+        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
+
+    let provided_config = body.config.is_some();
+    let config = body.config.clone().unwrap_or_else(|| existing.config());
+    let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+    let reset_fetch_state = provided_config && validated.config != existing.config();
+    let name = body.name.unwrap_or(existing.name.clone());
+    let labels = body.labels.unwrap_or_else(|| existing.labels());
+    let interval = body
+        .interval_seconds
+        .unwrap_or(existing.interval_seconds.max(60) as u64)
+        .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+
+    let updated = repo::update_source(
+        &state.pool,
+        &id,
+        repo::SourceUpdate {
+            name,
+            config: validated.config,
+            labels,
+            enabled: body.enabled.unwrap_or(existing.enabled()),
+            interval_seconds: interval as i64,
+            reset_fetch_state,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("source_update_failed", error))?;
+    if updated.is_none() {
+        return Err(ApiError::not_found(
+            "source_not_found",
+            "That source does not exist.",
+        ));
+    }
+
+    let view = repo::source_view(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("source_not_found", "That source does not exist."))?;
+    Ok(Json(view))
+}
+
+async fn delete_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = repo::delete_source(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_delete_failed", error))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(
+            "source_not_found",
+            "That source does not exist.",
+        ))
+    }
+}
+
+async fn refresh_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let exists = repo::get_source(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?;
+    if exists.is_none() {
+        return Err(ApiError::not_found(
+            "source_not_found",
+            "That source does not exist.",
+        ));
+    }
+    let ingestor = state.ingestor.clone();
+    tokio::spawn(async move {
+        let _ = ingestor.refresh_source(&id, true).await;
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": true }))))
+}
+
+#[derive(Debug, Deserialize)]
+struct TestSourceRequest {
+    kind: String,
+    config: Value,
+}
+
+async fn test_source(
+    State(state): State<AppState>,
+    Json(body): Json<TestSourceRequest>,
+) -> Result<Json<TestOutcome>, ApiError> {
+    state
+        .ingestor
+        .test_source(&body.kind, &body.config)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            crate::ingest::IngestError::Adapter(error) => api_error_from_adapter(error),
+            other => ApiError::internal("source_test_failed", other),
+        })
+}
+
+#[derive(Debug, Deserialize)]
+struct ItemsParams {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_items(
+    State(state): State<AppState>,
+    Query(params): Query<ItemsParams>,
+) -> Result<Json<ItemListResponse>, ApiError> {
+    let channel = params.channel.unwrap_or_else(|| "all".to_string());
+    let state_name = params
+        .state
+        .unwrap_or_else(|| if channel == "saved" { "all" } else { "unread" }.to_string());
+    let query = repo::ItemQuery {
+        channel,
+        source: params.source,
+        state: state_name,
+        q: params.q,
+        sort: params.sort.unwrap_or_else(|| "new".to_string()),
+        cursor: params.cursor,
+        limit: params.limit.unwrap_or(30),
+    };
+    let response = repo::list_items(&state.pool, &query, state.fts_enabled)
+        .await
+        .map_err(|error| ApiError::internal("items_unavailable", error))?;
+    Ok(Json(response))
+}
+
+async fn get_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ItemDetail>, ApiError> {
+    repo::get_item(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("item_unavailable", error))?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("item_not_found", "That item does not exist."))
+}
+
+#[derive(Debug, Deserialize)]
+struct StateRequest {
+    #[serde(default)]
+    read: Option<bool>,
+    #[serde(default)]
+    saved: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct StateResponse {
+    state: ItemStateView,
+}
+
+async fn set_item_state(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<StateRequest>,
+) -> Result<Json<StateResponse>, ApiError> {
+    let state_view = repo::set_item_state(
+        &state.pool,
+        &id,
+        repo::StatePatch {
+            read: body.read,
+            saved: body.saved,
+            hidden: body.hidden,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("state_update_failed", error))?
+    .ok_or_else(|| ApiError::not_found("item_not_found", "That item does not exist."))?;
+    Ok(Json(StateResponse { state: state_view }))
+}
+
+#[derive(Debug, Deserialize)]
+struct InteractionRequest {
+    kind: String,
+    #[serde(default)]
+    value: Option<f64>,
+    #[serde(default)]
+    surface: Option<String>,
+}
+
+async fn record_interaction(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<InteractionRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed = [
+        "open",
+        "dwell",
+        "save",
+        "unsave",
+        "hide",
+        "unhide",
+        "more_like",
+        "less_like",
+        "mark_read",
+        "mark_unread",
+    ];
+    if !allowed.contains(&body.kind.as_str()) {
+        return Err(ApiError::bad_request(
+            "invalid_interaction",
+            "Unknown interaction kind.",
+        ));
+    }
+    let found = repo::record_interaction(
+        &state.pool,
+        &id,
+        &body.kind,
+        body.value.unwrap_or(1.0),
+        body.surface.as_deref(),
+    )
+    .await
+    .map_err(|error| ApiError::internal("interaction_failed", error))?;
+    if !found {
+        return Err(ApiError::not_found(
+            "item_not_found",
+            "That item does not exist.",
+        ));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ImpressionsRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    surface: Option<String>,
+}
+
+async fn record_impressions(
+    State(state): State<AppState>,
+    Json(body): Json<ImpressionsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    repo::record_impressions(&state.pool, &body.ids, body.surface.as_deref())
+        .await
+        .map_err(|error| ApiError::internal("impressions_failed", error))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportParams {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ExportResponse {
+    format: &'static str,
+    content: String,
+}
+
+async fn export(
+    State(state): State<AppState>,
+    Query(params): Query<ExportParams>,
+) -> Result<Json<ExportResponse>, ApiError> {
+    let format = params.format.as_deref().unwrap_or("opml");
+    let sources = repo::list_sources(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("export_failed", error))?;
+    match format {
+        "opml" => Ok(Json(ExportResponse {
+            format: "opml",
+            content: opml::export(&sources),
+        })),
+        "json" => {
+            let views = repo::source_views(&state.pool)
+                .await
+                .map_err(|error| ApiError::internal("export_failed", error))?;
+            let content = serde_json::to_string_pretty(&views)
+                .map_err(|error| ApiError::internal("export_failed", error))?;
+            Ok(Json(ExportResponse {
+                format: "json",
+                content,
+            }))
+        }
+        _ => Err(ApiError::bad_request(
+            "unsupported_format",
+            "Export format must be opml or json.",
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportRequest {
+    #[serde(default)]
+    format: Option<String>,
+    content: String,
+}
+
+async fn import(
+    State(state): State<AppState>,
+    Json(body): Json<ImportRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let format = body.format.as_deref().unwrap_or_else(|| {
+        if body.content.trim_start().starts_with('<') {
+            "opml"
+        } else {
+            "json"
+        }
+    });
+    if format != "opml" {
+        return Err(ApiError::bad_request(
+            "unsupported_format",
+            "Only OPML import is supported in this version.",
+        ));
+    }
+    let feeds = opml::import(&body.content)
+        .map_err(|error| ApiError::bad_request("opml_invalid", error))?;
+    let existing: HashSet<String> = repo::list_sources(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("import_failed", error))?
+        .into_iter()
+        .filter(|source| source.kind == "rss")
+        .filter_map(|source| {
+            source
+                .config()
+                .get("url")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .collect();
+    let adapter = state
+        .registry
+        .get("rss")
+        .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    for feed in feeds {
+        if existing.contains(&feed.url) {
+            skipped += 1;
+            continue;
+        }
+        let config = json!({ "url": feed.url });
+        let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+        repo::create_source(
+            &state.pool,
+            repo::NewSource {
+                kind: "rss".to_string(),
+                name: feed.name,
+                config: validated.config,
+                labels: feed.labels,
+                enabled: true,
+                interval_seconds: adapter.default_interval_seconds() as i64,
+            },
+        )
+        .await
+        .map_err(|error| ApiError::internal("import_failed", error))?;
+        imported += 1;
+    }
+    Ok(Json(json!({ "imported": imported, "skipped": skipped })))
+}
+
+async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let removed = repo::prune(
+        &state.pool,
+        state.config.retention_days(),
+        state.fts_enabled,
+    )
+    .await
+    .map_err(|error| ApiError::internal("prune_failed", error))?;
+    Ok(Json(json!({ "removed": removed })))
+}
+
+fn fallback_name(kind: &str, config: &Value) -> String {
+    if let Some(url) = config.get("url").and_then(Value::as_str)
+        && let Ok(parsed) = url::Url::parse(url)
+    {
+        return parsed
+            .host_str()
+            .map(|host| format!("{kind} · {host}"))
+            .unwrap_or_else(|| kind.to_string());
+    }
+    kind.to_string()
+}
+
+fn api_error_from_adapter(error: AdapterError) -> ApiError {
+    match error {
+        AdapterError::InvalidConfig(message) => ApiError::bad_request("invalid_config", message),
+        AdapterError::Auth(message) => ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "source_auth",
+            message: format!("The source requires authentication: {message}"),
+        },
+        AdapterError::RateLimited { message, .. } => ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "source_rate_limited",
+            message: format!("The source rate-limited this request: {message}"),
+        },
+        AdapterError::Transient(message)
+        | AdapterError::Parse(message)
+        | AdapterError::Permanent(message) => ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "source_error",
+            message,
+        },
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -263,6 +807,22 @@ impl ApiError {
             message: "The Feed sidecar could not complete the request.".to_string(),
         }
     }
+
+    fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -289,6 +849,8 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
     use tower::ServiceExt;
 
+    use crate::ingest::IngestSettings;
+
     async fn test_state() -> AppState {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -300,16 +862,33 @@ mod tests {
             .await
             .expect("migrations");
 
-        AppState {
-            pool,
-            token: Arc::from("test-token-0123456789"),
-            started_at: Utc::now(),
-            started: Instant::now(),
+        let registry = Arc::new(AdapterRegistry::built_in());
+        let settings = Settings {
+            port: 0,
+            token: "test-token-0123456789".to_string(),
             data_dir: PathBuf::from("/tmp/feed-test"),
             db_path: PathBuf::from("/tmp/feed-test/feed.db"),
-            config: ModuleConfig::default(),
+            module_config: ModuleConfig::default(),
             node: Some("test-node".to_string()),
-        }
+        };
+        let ingestor = Ingestor::new(
+            pool.clone(),
+            registry.clone(),
+            IngestSettings {
+                default_interval_seconds: 900,
+                retention_days: 90,
+                max_items: 10,
+                fts_enabled: false,
+            },
+        );
+        AppState::new(pool, settings, registry, ingestor, false)
+    }
+
+    fn token_header() -> (header::HeaderName, &'static str) {
+        (
+            header::HeaderName::from_static("x-orqella-module-token"),
+            "test-token-0123456789",
+        )
     }
 
     #[tokio::test]
@@ -330,14 +909,12 @@ mod tests {
     #[tokio::test]
     async fn health_accepts_the_module_token() {
         let app = router(test_state().await);
+        let (name, value) = token_header();
         let response = app
             .oneshot(
                 Request::builder()
                     .uri("/health")
-                    .header(
-                        header::HeaderName::from_static("x-orqella-module-token"),
-                        "test-token-0123456789",
-                    )
+                    .header(name, value)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -352,14 +929,12 @@ mod tests {
     #[tokio::test]
     async fn status_reports_an_empty_store() {
         let app = router(test_state().await);
+        let (name, value) = token_header();
         let response = app
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/status")
-                    .header(
-                        header::HeaderName::from_static("x-orqella-module-token"),
-                        "test-token-0123456789",
-                    )
+                    .header(name, value)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -370,6 +945,48 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["storage"]["sources"], 0);
         assert_eq!(json["storage"]["items"], 0);
-        assert_eq!(json["scheduler"]["running"], false);
+        assert_eq!(json["scheduler"]["running"], true);
+    }
+
+    #[tokio::test]
+    async fn creates_and_lists_an_rss_source() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "kind": "rss",
+            "name": "Example feed",
+            "config": { "url": "https://example.com/feed.xml" }
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(json["sources"][0]["kind"], "rss");
     }
 }

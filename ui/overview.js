@@ -15,56 +15,96 @@
     badge.dataset.tone = tone;
   };
 
-  const openFeed = () => {
-    window.orqella.call("module.open", { path: "/" }).catch((error) => {
+  const fmtRelative = (value) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const minutes = Math.floor(Math.max(0, Date.now() - date.getTime()) / 60000);
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h`;
+    return `${Math.floor(hours / 24)}d`;
+  };
+
+  const open = (itemId) => {
+    const path = itemId ? `/?item=${encodeURIComponent(itemId)}` : "/";
+    window.orqella.call("module.open", { path }).catch((error) => {
       console.error(error);
     });
   };
 
+  const renderItems = (items) => {
+    const list = $("feed-ov-list");
+    if (!list) return;
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted feed-ov-empty";
+      empty.textContent = "No unread items yet. Add a source or refresh.";
+      list.replaceChildren(empty);
+      return;
+    }
+    list.replaceChildren(
+      ...items.map((item) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-ov-item";
+        button.addEventListener("click", () => open(item.id));
+
+        const meta = document.createElement("span");
+        meta.className = "feed-ov-meta";
+        meta.dataset.kind = item.source_kind;
+        const dot = document.createElement("span");
+        dot.className = "feed-source-dot";
+        dot.setAttribute("aria-hidden", "true");
+        const source = document.createElement("span");
+        source.textContent = item.source_name;
+        const time = document.createElement("span");
+        time.textContent = fmtRelative(item.published_at || item.fetched_at);
+        meta.append(dot, source, time);
+
+        const title = document.createElement("span");
+        title.className = "feed-ov-item-title";
+        title.textContent = item.title;
+
+        button.append(meta, title);
+        return button;
+      })
+    );
+  };
+
   window.orqella.ready(async () => {
-    const open = $("feed-ov-open");
-    if (open) open.addEventListener("click", openFeed);
+    const openButton = $("feed-ov-open");
+    if (openButton) openButton.addEventListener("click", () => open());
 
     try {
-      const status = await window.orqella.call("backend.request", {
-        method: "GET",
-        path: "/api/v1/status",
-      });
+      const [status, payload] = await Promise.all([
+        window.orqella.call("backend.request", { method: "GET", path: "/api/v1/status" }),
+        window.orqella.call("backend.request", {
+          method: "GET",
+          path: "/api/v1/items?channel=for-you&state=unread&sort=new&limit=3",
+        }),
+      ]);
       const storage = status.storage || {};
       const sources = storage.sources ?? 0;
       setBadge(sources > 0 ? "Ready" : "Setup", sources > 0 ? "ok" : "wait");
-      setText(
-        "feed-ov-line",
-        sources > 0
-          ? `${sources} source${sources === 1 ? "" : "s"} · ${storage.unread ?? 0} unread`
-          : "No sources yet. The reader lands in Phase 1."
-      );
-      setText(
-        "feed-ov-sub",
-        sources > 0
-          ? "Open the reader to browse and save items."
-          : "The Rust sidecar and SQLite store are ready."
-      );
       setText("feed-ov-sources", String(sources));
       setText("feed-ov-unread", String(storage.unread ?? 0));
       setText("feed-ov-saved", String(storage.saved ?? 0));
-      setText(
-        "feed-ov-note",
-        storage.fts5 ? "FTS5 ready · local only" : "Local only"
-      );
+      setText("feed-ov-note", storage.fts5 ? "FTS5 · local only" : "Local only");
+      renderItems(Array.isArray(payload?.items) ? payload.items : []);
     } catch (error) {
       setBadge("Offline", "offline");
-      setText("feed-ov-line", "The Feed sidecar is not running.");
-      setText(
-        "feed-ov-sub",
-        /permission|backend/i.test(String(error?.message || error))
-          ? "Grant backend in Settings → Modules → Feed."
-          : "Open the module to see the setup status."
-      );
       setText("feed-ov-sources", "—");
       setText("feed-ov-unread", "—");
       setText("feed-ov-saved", "—");
-      setText("feed-ov-note", "Design + scaffold");
+      setText("feed-ov-note", /permission|backend/i.test(String(error?.message || error)) ? "Grant backend permission" : "Sidecar not running");
+      const list = $("feed-ov-list");
+      if (list) {
+        const empty = document.createElement("p");
+        empty.className = "small muted feed-ov-empty";
+        empty.textContent = "Open Feed to finish setup.";
+        list.replaceChildren(empty);
+      }
     }
   });
 })();

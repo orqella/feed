@@ -7,16 +7,21 @@ before adding recommendation complexity.
 
 ## Current status
 
-Phase 0 is in progress in this repository:
+M1 is implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
 - [x] Rust crate with axum, SQLx/SQLite, migrations, token auth.
 - [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
-- [x] UI status page and overview card that tolerate a stopped sidecar.
-- [x] Build/check scripts and CI skeleton.
-- [ ] Live source adapters (Phase 1).
-- [ ] Reader UI (Phase 1).
+- [x] Safe HTTP client, SSRF guard, rate limiter, scheduler, retention task.
+- [x] Hacker News, Lobsters, RSS/Atom/JSON Feed, and Civitai adapters.
+- [x] Normalization, canonical URLs, cross-source dedupe, FTS search.
+- [x] Items/sources/state/interactions/impressions/OPML API.
+- [x] Reader UI, source management, health panel, keyboard actions, overview card.
+- [x] Recommendation interaction log (the ranker itself is Phase 4).
+- [x] Build/check scripts, CI skeleton, and local smoke tests.
+- [ ] Lobsters RSS fallback (JSON works; add only if the JSON shape changes).
+- [ ] A deterministic mocked scheduler-run test (live smoke tests pass).
 - [ ] Recommendation engine (Phase 4).
 
 The repo is intentionally design-first: the contracts and failure modes are
@@ -27,7 +32,7 @@ written down before the adapters multiply.
 | Milestone | Outcome | Estimate |
 | --- | --- | --- |
 | M0 — Scaffold | Installable module, Rust sidecar, SQLite, status UI | 1–2 d (mostly done) |
-| M1 — Useful reader | HN + Lobsters + RSS, list/reader, source management | 6–10 d |
+| M1 — Useful reader | HN + Lobsters + RSS + Civitai, list/reader, source management | 6–10 d |
 | M2 — Social/federated | Bluesky, Mastodon, Lemmy, PieFed | 6–10 d |
 | M3 — Research/gaming | arXiv, HF, Steam, YouTube, GitHub | 4–7 d |
 | M4 — Personalization | Channels, For You, feedback, explanations, eval | 10–15 d |
@@ -85,52 +90,60 @@ This is the first version worth using daily.
 
 ### Backend
 
-- [ ] `SafeClient` (timeouts, size caps, redirect re-checks, private-address
+- [x] `SafeClient` (timeouts, size caps, redirect re-checks, private-address
   rejection, user-agent, `Retry-After`).
-- [ ] `Adapter` trait, registry, typed config validation, catalog metadata.
-- [ ] `hackernews` adapter:
+- [x] `Adapter` trait, registry, typed config validation, catalog metadata.
+- [x] `hackernews` adapter:
   - lists: top/new/best/ask/show/jobs;
-  - Algolia front page/search path;
+  - Algolia search path;
   - bounded item hydration and deleted/dead handling.
-- [ ] `lobsters` adapter: hottest/newest/tag; JSON primary, RSS fallback.
-- [ ] `rss` adapter: RSS/Atom/JSON Feed via feed-rs; conditional GET; OPML
+- [x] `lobsters` adapter: hottest/newest/tag; JSON primary. RSS fallback is a
+  small follow-up.
+- [x] `rss` adapter: RSS/Atom/JSON Feed via feed-rs; conditional GET; OPML
   import/export.
-- [ ] Scheduler: due-source polling, per-host limiter, concurrency cap, jitter,
+- [x] `civitai` adapter: site/sort/period/type/query/tag/NSFW, safe image
+  filtering, `civitai.com` or `civitai.red`.
+- [x] Scheduler: due-source polling, per-host limiter, concurrency cap, jitter,
   exponential backoff, manual refresh lane.
-- [ ] Normalization, canonical URL, dedupe key, FTS write, item upsert.
-- [ ] Retention task + `PRAGMA optimize` + WAL checkpoint.
-- [ ] API: items list/detail/state/interactions/impressions; sources CRUD,
-  test, refresh; status; meta.
-- [ ] Error envelope and request body limit.
-- [ ] Fixture tests for each adapter; integration tests for source CRUD,
-  pagination, read/save/hide, and a mocked scheduler run.
+- [x] Normalization, canonical URL, dedupe key, cross-source grouping, FTS
+  write, item upsert.
+- [x] Retention task + `PRAGMA optimize` + WAL checkpoint.
+- [x] API: items list/detail/state/interactions/impressions; sources CRUD,
+  test, refresh; status; meta; OPML.
+- [x] Error envelope and request body limit.
+- [x] Fixture tests for each adapter; integration tests for source CRUD,
+  pagination, read/save/hide, dedupe, state, and impressions. A mocked
+  scheduler-run test is a follow-up.
 
 ### UI
 
-- [ ] App shell: channel rail, item list, reader pane (desktop); single column
+- [x] App shell: channel rail, item list, reader pane (desktop); single column
   with reader sheet (mobile).
-- [ ] Add/edit source modal driven by `/api/v1/meta`.
-- [ ] Source health panel: last success/error, next fetch, item count, refresh.
-- [ ] List states: loading, empty, no sources, source error, sidecar offline.
-- [ ] Read/save/hide actions with optimistic UI; unread counts.
-- [ ] Keyboard: j/k, o/Enter, s, m, h, r, /, Esc.
-- [ ] Overview card: top 3 unread For You/All items + counts, setup link.
-- [ ] Theme tokens, narrow-screen pass.
+- [x] Add/edit source modal driven by `/api/v1/meta`.
+- [x] Source health panel: last success/error, next fetch, item count, refresh.
+- [x] List states: loading, empty, no sources, source error, sidecar offline.
+- [x] Read/save/hide actions with optimistic UI; unread counts.
+- [x] Keyboard: j/k, o/Enter, s, m, h, r, /, Esc.
+- [x] Overview card: top 3 unread For You/All items + counts, setup link.
+- [x] Theme tokens, narrow-screen pass.
 
 ### Acceptance
 
 - Add HN top, Lobsters hottest, and three RSS feeds in under two minutes.
 - A manual refresh returns new items; a scheduled refresh runs unattended.
 - 500+ items load in under 2 seconds; no duplicate `(source, external_id)`
-  rows; restart preserves state.
+  rows; restart preserves state. **M1 smoke-tested at 63 raw items; the 500+
+  item/performance target still needs a long-running test.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass.
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **16 tests pass
+  as of the M1 cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
 
 - Bluesky/Mastodon/Lemmy/PieFed, arXiv/HF/Steam/YouTube/GitHub.
+- The learned For You ranker; M1 records the interactions it needs.
 - Recommendations beyond a simple chronological/engagement sort.
 - Article extraction, comments, embeddings, MCP.
 

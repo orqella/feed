@@ -23,7 +23,7 @@ part of the deliverable, not stale commentary.
   (`backend/src/http_client.rs`): http/https only, no userinfo, private/
   loopback/link-local address rejection, redirect re-checks, timeouts, and a
   response-size cap. Do not call `reqwest::get` directly from an adapter.
-- Sanitize untrusted HTML with the allow-list in `backend/src/sanitize.rs`
+- Sanitize untrusted HTML with the allow-list in `backend/src/normalize.rs`
   before returning it to the page. The UI must never inject raw upstream HTML.
 - Use SQLx runtime queries and numbered migrations. Do not use compile-time
   `query!` macros that need a live database. Migrations are forward-only.
@@ -56,10 +56,12 @@ the sidecar.
 - `src/http.rs` — router, token middleware, handlers, error shape.
 - `src/catalog.rs` — the source-kind catalog returned to the UI.
 - `src/adapters/` — one module per source kind, plus the shared contract.
-- `src/scheduler.rs` — due-source polling, concurrency, backoff.
-- `src/rank.rs` — features, scoring, diversity, explanations.
-- `src/sanitize.rs` — HTML allow-list and link rewriting.
+- `src/ingest.rs` — scheduler, due-source polling, concurrency, backoff, upsert.
+- `src/repo.rs` — source/item/state queries, cursor pagination, pruning.
+- `src/normalize.rs` — HTML allow-list, plain text, canonical URLs, dedupe keys.
 - `src/http_client.rs` — the only outbound HTTP client.
+- `src/opml.rs` — OPML import/export.
+- `src/rank.rs` — future features, scoring, diversity, explanations (M4).
 
 When adding an adapter, also add its catalog entry, a recorded fixture test, a
 row in `docs/SOURCES.md`, and (if the behavior is non-obvious) a note in the

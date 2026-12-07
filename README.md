@@ -7,11 +7,11 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.1.0 design + scaffold.** The Rust sidecar starts, opens and
-> migrates its SQLite store, and serves health/status metadata. Ingestion,
-> reading, and ranking are not implemented yet. The page tab is enabled; the
-> overview card is hidden by default until Phase 1 has real items. The plan is
-> in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+> **Status: v0.2.0 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
+> Civitai ingest into a local SQLite store; the page has a list/reader, source
+> management, OPML import/export, search, save/read/hide state, and a working
+> overview card. Personal ranking is still Phase 4. The plan is in
+> [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
 | --- | --- |
@@ -31,13 +31,14 @@ iframe. There is no Feed account, cloud service, or telemetry.
   WAL, transactions, FTS5 search, and no external database service. The module
   is still a module: copy the directory (or restore an Orqella backup) and the
   data comes with it.
-- **Anonymous-first.** The useful public surfaces of Bluesky, Mastodon, Lemmy,
-  PieFed, Hacker News, Lobsters, arXiv, Hugging Face, Steam, YouTube, GitHub,
-  and ordinary RSS are readable without an account. Authenticated timelines are
-  a later option, not a prerequisite.
+- **Anonymous-first.** The useful public surfaces of Hacker News, Lobsters,
+  Civitai, RSS, Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam,
+  YouTube, and GitHub are readable without an account. Authenticated timelines
+  are a later option, not a prerequisite.
 - **Local recommendations.** An explainable, online linear ranker learns from
   opens, dwell, saves, and hides. Keyword/tag features come first; optional
-  local embeddings are a later, separately packaged feature.
+  local embeddings are a later, separately packaged feature. M1 ships
+  chronological ordering and the interaction log the ranker will learn from.
 
 ## Planned sources
 
@@ -51,6 +52,7 @@ iframe. There is no Feed account, cloud service, or telemetry.
 | Lemmy | API v3 | Community and instance listings; v3 compat in Lemmy 1.0 |
 | PieFed | `/api/alpha` | Separate adapter from Lemmy |
 | Steam News | `ISteamNews/GetNewsForApp` | Add app IDs; no key |
+| Civitai | Site API v1 | Trending models; `civitai.com` or `civitai.red`; NSFW off by default |
 | arXiv | Atom API | 3-second delay, once-per-day queries |
 | Hugging Face | Hub API | Trending models/datasets/spaces and daily papers |
 | YouTube | Channel RSS | Resolve a handle once, then poll the feed |

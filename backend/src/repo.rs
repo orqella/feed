@@ -1,0 +1,1234 @@
+use std::collections::{HashMap, HashSet};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use uuid::Uuid;
+
+use crate::{
+    model::{
+        AlsoOn, Counts, ItemDetail, ItemListResponse, ItemStateView, ItemSummary, Media, SourceRow,
+        SourceView,
+    },
+    normalize::{now_rfc3339, snippet},
+};
+
+const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, \
+    interval_seconds, next_fetch_at, etag, last_modified, cursor_json, last_fetch_at, \
+    last_success_at, last_error, consecutive_failures, created_at";
+
+pub fn new_id() -> String {
+    Uuid::now_v7().to_string()
+}
+
+pub async fn list_sources(pool: &SqlitePool) -> sqlx::Result<Vec<SourceRow>> {
+    let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources ORDER BY lower(name), created_at");
+    sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn get_source(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<SourceRow>> {
+    let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources WHERE id = ?");
+    sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn source_views(pool: &SqlitePool) -> sqlx::Result<Vec<SourceView>> {
+    let sources = list_sources(pool).await?;
+    let counts = source_counts(pool).await?;
+    Ok(sources
+        .into_iter()
+        .map(|source| {
+            let id = source.id.clone();
+            make_source_view(source, counts.get(&id).copied().unwrap_or((0, 0)))
+        })
+        .collect())
+}
+
+pub async fn source_view(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<SourceView>> {
+    let Some(source) = get_source(pool, id).await? else {
+        return Ok(None);
+    };
+    let counts = source_counts(pool).await?;
+    Ok(Some(make_source_view(
+        source,
+        counts.get(id).copied().unwrap_or((0, 0)),
+    )))
+}
+
+async fn source_counts(pool: &SqlitePool) -> sqlx::Result<HashMap<String, (i64, i64)>> {
+    let rows = sqlx::query(
+        "SELECT s.id,
+                COUNT(i.id) AS item_count,
+                COALESCE(SUM(CASE WHEN i.id IS NOT NULL AND st.read_at IS NULL AND st.hidden_at IS NULL THEN 1 ELSE 0 END), 0) AS unread_count
+         FROM sources s
+         LEFT JOIN items i ON i.source_id = s.id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         GROUP BY s.id",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut counts = HashMap::new();
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let item_count: i64 = row.try_get("item_count")?;
+        let unread_count: i64 = row.try_get("unread_count")?;
+        counts.insert(id, (item_count, unread_count));
+    }
+    Ok(counts)
+}
+
+fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
+    let config = source.config();
+    let labels = source.labels();
+    let enabled = source.enabled();
+    SourceView {
+        id: source.id,
+        kind: source.kind,
+        name: source.name,
+        config,
+        labels,
+        enabled,
+        interval_seconds: source.interval_seconds,
+        next_fetch_at: source.next_fetch_at,
+        last_fetch_at: source.last_fetch_at,
+        last_success_at: source.last_success_at,
+        last_error: source.last_error,
+        consecutive_failures: source.consecutive_failures,
+        item_count: counts.0,
+        unread_count: counts.1,
+        created_at: source.created_at,
+    }
+}
+
+pub struct NewSource {
+    pub kind: String,
+    pub name: String,
+    pub config: Value,
+    pub labels: Vec<String>,
+    pub enabled: bool,
+    pub interval_seconds: i64,
+}
+
+pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result<SourceRow> {
+    let now = now_rfc3339();
+    let id = new_id();
+    let config_json = serde_json::to_string(&source.config).unwrap_or_else(|_| "{}".to_string());
+    let labels_json = serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
+    sqlx::query(
+        "INSERT INTO sources
+         (id, kind, name, config_json, labels_json, enabled, interval_seconds, next_fetch_at,
+          created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&source.kind)
+    .bind(&source.name)
+    .bind(config_json)
+    .bind(labels_json)
+    .bind(if source.enabled { 1i64 } else { 0i64 })
+    .bind(source.interval_seconds)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    get_source(pool, &id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+pub struct SourceUpdate {
+    pub name: String,
+    pub config: Value,
+    pub labels: Vec<String>,
+    pub enabled: bool,
+    pub interval_seconds: i64,
+    pub reset_fetch_state: bool,
+}
+
+pub async fn update_source(
+    pool: &SqlitePool,
+    id: &str,
+    update: SourceUpdate,
+) -> sqlx::Result<Option<SourceRow>> {
+    let now = now_rfc3339();
+    let config_json = serde_json::to_string(&update.config).unwrap_or_else(|_| "{}".to_string());
+    let labels_json = serde_json::to_string(&update.labels).unwrap_or_else(|_| "[]".to_string());
+    let result = if update.reset_fetch_state {
+        sqlx::query(
+            "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
+             interval_seconds = ?, next_fetch_at = ?, etag = NULL, last_modified = NULL,
+             cursor_json = NULL, last_error = NULL, consecutive_failures = 0, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&update.name)
+        .bind(config_json)
+        .bind(labels_json)
+        .bind(if update.enabled { 1i64 } else { 0i64 })
+        .bind(update.interval_seconds)
+        .bind(&now)
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
+             interval_seconds = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&update.name)
+        .bind(config_json)
+        .bind(labels_json)
+        .bind(if update.enabled { 1i64 } else { 0i64 })
+        .bind(update.interval_seconds)
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?
+    };
+
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_source(pool, id).await
+}
+
+pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM sources WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn due_sources(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<SourceRow>> {
+    let now = now_rfc3339();
+    let sql = format!(
+        "SELECT {SOURCE_COLUMNS} FROM sources
+         WHERE enabled = 1 AND (next_fetch_at IS NULL OR next_fetch_at <= ?)
+         ORDER BY COALESCE(next_fetch_at, created_at), created_at
+         LIMIT ?"
+    );
+    sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
+        .bind(now)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+pub struct FetchSuccess<'a> {
+    pub next_fetch_at: &'a str,
+    pub etag: Option<&'a str>,
+    pub last_modified: Option<&'a str>,
+}
+
+pub async fn mark_fetch_success(
+    pool: &SqlitePool,
+    id: &str,
+    success: FetchSuccess<'_>,
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    sqlx::query(
+        "UPDATE sources SET next_fetch_at = ?, etag = COALESCE(?, etag),
+         last_modified = COALESCE(?, last_modified),
+         last_fetch_at = ?, last_success_at = ?, last_error = NULL, consecutive_failures = 0,
+         updated_at = ? WHERE id = ?",
+    )
+    .bind(success.next_fetch_at)
+    .bind(success.etag)
+    .bind(success.last_modified)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_fetch_not_modified(
+    pool: &SqlitePool,
+    id: &str,
+    next_fetch_at: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    sqlx::query(
+        "UPDATE sources SET next_fetch_at = ?, etag = COALESCE(?, etag),
+         last_modified = COALESCE(?, last_modified), last_fetch_at = ?, last_success_at = ?,
+         last_error = NULL, consecutive_failures = 0, updated_at = ? WHERE id = ?",
+    )
+    .bind(next_fetch_at)
+    .bind(etag)
+    .bind(last_modified)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn mark_fetch_failure(
+    pool: &SqlitePool,
+    id: &str,
+    next_fetch_at: &str,
+    error: &str,
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    sqlx::query(
+        "UPDATE sources SET next_fetch_at = ?, last_fetch_at = ?, last_error = ?,
+         consecutive_failures = consecutive_failures + 1, updated_at = ? WHERE id = ?",
+    )
+    .bind(next_fetch_at)
+    .bind(&now)
+    .bind(truncate(error, 2000))
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn start_fetch_run(pool: &SqlitePool, source_id: &str) -> sqlx::Result<i64> {
+    let now = now_rfc3339();
+    let result = sqlx::query(
+        "INSERT INTO fetch_runs (source_id, started_at, status) VALUES (?, ?, 'running')",
+    )
+    .bind(source_id)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(result.last_insert_rowid())
+}
+
+pub struct FetchRunFinish<'a> {
+    pub status: &'a str,
+    pub http_status: Option<i64>,
+    pub items_seen: i64,
+    pub items_new: i64,
+    pub error: Option<&'a str>,
+    pub duration_ms: i64,
+}
+
+pub async fn finish_fetch_run(
+    pool: &SqlitePool,
+    run_id: i64,
+    finish: FetchRunFinish<'_>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE fetch_runs SET finished_at = ?, status = ?, http_status = ?, items_seen = ?,
+         items_new = ?, error = ?, duration_ms = ? WHERE id = ?",
+    )
+    .bind(now_rfc3339())
+    .bind(finish.status)
+    .bind(finish.http_status)
+    .bind(finish.items_seen)
+    .bind(finish.items_new)
+    .bind(finish.error.map(|value| truncate(value, 2000)))
+    .bind(finish.duration_ms)
+    .bind(run_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub struct UpsertOutcome {
+    pub seen: usize,
+    pub new: usize,
+}
+
+pub async fn upsert_items(
+    pool: &SqlitePool,
+    source_id: &str,
+    items: &[crate::normalize::PreparedItem],
+    fts_enabled: bool,
+) -> sqlx::Result<UpsertOutcome> {
+    let mut tx = pool.begin().await?;
+    let fetched_at = now_rfc3339();
+    let mut seen_external = HashSet::new();
+    let mut new_count = 0usize;
+    let mut seen_count = 0usize;
+
+    for prepared in items {
+        if !seen_external.insert(prepared.item.external_id.clone()) {
+            continue;
+        }
+        seen_count += 1;
+        let item = &prepared.item;
+        let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+        let media_json = serde_json::to_string(&item.media).unwrap_or_else(|_| "[]".to_string());
+        let published_at = item
+            .published_at
+            .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+
+        let existing: Option<String> =
+            sqlx::query_scalar("SELECT id FROM items WHERE source_id = ? AND external_id = ?")
+                .bind(source_id)
+                .bind(&item.external_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let item_id = match existing {
+            Some(id) => {
+                sqlx::query(
+                    "UPDATE items SET url = ?, canonical_url = ?, dedupe_key = ?, title = ?,
+                     author = ?, author_url = ?, published_at = ?, summary_html = ?,
+                     content_html = ?, content_text = ?, language = ?, tags_json = ?,
+                     media_json = ?, score = ?, comments_count = ?, raw_json = ?, updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(&item.url)
+                .bind(&prepared.canonical_url)
+                .bind(&prepared.dedupe_key)
+                .bind(&item.title)
+                .bind(&item.author)
+                .bind(&item.author_url)
+                .bind(&published_at)
+                .bind(&item.summary_html)
+                .bind(&item.content_html)
+                .bind(&item.content_text)
+                .bind(&item.language)
+                .bind(tags_json)
+                .bind(media_json)
+                .bind(item.score)
+                .bind(item.comments_count)
+                .bind(&item.raw_json)
+                .bind(&fetched_at)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+                id
+            }
+            None => {
+                let id = new_id();
+                sqlx::query(
+                    "INSERT INTO items
+                     (id, source_id, external_id, url, canonical_url, dedupe_key, title, author,
+                      author_url, published_at, fetched_at, summary_html, content_html,
+                      content_text, language, tags_json, media_json, score, comments_count,
+                      raw_json, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(source_id)
+                .bind(&item.external_id)
+                .bind(&item.url)
+                .bind(&prepared.canonical_url)
+                .bind(&prepared.dedupe_key)
+                .bind(&item.title)
+                .bind(&item.author)
+                .bind(&item.author_url)
+                .bind(&published_at)
+                .bind(&fetched_at)
+                .bind(&item.summary_html)
+                .bind(&item.content_html)
+                .bind(&item.content_text)
+                .bind(&item.language)
+                .bind(tags_json)
+                .bind(media_json)
+                .bind(item.score)
+                .bind(item.comments_count)
+                .bind(&item.raw_json)
+                .bind(&fetched_at)
+                .bind(&fetched_at)
+                .execute(&mut *tx)
+                .await?;
+                new_count += 1;
+                id
+            }
+        };
+
+        sqlx::query(
+            "INSERT INTO item_state (item_id, updated_at) VALUES (?, ?)
+             ON CONFLICT(item_id) DO NOTHING",
+        )
+        .bind(&item_id)
+        .bind(&fetched_at)
+        .execute(&mut *tx)
+        .await?;
+
+        if fts_enabled {
+            sqlx::query("DELETE FROM items_fts WHERE item_id = ?")
+                .bind(&item_id)
+                .execute(&mut *tx)
+                .await?;
+            let body = item.content_text.clone().unwrap_or_default();
+            sqlx::query("INSERT INTO items_fts (item_id, title, body) VALUES (?, ?, ?)")
+                .bind(&item_id)
+                .bind(&item.title)
+                .bind(body)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    tx.commit().await?;
+    Ok(UpsertOutcome {
+        seen: seen_count,
+        new: new_count,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ItemQuery {
+    pub channel: String,
+    pub source: Option<String>,
+    pub state: String,
+    pub q: Option<String>,
+    pub sort: String,
+    pub cursor: Option<String>,
+    pub limit: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CursorData {
+    sort: String,
+    time: Option<String>,
+    id: String,
+    score: Option<f64>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ItemSummaryRow {
+    id: String,
+    source_id: String,
+    source_kind: String,
+    source_name: String,
+    title: String,
+    url: Option<String>,
+    author: Option<String>,
+    published_at: Option<String>,
+    fetched_at: String,
+    snippet: String,
+    tags_json: String,
+    score: Option<f64>,
+    comments_count: Option<i64>,
+    read_at: Option<String>,
+    saved_at: Option<String>,
+    hidden_at: Option<String>,
+    seen_count: i64,
+    dwell_ms: i64,
+    dedupe_key: Option<String>,
+}
+
+impl ItemSummaryRow {
+    fn into_summary(self) -> ItemSummary {
+        ItemSummary {
+            id: self.id,
+            source_id: self.source_id,
+            source_kind: self.source_kind,
+            source_name: self.source_name,
+            title: self.title,
+            url: self.url,
+            author: self.author,
+            published_at: self.published_at,
+            fetched_at: self.fetched_at,
+            snippet: snippet(&self.snippet, 320),
+            tags: serde_json::from_str(&self.tags_json).unwrap_or_default(),
+            score: self.score,
+            comments: self.comments_count,
+            state: ItemStateView {
+                read: self.read_at.is_some(),
+                saved: self.saved_at.is_some(),
+                hidden: self.hidden_at.is_some(),
+                seen_count: self.seen_count,
+                dwell_ms: self.dwell_ms,
+            },
+        }
+    }
+}
+
+pub async fn list_items(
+    pool: &SqlitePool,
+    query: &ItemQuery,
+    fts_enabled: bool,
+) -> sqlx::Result<ItemListResponse> {
+    let limit = query.limit.clamp(1, 100);
+    let effective_sort = effective_sort(query);
+    let cursor = query
+        .cursor
+        .as_deref()
+        .and_then(|raw| URL_SAFE_NO_PAD.decode(raw).ok())
+        .and_then(|bytes| serde_json::from_slice::<CursorData>(&bytes).ok());
+
+    let mut builder = QueryBuilder::<Sqlite>::new(
+        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+                i.url, i.author, i.published_at, i.fetched_at,
+                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json, i.score,
+                i.comments_count, st.read_at, st.saved_at, st.hidden_at,
+                COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
+                i.dedupe_key
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE 1 = 1",
+    );
+    apply_filters(
+        &mut builder,
+        query,
+        effective_sort,
+        fts_enabled,
+        cursor.as_ref(),
+    );
+
+    match effective_sort {
+        "top" => {
+            builder.push(
+                " ORDER BY COALESCE(i.score, 0) DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC",
+            );
+        }
+        "saved" => {
+            builder.push(" ORDER BY COALESCE(st.saved_at, i.fetched_at) DESC, i.id DESC");
+        }
+        _ => {
+            builder.push(" ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC");
+        }
+    }
+    // Over-fetch a little so cross-source duplicates can be grouped without
+    // making the page short. The detail endpoint exposes the other sources.
+    let fetch_limit = (limit * 3).min(200);
+    builder.push(" LIMIT ");
+    builder.push_bind(fetch_limit);
+
+    let rows = builder
+        .build_query_as::<ItemSummaryRow>()
+        .fetch_all(pool)
+        .await?;
+    let fetched = rows.len();
+    let mut seen = HashSet::new();
+    let mut rows: Vec<ItemSummaryRow> = rows
+        .into_iter()
+        .filter(|row| {
+            let key = row.dedupe_key.clone().unwrap_or_else(|| row.id.clone());
+            seen.insert(key)
+        })
+        .collect();
+
+    let has_more = rows.len() as i64 > limit || fetched as i64 == fetch_limit;
+    if rows.len() as i64 > limit {
+        rows.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last()
+            .and_then(|row| encode_cursor(effective_sort, row))
+    } else {
+        None
+    };
+    let items: Vec<ItemSummary> = rows.into_iter().map(ItemSummaryRow::into_summary).collect();
+
+    let total = count_items(pool, query, fts_enabled, None).await?;
+    let unread = count_items(pool, query, fts_enabled, Some("unread")).await?;
+
+    Ok(ItemListResponse {
+        items,
+        next_cursor,
+        counts: Counts { unread, total },
+        generated_at: now_rfc3339(),
+    })
+}
+
+fn effective_sort(query: &ItemQuery) -> &'static str {
+    if query.channel == "saved" {
+        return "saved";
+    }
+    match query.sort.as_str() {
+        "top" => "top",
+        _ => "new",
+    }
+}
+
+fn apply_filters(
+    builder: &mut QueryBuilder<Sqlite>,
+    query: &ItemQuery,
+    effective_sort: &str,
+    fts_enabled: bool,
+    cursor: Option<&CursorData>,
+) {
+    if query.channel == "saved" {
+        builder.push(" AND st.saved_at IS NOT NULL");
+    } else {
+        builder.push(" AND s.enabled = 1");
+    }
+    builder.push(" AND st.hidden_at IS NULL");
+
+    match query.state.as_str() {
+        "saved" => {
+            builder.push(" AND st.saved_at IS NOT NULL");
+        }
+        "all" => {}
+        _ => {
+            builder.push(" AND st.read_at IS NULL");
+        }
+    }
+
+    if let Some(source) = query.source.as_deref() {
+        builder.push(" AND i.source_id = ");
+        builder.push_bind(source.to_string());
+    }
+
+    if let Some(search) = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if fts_enabled {
+            builder.push(" AND i.id IN (SELECT item_id FROM items_fts WHERE items_fts MATCH ");
+            builder.push_bind(fts_query(search));
+            builder.push(")");
+        } else {
+            let needle = format!("%{}%", search.to_lowercase());
+            builder.push(" AND (lower(i.title) LIKE ");
+            builder.push_bind(needle.clone());
+            builder.push(" OR lower(COALESCE(i.content_text, '')) LIKE ");
+            builder.push_bind(needle);
+            builder.push(")");
+        }
+    }
+
+    if let Some(cursor) = cursor {
+        match effective_sort {
+            "top" => {
+                builder.push(" AND (COALESCE(i.score, 0) < ");
+                builder.push_bind(cursor.score.unwrap_or(0.0));
+                builder.push(" OR (COALESCE(i.score, 0) = ");
+                builder.push_bind(cursor.score.unwrap_or(0.0));
+                builder.push(" AND (COALESCE(i.published_at, i.fetched_at) < ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" OR (COALESCE(i.published_at, i.fetched_at) = ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" AND i.id < ");
+                builder.push_bind(cursor.id.clone());
+                builder.push("))))");
+            }
+            "saved" => {
+                builder.push(" AND (COALESCE(st.saved_at, i.fetched_at) < ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" OR (COALESCE(st.saved_at, i.fetched_at) = ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" AND i.id < ");
+                builder.push_bind(cursor.id.clone());
+                builder.push("))");
+            }
+            _ => {
+                builder.push(" AND (COALESCE(i.published_at, i.fetched_at) < ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" OR (COALESCE(i.published_at, i.fetched_at) = ");
+                builder.push_bind(cursor.time.clone().unwrap_or_default());
+                builder.push(" AND i.id < ");
+                builder.push_bind(cursor.id.clone());
+                builder.push("))");
+            }
+        }
+    }
+}
+
+async fn count_items(
+    pool: &SqlitePool,
+    query: &ItemQuery,
+    fts_enabled: bool,
+    state_override: Option<&str>,
+) -> sqlx::Result<i64> {
+    let mut adjusted = query.clone();
+    if let Some(state) = state_override {
+        adjusted.state = state.to_string();
+    }
+    let effective_sort = effective_sort(query);
+    let mut builder = QueryBuilder::<Sqlite>::new(
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE 1 = 1",
+    );
+    apply_filters(&mut builder, &adjusted, effective_sort, fts_enabled, None);
+    builder.build_query_scalar::<i64>().fetch_one(pool).await
+}
+
+fn encode_cursor(sort: &str, row: &ItemSummaryRow) -> Option<String> {
+    let time = if sort == "saved" {
+        row.saved_at
+            .clone()
+            .or_else(|| Some(row.fetched_at.clone()))
+    } else {
+        row.published_at
+            .clone()
+            .or_else(|| Some(row.fetched_at.clone()))
+    };
+    let cursor = CursorData {
+        sort: sort.to_string(),
+        time,
+        id: row.id.clone(),
+        score: if sort == "top" { row.score } else { None },
+    };
+    URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&cursor).ok()?)
+        .into()
+}
+
+fn fts_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|term| !term.is_empty())
+        .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ItemDetailRow {
+    id: String,
+    source_id: String,
+    source_kind: String,
+    source_name: String,
+    title: String,
+    url: Option<String>,
+    author: Option<String>,
+    published_at: Option<String>,
+    fetched_at: String,
+    snippet: String,
+    tags_json: String,
+    score: Option<f64>,
+    comments_count: Option<i64>,
+    read_at: Option<String>,
+    saved_at: Option<String>,
+    hidden_at: Option<String>,
+    seen_count: i64,
+    dwell_ms: i64,
+    content_html: Option<String>,
+    content_text: Option<String>,
+    media_json: String,
+    dedupe_key: Option<String>,
+}
+
+pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDetail>> {
+    let row = sqlx::query_as::<_, ItemDetailRow>(
+        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+                i.url, i.author, i.published_at, i.fetched_at,
+                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json, i.score,
+                i.comments_count, st.read_at, st.saved_at, st.hidden_at,
+                COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
+                i.content_html, i.content_text, i.media_json, i.dedupe_key
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE i.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let summary = ItemSummary {
+        id: row.id.clone(),
+        source_id: row.source_id.clone(),
+        source_kind: row.source_kind,
+        source_name: row.source_name,
+        title: row.title,
+        url: row.url,
+        author: row.author,
+        published_at: row.published_at,
+        fetched_at: row.fetched_at,
+        snippet: snippet(&row.snippet, 320),
+        tags: serde_json::from_str(&row.tags_json).unwrap_or_default(),
+        score: row.score,
+        comments: row.comments_count,
+        state: ItemStateView {
+            read: row.read_at.is_some(),
+            saved: row.saved_at.is_some(),
+            hidden: row.hidden_at.is_some(),
+            seen_count: row.seen_count,
+            dwell_ms: row.dwell_ms,
+        },
+    };
+
+    let also_on = if let Some(key) = row.dedupe_key.as_deref() {
+        sqlx::query(
+            "SELECT i.id, s.name AS source_name, i.title, i.url
+             FROM items i JOIN sources s ON s.id = i.source_id
+             WHERE i.dedupe_key = ? AND i.id <> ? LIMIT 10",
+        )
+        .bind(key)
+        .bind(id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .filter_map(|item| {
+            Some(AlsoOn {
+                id: item.try_get("id").ok()?,
+                source_name: item.try_get("source_name").ok()?,
+                title: item.try_get("title").ok()?,
+                url: item.try_get("url").ok()?,
+            })
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    let media: Vec<Media> = serde_json::from_str(&row.media_json).unwrap_or_default();
+
+    Ok(Some(ItemDetail {
+        summary,
+        content_html: row.content_html,
+        content_text: row.content_text,
+        media,
+        also_on,
+    }))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatePatch {
+    pub read: Option<bool>,
+    pub saved: Option<bool>,
+    pub hidden: Option<bool>,
+}
+
+pub async fn set_item_state(
+    pool: &SqlitePool,
+    item_id: &str,
+    patch: StatePatch,
+) -> sqlx::Result<Option<ItemStateView>> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM items WHERE id = ?")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+
+    let current = sqlx::query(
+        "SELECT read_at, saved_at, hidden_at, seen_count, dwell_ms FROM item_state WHERE item_id = ?",
+    )
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await?;
+    let (read_at, saved_at, hidden_at, seen_count, dwell_ms) = match current {
+        Some(row) => (
+            row.try_get::<Option<String>, _>("read_at")?,
+            row.try_get::<Option<String>, _>("saved_at")?,
+            row.try_get::<Option<String>, _>("hidden_at")?,
+            row.try_get::<i64, _>("seen_count")?,
+            row.try_get::<i64, _>("dwell_ms")?,
+        ),
+        None => (None, None, None, 0, 0),
+    };
+    let now = now_rfc3339();
+    let read_at = match patch.read {
+        Some(true) => Some(now.clone()),
+        Some(false) => None,
+        None => read_at,
+    };
+    let saved_at = match patch.saved {
+        Some(true) => Some(now.clone()),
+        Some(false) => None,
+        None => saved_at,
+    };
+    let hidden_at = match patch.hidden {
+        Some(true) => Some(now.clone()),
+        Some(false) => None,
+        None => hidden_at,
+    };
+
+    sqlx::query(
+        "INSERT INTO item_state
+         (item_id, read_at, saved_at, hidden_at, seen_count, dwell_ms, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET read_at = excluded.read_at,
+         saved_at = excluded.saved_at, hidden_at = excluded.hidden_at, updated_at = excluded.updated_at",
+    )
+    .bind(item_id)
+    .bind(&read_at)
+    .bind(&saved_at)
+    .bind(&hidden_at)
+    .bind(seen_count)
+    .bind(dwell_ms)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    Ok(Some(ItemStateView {
+        read: read_at.is_some(),
+        saved: saved_at.is_some(),
+        hidden: hidden_at.is_some(),
+        seen_count,
+        dwell_ms,
+    }))
+}
+
+pub async fn record_interaction(
+    pool: &SqlitePool,
+    item_id: &str,
+    kind: &str,
+    value: f64,
+    surface: Option<&str>,
+) -> sqlx::Result<bool> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM items WHERE id = ?")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO interactions (item_id, kind, value, surface, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(item_id)
+    .bind(kind)
+    .bind(value)
+    .bind(surface)
+    .bind(now_rfc3339())
+    .execute(pool)
+    .await?;
+
+    if kind == "dwell" {
+        let delta = value.max(0.0).round() as i64;
+        sqlx::query(
+            "UPDATE item_state SET dwell_ms = dwell_ms + ?, updated_at = ? WHERE item_id = ?",
+        )
+        .bind(delta)
+        .bind(now_rfc3339())
+        .bind(item_id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(true)
+}
+
+pub async fn record_impressions(
+    pool: &SqlitePool,
+    ids: &[String],
+    _surface: Option<&str>,
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin().await?;
+    for id in ids.iter().take(100) {
+        sqlx::query(
+            "INSERT INTO item_state (item_id, seen_count, last_shown_at, updated_at)
+             SELECT id, 1, ?, ? FROM items WHERE id = ?
+             ON CONFLICT(item_id) DO UPDATE SET seen_count = seen_count + 1,
+             last_shown_at = excluded.last_shown_at, updated_at = excluded.updated_at",
+        )
+        .bind(&now)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn prune(
+    pool: &SqlitePool,
+    retention_days: u64,
+    fts_enabled: bool,
+) -> sqlx::Result<usize> {
+    let cutoff = (Utc::now() - chrono::Duration::days(retention_days as i64))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let raw_cutoff = (Utc::now() - chrono::Duration::days(7))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let mut tx = pool.begin().await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT i.id FROM items i
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE st.saved_at IS NULL
+           AND COALESCE(i.published_at, i.fetched_at) < ?",
+    )
+    .bind(&cutoff)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for id in &ids {
+        sqlx::query("DELETE FROM items WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if fts_enabled {
+        sqlx::query("DELETE FROM items_fts WHERE item_id NOT IN (SELECT id FROM items)")
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE items SET raw_json = NULL WHERE updated_at < ? AND raw_json IS NOT NULL")
+        .bind(&raw_cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM fetch_runs WHERE started_at < ?")
+        .bind(
+            (Utc::now() - chrono::Duration::days(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('last_prune_at', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(now_rfc3339())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let _ = sqlx::query("PRAGMA optimize").execute(pool).await;
+    Ok(ids.len())
+}
+
+fn truncate(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::NormalizedItem;
+    use crate::normalize;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        pool
+    }
+
+    fn prepared(external_id: &str, url: &str) -> crate::normalize::PreparedItem {
+        normalize::prepare(
+            NormalizedItem {
+                external_id: external_id.to_string(),
+                url: Some(url.to_string()),
+                title: "Shared story".to_string(),
+                author: Some("alice".to_string()),
+                author_url: None,
+                published_at: None,
+                summary_html: Some("<p>Hello</p>".to_string()),
+                content_html: None,
+                content_text: Some("Hello".to_string()),
+                language: Some("en".to_string()),
+                tags: vec!["rust".to_string()],
+                media: Vec::new(),
+                score: Some(4.0),
+                comments_count: Some(2),
+                raw_json: None,
+            },
+            "rss",
+        )
+    }
+
+    #[tokio::test]
+    async fn groups_cross_source_duplicates_and_persists_state() {
+        let pool = test_pool().await;
+        let first = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "First".to_string(),
+                config: serde_json::json!({"url": "https://example.com/one"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let second = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Second".to_string(),
+                config: serde_json::json!({"url": "https://example.com/two"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+
+        upsert_items(
+            &pool,
+            &first.id,
+            &[prepared("one", "https://example.com/shared?utm_source=one")],
+            false,
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &second.id,
+            &[prepared("two", "https://example.com/shared?utm_source=two")],
+            false,
+        )
+        .await
+        .unwrap();
+
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 30,
+            ..ItemQuery::default()
+        };
+        let page = list_items(&pool, &query, false).await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.counts.total, 1);
+
+        let detail = get_item(&pool, &page.items[0].id)
+            .await
+            .unwrap()
+            .expect("detail");
+        assert_eq!(detail.also_on.len(), 1);
+
+        let state = set_item_state(
+            &pool,
+            &page.items[0].id,
+            StatePatch {
+                read: Some(true),
+                saved: Some(true),
+                hidden: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("state");
+        assert!(state.read);
+        assert!(state.saved);
+
+        let saved_query = ItemQuery {
+            channel: "saved".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 30,
+            ..ItemQuery::default()
+        };
+        let saved = list_items(&pool, &saved_query, false).await.unwrap();
+        assert_eq!(saved.items.len(), 1);
+
+        record_impressions(&pool, &[page.items[0].id.clone()], Some("list"))
+            .await
+            .unwrap();
+        let detail = get_item(&pool, &page.items[0].id)
+            .await
+            .unwrap()
+            .expect("detail after impression");
+        assert_eq!(detail.summary.state.seen_count, 1);
+    }
+}

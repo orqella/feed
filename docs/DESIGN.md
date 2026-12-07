@@ -1,7 +1,8 @@
 # Feed — design
 
-Status: v0.1.0, design draft for review. This document describes the target
-system; the implementation plan is in
+Status: v0.2.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+management) is implemented; the rest of this document describes the target
+system and the later phases. The implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -43,9 +44,9 @@ The product has three layers:
    learned score. The user can always see why an item was ranked, hide or mute
    signals, and reset the model.
 
-The first usable version is deliberately small: Hacker News, Lobsters, and
-generic RSS, with a list/reader UI. The federated, research, and gaming
-adapters follow once the storage, scheduler, and reader are reliable.
+The first usable version is deliberately small: Hacker News, Lobsters,
+Civitai, and generic RSS, with a list/reader UI. The federated, research, and
+gaming adapters follow once the storage, scheduler, and reader are reliable.
 
 ## 2. Goals and non-goals
 
@@ -83,6 +84,7 @@ Examples:
 | --- | --- |
 | `hackernews` | a list: top, new, best, ask, show, jobs, or a search query |
 | `lobsters` | hottest, newest, or a tag |
+| `civitai` | a trending model query (site, sort, period, type, query, tag, NSFW) |
 | `rss` | one feed URL (RSS, Atom, or JSON Feed) |
 | `bluesky` | a custom feed AT-URI, or one author's feed |
 | `mastodon` | an instance plus a hashtag, public timeline, or trends |
@@ -547,6 +549,7 @@ known items and stops.
 | Lemmy | 15 min | Per-instance; one community per source |
 | PieFed | 15 min | Per-instance; conservative |
 | Steam | 30 min | One request per app |
+| Civitai | 60 min | Public site API; NSFW off by default |
 | arXiv | 24 h | 3 s between calls; once/day per query |
 | Hugging Face | 60 min | Public Hub API; conservative |
 | YouTube | 60 min | Channel RSS; one request |
@@ -560,7 +563,7 @@ UI shows the effective interval and the next run.
 The per-source endpoint details, auth requirements, quotas, and caveats are in
 [`SOURCES.md`](SOURCES.md). The build order is:
 
-1. `hackernews`, `lobsters`, `rss` (MVP)
+1. `hackernews`, `lobsters`, `rss`, `civitai` (MVP)
 2. `bluesky`, `mastodon`, `lemmy`, `piefed` (federated/social)
 3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
 4. `opml` import/export (not an ingestion adapter; a source-management tool)

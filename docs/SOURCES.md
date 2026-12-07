@@ -37,6 +37,7 @@ re-checked when the adapter is built.
 | `lemmy` | Instance + community | `/api/v3/post/list` | none | 15 min | 2 |
 | `piefed` | Instance + community/topic | `/api/alpha/post/list` | none | 15 min | 2 |
 | `steam` | One app ID | `api.steampowered.com/ISteamNews/...` | none | 30 min | 3 |
+| `civitai` | Trending models | `civitai.com/api/v1/models` | none | 60 min | 1 |
 | `arxiv` | One query/category set | `export.arxiv.org/api/query` | none | 24 h | 3 |
 | `huggingface` | Models/datasets/spaces/papers | `huggingface.co/api/...` | none | 60 min | 3 |
 | `youtube` | One channel | `youtube.com/feeds/videos.xml` | none | 60 min | 3 |
@@ -409,7 +410,72 @@ https://partner.steamgames.com/doc/webapi/ISteamNews
 **Verified 2026-12-07:** `GetNewsForApp/v2` for appid 440 returned news items
 without a key.
 
-## 9. arXiv
+## 9. Civitai
+
+### Endpoint
+
+```text
+GET https://civitai.com/api/v1/models
+    ?limit=20
+    &sort=Most%20Downloaded
+    &period=Week
+    &nsfw=false
+```
+
+Optional filters: `types` (comma-separated, for example `Checkpoint,LORA`),
+`query`, `tag`, and a cursor returned in `metadata.nextCursor`. The same API is
+available on `https://civitai.red`. The site API is public; an account token is
+only needed for account-specific endpoints and is not used in v1.
+
+### Mapping
+
+- ID: model `id`.
+- URL: `https://{site}/models/{id}?modelVersionId={latestVersion.id}`.
+- Title: model `name`.
+- Author: `creator.username`.
+- Published: latest model version `publishedAt`.
+- Body: model `description` (HTML; sanitize and truncate).
+- Tags: model `tags`, `type`, latest version `baseModel`, `civitai`.
+- Media: latest version `images`, limited to four. When `nsfw=false`, drop
+  images with `nsfwLevel > 1`, `minor`, or `poi`. Never proxy the image bytes.
+- Score: `downloadCount` (fallback `thumbsUpCount`); comments:
+  `commentCount`.
+
+### Strategy
+
+- One source is a trending query: site, sort, period, optional type/query/tag,
+  and an NSFW switch. Default `nsfw=false` and a weekly "Most Downloaded" view.
+- Use a 60-minute interval. The public API is cached and rate-limited; do not
+  poll every few minutes.
+- The list is a top-N view. Do **not** persist `nextCursor` for scheduled polls:
+  a new model above the cursor would be missed. Cursors are useful for a future
+  manual "load more" action only.
+- Treat `civitai.red` as a configured mirror, not an automatic fallback. The
+  adapter validates the host against the two allowed sites so a source cannot
+  become an arbitrary SSRF proxy.
+
+### Caveats
+
+- Model descriptions can be very long and contain HTML; sanitize and cap them.
+- NSFW filtering applies to both the model query and the images. The source
+  form defaults to off; a user who enables it should still keep remote images
+  off unless they want the image host to see their IP.
+- Model versions update; using the model id as the external id means a new
+  version updates the item and may move it back to the top. That is expected
+  for a "new models" feed.
+- The site API is public but not a stability contract; keep the fields we read
+  optional and tolerate additions.
+- Steam/Civitai content can be large media; the reader only stores URLs and
+  metadata, never the binary.
+
+Docs: https://developer.civitai.com/site/,
+https://developer.civitai.com/site/reference/models
+
+**Verified 2026-12-07:** `GET /api/v1/models?limit=1&sort=Most%20Downloaded&period=Week&nsfw=false`
+returned a model with a creator, tags, stats, model versions, and images. Both
+`civitai.com` and `civitai.red` answered `200` for the public models endpoint.
+
+## 10. arXiv
 
 ### Endpoint
 
@@ -455,7 +521,7 @@ https://info.arxiv.org/help/api/tou.html
 **Verified 2026-12-07:** `cat:cs.AI` returned an Atom feed with entries,
 authors, categories, and links.
 
-## 10. Hugging Face
+## 11. Hugging Face
 
 ### Endpoints
 
@@ -497,7 +563,7 @@ https://huggingface.co/docs/hub/en/api-endpoints (OpenAPI playground link)
 **Verified 2026-12-07:** `api/models?sort=trendingScore` and
 `api/daily_papers?limit=1` returned public data without auth.
 
-## 11. YouTube channel RSS
+## 12. YouTube channel RSS
 
 ### Endpoint
 
@@ -546,7 +612,7 @@ YouTube Data API is a quota-limited alternative and is not used in v1.
 **Verified 2026-12-07:** the Fireship channel feed returned the expected Atom
 + Media RSS structure.
 
-## 12. GitHub releases/tags/commits
+## 13. GitHub releases/tags/commits
 
 ### Endpoints
 
@@ -582,7 +648,7 @@ REST API is https://docs.github.com/en/rest.
 **Verified 2026-12-07:** `rust-lang/rust/releases.atom` returned a valid Atom
 feed.
 
-## 13. OPML (import/export)
+## 14. OPML (import/export)
 
 Not an ingestion source. OPML 2.0 import adds one `rss` source per outline with
 `xmlUrl`; export writes all `rss` sources. Preserve folder names as source
@@ -590,7 +656,7 @@ labels. Do not import remote OPML URLs in v1; the user uploads/pastes a file.
 
 Docs: http://opml.org/spec2.opml
 
-## 14. Considered but deferred
+## 15. Considered but deferred
 
 | Source | Why not v1 | Revisit |
 | --- | --- | --- |
@@ -606,7 +672,7 @@ Docs: http://opml.org/spec2.opml
 | Hacker News comments | Requires recursive item fetching and a comment tree | On-demand later |
 | Lemmy/Mastodon comments | On-demand detail endpoints exist | On-demand later |
 
-## 15. Verification log
+## 16. Verification log
 
 Commands run on 2026-12-07 (public endpoints only):
 
@@ -616,6 +682,8 @@ curl -fsSL 'https://lemmy.world/api/v3/post/list?type_=All&sort=Hot&limit=2'
 curl -fsSL 'https://piefed.social/api/alpha/post/list?limit=2&sort=Hot&type_=All'
 curl -fsSL 'https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed?feed=at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot&limit=2'
 curl -fsSL 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=440&count=3&format=json'
+curl -fsSL 'https://civitai.com/api/v1/models?limit=2&sort=Most%20Downloaded&period=Week&nsfw=false'
+curl -fsSL 'https://civitai.red/api/v1/models?limit=1'
 curl -fsSL 'https://export.arxiv.org/api/query?search_query=cat:cs.AI&sortBy=submittedDate&sortOrder=descending&max_results=1'
 curl -fsSL 'https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=2'
 curl -fsSL 'https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA'
@@ -626,7 +694,7 @@ Results: all returned public data except `app.bsky.feed.searchPosts`, which
 returned `403` without auth. This is why search is not part of the anonymous
 Bluesky source.
 
-## 16. Attribution and terms
+## 17. Attribution and terms
 
 Each adapter should link to its source's terms in the add-source form and in
 `docs/SOURCES.md`. Minimum requirements:

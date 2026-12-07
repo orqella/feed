@@ -1,10 +1,24 @@
+mod adapters;
 mod catalog;
 mod config;
 mod db;
 mod http;
+mod http_client;
+mod ingest;
+mod model;
+mod normalize;
+mod opml;
+mod repo;
+
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
+
+use crate::{
+    adapters::AdapterRegistry,
+    ingest::{IngestSettings, Ingestor},
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -25,13 +39,36 @@ async fn main() -> Result<()> {
     );
 
     let pool = db::connect(&settings.db_path).await?;
+    let fts_enabled = db::fts_enabled(&pool).await;
     let shutdown_pool = pool.clone();
-    let state = http::AppState::from_settings(pool, settings.clone());
+
+    let registry = Arc::new(AdapterRegistry::built_in());
+    let ingestor = Ingestor::new(
+        pool.clone(),
+        registry.clone(),
+        IngestSettings {
+            default_interval_seconds: settings.module_config.refresh_seconds(),
+            retention_days: settings.module_config.retention_days(),
+            max_items: 100,
+            fts_enabled,
+        },
+    );
+
+    let state = http::AppState::new(
+        pool,
+        settings.clone(),
+        registry,
+        ingestor.clone(),
+        fts_enabled,
+    );
     let app = http::router(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", settings.port))
         .await
         .with_context(|| format!("could not bind 127.0.0.1:{}", settings.port))?;
+
+    tokio::spawn(ingestor.clone().run_scheduler());
+    tokio::spawn(ingestor.run_maintenance());
 
     tracing::info!(port = settings.port, "feed-server listening on loopback");
 

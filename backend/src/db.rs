@@ -104,17 +104,23 @@ pub async fn snapshot(pool: &SqlitePool, db_path: &Path) -> Result<StatusSnapsho
         "SELECT COUNT(*) FROM sources WHERE last_error IS NOT NULL",
     )
     .await?;
-    let items = scalar(pool, "SELECT COUNT(*) FROM items").await?;
+    let items = scalar(
+        pool,
+        "SELECT COUNT(DISTINCT COALESCE(dedupe_key, id)) FROM items",
+    )
+    .await?;
     let unread = scalar(
         pool,
-        "SELECT COUNT(*) FROM items i
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
          JOIN item_state s ON s.item_id = i.id
          WHERE s.read_at IS NULL AND s.hidden_at IS NULL",
     )
     .await?;
     let saved = scalar(
         pool,
-        "SELECT COUNT(*) FROM item_state WHERE saved_at IS NOT NULL",
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN item_state s ON s.item_id = i.id
+         WHERE s.saved_at IS NOT NULL",
     )
     .await?;
 
@@ -156,6 +162,10 @@ pub async fn snapshot(pool: &SqlitePool, db_path: &Path) -> Result<StatusSnapsho
 
 async fn scalar(pool: &SqlitePool, sql: &'static str) -> Result<i64> {
     Ok(sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await?)
+}
+
+pub async fn fts_enabled(pool: &SqlitePool) -> bool {
+    meta_value(pool, "fts5").await.ok().flatten().as_deref() == Some("1")
 }
 
 pub async fn meta_value(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
