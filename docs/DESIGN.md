@@ -469,8 +469,9 @@ All egress uses one `SafeClient` wrapper around reqwest:
 - No automatic retries for non-idempotent requests. Feed/API reads are
   idempotent and may retry twice with jitter for transient errors.
 - Honor `Retry-After` and per-host rate-limit headers.
-- rustls with a bundled root store, so the binary does not depend on a system
-  OpenSSL or CA layout.
+- rustls, so the binary does not depend on OpenSSL. Certificate roots come
+  from the platform verifier, with a bundled root store as a fallback if a
+  target's trust store proves unreliable.
 
 The same client is used for user-supplied RSS URLs, which is why the private
 address rejection is mandatory. This protects local Orqella services, the
