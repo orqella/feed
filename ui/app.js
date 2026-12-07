@@ -25,6 +25,7 @@
     impressionIds: new Set(),
     searchTimer: null,
     statusTimer: null,
+    readerWidth: 460,
   };
 
   const api = (method, path, body) =>
@@ -87,6 +88,11 @@
     const days = Math.floor(hours / 24);
     if (days < 30) return `${days}d`;
     return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  };
+
+  const fmtAgo = (value) => {
+    const relative = fmtRelative(value);
+    return relative === "now" ? "just now" : `${relative} ago`;
   };
 
   const fmtNext = (value) => {
@@ -278,16 +284,20 @@
     empty.hidden = true;
     list.hidden = false;
 
+    const showThumbnails = Boolean(state.meta?.features?.thumbnails);
     const nodes = state.items.map((item, index) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "feed-item";
       button.dataset.id = item.id;
+      button.dataset.unread = String(!item.state.read);
       if (index === state.activeIndex) button.classList.add("is-active");
+
+      const body = document.createElement("div");
+      body.className = "feed-item-body";
 
       const head = document.createElement("div");
       head.className = "feed-item-head";
-      button.dataset.unread = String(!item.state.read);
       const source = document.createElement("span");
       source.className = "feed-item-source";
       const dot = document.createElement("span");
@@ -308,12 +318,12 @@
       title.className = "feed-item-title";
       title.textContent = item.title;
 
-      button.append(head, title);
+      body.append(head, title);
       if (item.snippet && item.snippet !== item.title) {
         const snippet = document.createElement("p");
         snippet.className = "feed-item-snippet";
         snippet.textContent = item.snippet;
-        button.append(snippet);
+        body.append(snippet);
       }
 
       const foot = document.createElement("div");
@@ -339,7 +349,24 @@
         stat.textContent = stats.join(" · ");
         foot.append(stat);
       }
-      if (foot.childElementCount) button.append(foot);
+      if (foot.childElementCount) body.append(foot);
+
+      if (showThumbnails && item.thumbnail) {
+        const thumb = document.createElement("img");
+        thumb.className = "feed-item-thumb";
+        thumb.src = item.thumbnail;
+        thumb.alt = "";
+        thumb.loading = "lazy";
+        thumb.referrerPolicy = "no-referrer";
+        thumb.addEventListener("error", () => {
+          thumb.remove();
+          button.classList.remove("has-thumb");
+        });
+        button.classList.add("has-thumb");
+        button.append(thumb, body);
+      } else {
+        button.append(body);
+      }
 
       button.addEventListener("click", () => openItem(item.id));
       return button;
@@ -935,7 +962,7 @@
           `${fmtNumber(source.unread_count)} unread / ${fmtNumber(source.item_count)} items`,
         ];
         if (!source.enabled) pieces.push("paused");
-        if (source.last_success_at) pieces.push(`ok ${fmtRelative(source.last_success_at)} ago`);
+        if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
         if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
         if (source.last_error) pieces.push(source.last_error);
         meta.textContent = pieces.join(" · ");
@@ -1045,6 +1072,69 @@
     }
   };
 
+  const READER_WIDTH_KEY = "feed.reader_width";
+
+  const clampReaderWidth = (width) => {
+    const available = window.innerWidth - 238 - 260;
+    const maximum = Math.max(360, Math.min(900, available));
+    return Math.max(320, Math.min(maximum, Math.round(Number(width) || 460)));
+  };
+
+  const applyReaderWidth = (width) => {
+    const clamped = clampReaderWidth(width);
+    state.readerWidth = clamped;
+    document.documentElement.style.setProperty("--feed-reader-width", `${clamped}px`);
+    const splitter = $("feed-splitter");
+    if (splitter) splitter.setAttribute("aria-valuenow", String(clamped));
+  };
+
+  const saveReaderWidth = () => {
+    window.clearTimeout(saveReaderWidth.timer);
+    saveReaderWidth.timer = window.setTimeout(() => {
+      window.orqella
+        .call("storage.set", { key: READER_WIDTH_KEY, value: state.readerWidth })
+        .catch(() => {});
+    }, 250);
+  };
+
+  const loadReaderWidth = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", { key: READER_WIDTH_KEY });
+      const width = Number(value);
+      if (Number.isFinite(width) && width > 0) applyReaderWidth(width);
+    } catch {
+      // Storage is optional; the default width still works.
+    }
+  };
+
+  const startSplitterDrag = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    const splitter = $("feed-splitter");
+    if (!splitter) return;
+    splitter.dataset.dragging = "true";
+    document.body.classList.add("feed-resizing");
+    const move = (moveEvent) => {
+      applyReaderWidth(window.innerWidth - moveEvent.clientX - 7);
+    };
+    const stop = () => {
+      splitter.dataset.dragging = "false";
+      document.body.classList.remove("feed-resizing");
+      window.removeEventListener("pointermove", move);
+      saveReaderWidth();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
+  };
+
+  const handleSplitterKey = (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    applyReaderWidth(state.readerWidth + (event.key === "ArrowLeft" ? 40 : -40));
+    saveReaderWidth();
+  };
+
   const wireEvents = () => {
     document.querySelectorAll(".feed-channel").forEach((button) => {
       button.addEventListener("click", () => {
@@ -1106,6 +1196,13 @@
 
     $("feed-menu-toggle")?.addEventListener("click", openRail);
     $("feed-rail-close")?.addEventListener("click", closeRail);
+
+    const splitter = $("feed-splitter");
+    splitter?.addEventListener("pointerdown", startSplitterDrag);
+    splitter?.addEventListener("keydown", handleSplitterKey);
+    window.addEventListener("resize", () => {
+      if (window.innerWidth >= 1000) applyReaderWidth(state.readerWidth);
+    });
 
     document.querySelectorAll("[data-close]").forEach((button) => {
       button.addEventListener("click", () => closeModal(button.dataset.close));
@@ -1215,6 +1312,7 @@
     wireEvents();
     try {
       await loadMeta();
+      await loadReaderWidth();
       await Promise.all([loadSources(), loadStatus()]);
       await loadItems({ reset: true });
       const linked = new URLSearchParams(window.location.search).get("item");

@@ -39,6 +39,14 @@ async fn main() -> Result<()> {
     );
 
     let pool = db::connect(&settings.db_path).await?;
+    let backfilled = repo::backfill_content_html(&pool).await?;
+    if backfilled > 0 {
+        tracing::info!(items = backfilled, "backfilled missing content HTML");
+    }
+    let media_backfilled = repo::backfill_item_media(&pool).await?;
+    if media_backfilled > 0 {
+        tracing::info!(items = media_backfilled, "backfilled item thumbnails");
+    }
     let fts_enabled = db::fts_enabled(&pool).await;
     let shutdown_pool = pool.clone();
 

@@ -44,11 +44,55 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         .as_deref()
         .or(item.summary_html.as_deref())
         .map(html_to_text);
-    item.content_text = item
-        .content_text
-        .or(fallback_text)
-        .map(|text| truncate(collapse_whitespace_preserving_paragraphs(&text), 200_000))
+    let raw_text = item.content_text.clone().or(fallback_text);
+    item.content_text = raw_text
+        .as_deref()
+        .map(|text| truncate(collapse_whitespace_preserving_paragraphs(text), 200_000))
         .filter(|text| !text.is_empty());
+
+    // Some feeds (notably Simon Willison and LWN) provide Markdown as the
+    // item body. Feed-rs exposes it as text, so the reader would otherwise
+    // show literal `**` and `[links][1]`. Prefer a real HTML summary when the
+    // source supplied one, then render Markdown for text-only bodies.
+    if item.content_html.is_none() {
+        let summary_is_html = item
+            .summary_html
+            .as_deref()
+            .map(|summary| summary.contains('<'))
+            .unwrap_or(false);
+        if summary_is_html {
+            item.content_html = item.summary_html.clone();
+        } else if let Some(text) = raw_text.as_deref() {
+            item.content_html = Some(markdown_to_html(text, base));
+        } else if item.summary_html.is_some() {
+            item.content_html = item.summary_html.clone();
+        }
+    }
+
+    if let Some(html) = item.content_html.as_deref() {
+        item.content_text = Some(truncate(
+            collapse_whitespace_preserving_paragraphs(&html_to_text(html)),
+            200_000,
+        ))
+        .filter(|text| !text.is_empty());
+    }
+
+    if item.media.is_empty() {
+        let candidate = item
+            .content_html
+            .as_deref()
+            .and_then(first_image_url)
+            .or_else(|| item.summary_html.as_deref().and_then(first_image_url));
+        if let Some(url) = candidate {
+            item.media.push(Media {
+                url,
+                kind: "image".to_string(),
+                alt: Some(item.title.clone()),
+                width: None,
+                height: None,
+            });
+        }
+    }
 
     item.tags = normalize_tags(&item.tags, source_kind);
     item.media = normalize_media(item.media);
@@ -125,6 +169,13 @@ pub fn dedupe_key(canonical: Option<&str>, title: &str, raw_url: Option<&str>) -
     hex_sha256(material.as_bytes())
 }
 
+pub fn markdown_to_html(markdown: &str, base: Option<&str>) -> String {
+    let parser = pulldown_cmark::Parser::new_ext(markdown, pulldown_cmark::Options::all());
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, parser);
+    sanitize_html(&html, base)
+}
+
 pub fn sanitize_html(html: &str, base: Option<&str>) -> String {
     let mut builder = ammonia::Builder::default();
     builder
@@ -148,7 +199,10 @@ pub fn sanitize_html(html: &str, base: Option<&str>) -> String {
 }
 
 pub fn html_to_text(html: &str) -> String {
-    html2text::from_read(html.as_bytes(), 120).unwrap_or_else(|_| html.to_string())
+    html2text::config::plain_no_decorate()
+        .no_link_wrapping()
+        .string_from_read(html.as_bytes(), 120)
+        .unwrap_or_else(|_| html.to_string())
 }
 
 pub fn clean_title(raw: &str) -> String {
@@ -165,7 +219,7 @@ pub fn collapse_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn collapse_whitespace_preserving_paragraphs(value: &str) -> String {
+pub fn collapse_whitespace_preserving_paragraphs(value: &str) -> String {
     let mut lines = Vec::new();
     for block in value.split("\n\n") {
         let collapsed = collapse_whitespace(block);
@@ -186,7 +240,10 @@ pub fn truncate(value: impl Into<String>, max_chars: usize) -> String {
 }
 
 pub fn snippet(value: &str, max_chars: usize) -> String {
-    let collapsed = collapse_whitespace(value);
+    // html2text renders links as `[text]` in plain mode. Snippets are a
+    // display-only summary, so drop those delimiters rather than leaking
+    // Markdown-ish punctuation into the list.
+    let collapsed = collapse_whitespace(value).replace(['[', ']'], "");
     truncate(collapsed, max_chars)
 }
 
@@ -211,6 +268,37 @@ fn normalize_tags(tags: &[String], source_kind: &str) -> Vec<String> {
         out.push(kind);
     }
     out
+}
+
+pub fn first_image_url(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut offset = 0usize;
+    while let Some(position) = lower[offset..].find("<img") {
+        let start = offset + position + 4;
+        let rest = &lower[start..];
+        let Some(src_position) = rest.find("src=") else {
+            offset = start;
+            continue;
+        };
+        let after = &html[start + src_position + 4..];
+        let trimmed = after.trim_start();
+        let quote = trimmed.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            offset = start;
+            continue;
+        }
+        let value = &trimmed[1..];
+        let Some(end) = value.find(quote) else {
+            offset = start;
+            continue;
+        };
+        let candidate = value[..end].trim();
+        if is_http_url(candidate) {
+            return Some(candidate.to_string());
+        }
+        offset = start;
+    }
+    None
 }
 
 fn normalize_media(media: Vec<Media>) -> Vec<Media> {
@@ -299,6 +387,72 @@ mod tests {
         assert!(!cleaned.contains("script"));
         assert!(cleaned.contains("https://example.com/x"));
         assert!(cleaned.contains("noopener"));
+    }
+
+    #[test]
+    fn renders_markdown_with_links_and_emphasis() {
+        let html = markdown_to_html(
+            "## Heading\n\nThis is **bold** and [a link][1].\n\n[1]: https://example.com",
+            Some("https://example.com/post"),
+        );
+        assert!(html.contains("<h2>Heading</h2>"));
+        assert!(html.contains("<strong>bold</strong>"));
+        assert!(html.contains("href=\"https://example.com\""));
+    }
+
+    #[test]
+    fn markdown_body_becomes_content_html() {
+        let prepared = prepare(
+            crate::model::NormalizedItem {
+                external_id: "one".to_string(),
+                url: Some("https://example.com/post".to_string()),
+                title: "Markdown".to_string(),
+                author: None,
+                author_url: None,
+                published_at: None,
+                summary_html: None,
+                content_html: None,
+                content_text: Some("A **bold** move".to_string()),
+                language: None,
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: None,
+            },
+            "rss",
+        );
+        assert!(
+            prepared
+                .item
+                .content_html
+                .as_deref()
+                .unwrap_or("")
+                .contains("<strong>bold</strong>")
+        );
+        assert!(
+            !prepared
+                .item
+                .content_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("**")
+        );
+    }
+
+    #[test]
+    fn html_text_does_not_keep_markdown_emphasis() {
+        let text = html_to_text(
+            "<p>See <strong>bold</strong> and <a href=\"https://example.com\">the link</a>.</p>",
+        );
+        assert!(!text.contains("**"));
+        assert!(text.contains("bold"));
+        assert!(text.contains("the link"));
+    }
+
+    #[test]
+    fn snippets_drop_reference_link_brackets() {
+        assert_eq!(snippet("See [the link].", 40), "See the link.");
     }
 
     #[test]

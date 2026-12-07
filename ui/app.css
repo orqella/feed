@@ -41,6 +41,10 @@ button {
   grid-template-columns: 238px minmax(0, 1fr) minmax(360px, 460px);
 }
 
+.feed-splitter {
+  display: none;
+}
+
 /* Rail */
 
 .feed-rail {
@@ -457,6 +461,47 @@ button {
 }
 
 /* Reader */
+
+@media (min-width: 1000px) {
+  .feed-app[data-reader="open"] {
+    grid-template-columns: 238px minmax(0, 1fr) 7px var(--feed-reader-width, 460px);
+  }
+
+  .feed-app[data-reader="open"] .feed-splitter {
+    display: block;
+  }
+}
+
+.feed-splitter {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  background: transparent;
+}
+
+.feed-splitter::after {
+  content: "";
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  left: 3px;
+  width: 1px;
+  background: var(--line);
+  transition: background 120ms ease, width 120ms ease;
+}
+
+.feed-splitter:hover::after,
+.feed-splitter:focus-visible::after,
+.feed-splitter[data-dragging="true"]::after {
+  width: 2px;
+  background: var(--mint);
+}
+
+body.feed-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
 
 .feed-reader {
   min-width: 0;
@@ -880,7 +925,23 @@ button {
   display: none !important;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1200px) {
+  .feed-list-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .feed-list-actions {
+    justify-content: flex-start;
+  }
+
+  .feed-list-title h1 {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 999px) {
   .feed-app[data-reader="open"] {
     grid-template-columns: 238px minmax(0, 1fr);
   }
@@ -1033,13 +1094,13 @@ button {
   background: var(--panel);
 }
 
-.feed-modal {
+#feed-source-modal .feed-modal {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.feed-modal-head {
+#feed-source-modal .feed-modal-head {
   flex: none;
 }
 
@@ -1067,4 +1128,38 @@ button {
   padding: 10px 0 0;
   border-top: 1px solid var(--line);
   background: var(--panel);
+}
+
+.feed-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.feed-item.has-thumb {
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.feed-item-thumb {
+  width: 104px;
+  height: 76px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+@media (max-width: 620px) {
+  .feed-item.has-thumb {
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .feed-item-thumb {
+    width: 82px;
+    height: 62px;
+  }
 }

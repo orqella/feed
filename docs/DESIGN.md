@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.2.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.2.5. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management) is implemented; the rest of this document describes the target
 system and the later phases. The implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
@@ -857,6 +857,15 @@ same API and shows the top three unread For You items plus counts.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader shows the original link, source, author, published time, tags,
   score/comments (if available), and a "Why this?" disclosure.
+- The reader pane has a draggable splitter on wide screens; the chosen width is
+  persisted in module storage. The source manager and source form scroll
+  independently of their headers.
+- The list can show thumbnails from item media when both "Load images from
+  source sites" and "Show feed thumbnails" are enabled. Thumbnails use
+  `loading="lazy"` and `referrerpolicy="no-referrer"`.
+- Feed bodies are rendered as sanitized HTML. HTML summaries are preferred;
+  text-only bodies are parsed as Markdown before sanitization, so `**` and
+  reference links do not leak into the reader or list snippets.
 - External links use `target="_blank" rel="noopener noreferrer nofollow"`.
 
 ### 10.3 Source management

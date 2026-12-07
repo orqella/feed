@@ -7,10 +7,12 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.2.1 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
+> **Status: v0.2.5 M1 reader.** Hacker News, Lobsters, generic RSS/Atom, and
 > Civitai ingest into a local SQLite store; the page has a list/reader, source
-> management, OPML import/export, search, save/read/hide state, and a working
-> overview card. Personal ranking is still Phase 4. The plan is in
+> management, OPML import/export, search, save/read/hide state, a resizable
+> reader pane, thumbnails, and a working overview card. Feeds that supply
+> Markdown are rendered as formatted HTML. Personal ranking is still Phase 4.
+> The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -137,9 +139,11 @@ cargo test --manifest-path backend/Cargo.toml
   of the default filesystem sandbox because the bwrap profile cannot reach
   systemd-resolved's `/run/systemd/resolve`; it still only reads its module
   directory and network. Other first-party modules make the same tradeoff.
-- Feed HTML is sanitized with an allow-list before it reaches the iframe.
+- Feed HTML and Markdown are rendered to sanitized HTML before they reach the
+  iframe.
 - Remote images are off by default; turning them on reveals your IP to the
-  source's image host. Links always open the original page.
+  source's image host. The separate "Show feed thumbnails" setting only works
+  when remote images are enabled. Links always open the original page.
 - No analytics, crash reporting, or recommendation service is contacted. The
   only network traffic is the sources you configure.
 

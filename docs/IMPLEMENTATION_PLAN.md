@@ -129,6 +129,10 @@ This is the first version worth using daily.
 - [x] Keyboard: j/k, o/Enter, s, m, h, r, /, Esc.
 - [x] Overview card: top 3 unread For You/All items + counts, setup link.
 - [x] Theme tokens, narrow-screen pass.
+- [x] Markdown/HTML body rendering and clean list snippets.
+- [x] Resizable reader pane persisted in module storage.
+- [x] Optional list thumbnails controlled by module settings.
+- [x] Scrollable source manager and source form.
 
 ### Acceptance
 

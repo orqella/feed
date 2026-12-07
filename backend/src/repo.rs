@@ -12,7 +12,9 @@ use crate::{
         AlsoOn, Counts, ItemDetail, ItemListResponse, ItemStateView, ItemSummary, Media, SourceRow,
         SourceView,
     },
-    normalize::{now_rfc3339, snippet},
+    normalize::{
+        self, collapse_whitespace_preserving_paragraphs, html_to_text, now_rfc3339, snippet,
+    },
 };
 
 const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, \
@@ -510,6 +512,7 @@ struct ItemSummaryRow {
     fetched_at: String,
     snippet: String,
     tags_json: String,
+    media_json: String,
     score: Option<f64>,
     comments_count: Option<i64>,
     read_at: Option<String>,
@@ -533,6 +536,7 @@ impl ItemSummaryRow {
             published_at: self.published_at,
             fetched_at: self.fetched_at,
             snippet: snippet(&self.snippet, 320),
+            thumbnail: thumbnail_from_media(&self.media_json),
             tags: serde_json::from_str(&self.tags_json).unwrap_or_default(),
             score: self.score,
             comments: self.comments_count,
@@ -563,8 +567,8 @@ pub async fn list_items(
     let mut builder = QueryBuilder::<Sqlite>::new(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
-                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json, i.score,
-                i.comments_count, st.read_at, st.saved_at, st.hidden_at,
+                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json,
+                i.media_json, i.score, i.comments_count, st.read_at, st.saved_at, st.hidden_at,
                 COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
                 i.dedupe_key
          FROM items i
@@ -774,6 +778,14 @@ fn encode_cursor(sort: &str, row: &ItemSummaryRow) -> Option<String> {
         .into()
 }
 
+fn thumbnail_from_media(media_json: &str) -> Option<String> {
+    let media: Vec<Media> = serde_json::from_str(media_json).unwrap_or_default();
+    media
+        .into_iter()
+        .find(|entry| entry.kind == "image" && entry.url.starts_with("http"))
+        .map(|entry| entry.url)
+}
+
 fn fts_query(raw: &str) -> String {
     raw.split_whitespace()
         .filter(|term| !term.is_empty())
@@ -840,6 +852,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         published_at: row.published_at,
         fetched_at: row.fetched_at,
         snippet: snippet(&row.snippet, 320),
+        thumbnail: thumbnail_from_media(&row.media_json),
         tags: serde_json::from_str(&row.tags_json).unwrap_or_default(),
         score: row.score,
         comments: row.comments_count,
@@ -1088,6 +1101,89 @@ pub async fn prune(
 
 fn truncate(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
+}
+
+/// Add a thumbnail for existing rows that have an image in their stored HTML
+/// but no media entry yet. Explicit adapter media is never overwritten.
+pub async fn backfill_item_media(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let rows = sqlx::query(
+        "SELECT id, content_html, summary_html FROM items
+         WHERE media_json IS NULL OR media_json = '[]'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut updated = 0usize;
+    let now = now_rfc3339();
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let content_html: Option<String> = row.try_get("content_html")?;
+        let summary_html: Option<String> = row.try_get("summary_html")?;
+        let Some(url) = content_html
+            .as_deref()
+            .and_then(normalize::first_image_url)
+            .or_else(|| summary_html.as_deref().and_then(normalize::first_image_url))
+        else {
+            continue;
+        };
+        let media = vec![Media {
+            url,
+            kind: "image".to_string(),
+            alt: None,
+            width: None,
+            height: None,
+        }];
+        let media_json = serde_json::to_string(&media).unwrap_or_else(|_| "[]".to_string());
+        sqlx::query("UPDATE items SET media_json = ?, updated_at = ? WHERE id = ?")
+            .bind(media_json)
+            .bind(&now)
+            .bind(&id)
+            .execute(pool)
+            .await?;
+        updated += 1;
+    }
+    Ok(updated)
+}
+
+/// Upgrade existing rows that predate server-side Markdown rendering. Summary
+/// HTML is preferred when present; otherwise the stored text is rendered as
+/// Markdown. The plain text is refreshed so list snippets and search no longer
+/// expose `**` or `[links][1]`.
+pub async fn backfill_content_html(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let rows = sqlx::query(
+        "SELECT id, url, summary_html, content_text FROM items WHERE content_html IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut updated = 0usize;
+    let now = now_rfc3339();
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let url: Option<String> = row.try_get("url")?;
+        let summary: Option<String> = row.try_get("summary_html")?;
+        let text: Option<String> = row.try_get("content_text")?;
+        let html = if let Some(summary) = summary.filter(|summary| summary.contains('<')) {
+            summary
+        } else if let Some(text) = text {
+            normalize::markdown_to_html(&text, url.as_deref())
+        } else {
+            continue;
+        };
+        let plain = normalize::truncate(
+            collapse_whitespace_preserving_paragraphs(&html_to_text(&html)),
+            200_000,
+        );
+        sqlx::query(
+            "UPDATE items SET content_html = ?, content_text = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(html)
+        .bind(plain)
+        .bind(&now)
+        .bind(&id)
+        .execute(pool)
+        .await?;
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]

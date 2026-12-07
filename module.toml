@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.2.1"
+version = "0.2.5"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -66,6 +66,13 @@ type = "boolean"
 label = "Load images from source sites"
 default = false
 help = "Off keeps your IP address away from third-party image hosts. Links still open normally."
+
+[[config.fields]]
+key = "show_thumbnails"
+type = "boolean"
+label = "Show feed thumbnails"
+default = true
+help = "Preview images in the item list. Requires 'Load images from source sites' and reveals your IP to image hosts."
 
 [[config.fields]]
 key = "log_level"

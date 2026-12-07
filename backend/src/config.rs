@@ -13,6 +13,7 @@ pub struct ModuleConfig {
     pub retention_days: u64,
     pub recommendations: bool,
     pub load_remote_images: bool,
+    pub show_thumbnails: bool,
     pub log_level: String,
 }
 
@@ -23,6 +24,7 @@ impl Default for ModuleConfig {
             retention_days: 90,
             recommendations: true,
             load_remote_images: false,
+            show_thumbnails: true,
             log_level: "info".to_string(),
         }
     }

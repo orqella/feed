@@ -159,6 +159,7 @@ struct Features {
     fts5: bool,
     embeddings: bool,
     remote_images: bool,
+    thumbnails: bool,
 }
 
 #[derive(Serialize)]
@@ -187,6 +188,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             fts5: state.fts_enabled,
             embeddings: false,
             remote_images: state.config.load_remote_images,
+            thumbnails: state.config.show_thumbnails && state.config.load_remote_images,
         },
     })
 }
@@ -218,6 +220,7 @@ struct ModuleConfigView {
     retention_days: u64,
     recommendations: bool,
     load_remote_images: bool,
+    show_thumbnails: bool,
     log_level: String,
 }
 
@@ -252,6 +255,7 @@ async fn status(State(state): State<AppState>) -> Result<Json<StatusResponse>, A
             retention_days: state.config.retention_days(),
             recommendations: state.config.recommendations,
             load_remote_images: state.config.load_remote_images,
+            show_thumbnails: state.config.show_thumbnails,
             log_level: state.config.log_filter(),
         },
         storage,

@@ -91,6 +91,7 @@ pub struct ItemSummary {
     pub published_at: Option<String>,
     pub fetched_at: String,
     pub snippet: String,
+    pub thumbnail: Option<String>,
     pub tags: Vec<String>,
     pub score: Option<f64>,
     pub comments: Option<i64>,

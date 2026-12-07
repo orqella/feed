@@ -234,6 +234,9 @@ impl Adapter for CivitaiAdapter {
 }
 
 fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<NormalizedItem> {
+    if !include_nsfw && model.nsfw {
+        return None;
+    }
     let version = model.versions.first()?;
     let published_at = version
         .published_at
@@ -306,6 +309,22 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_nsfw_models_when_disabled() {
+        let model = CivitaiModel {
+            id: 9,
+            name: "NSFW model".to_string(),
+            description: String::new(),
+            kind: "LORA".to_string(),
+            nsfw: true,
+            tags: Vec::new(),
+            creator: None,
+            stats: None,
+            versions: Vec::new(),
+        };
+        assert!(map_model(model, "civitai.com", false).is_none());
+    }
 
     #[test]
     fn maps_a_model_and_filters_nsfw_images() {

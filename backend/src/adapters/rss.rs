@@ -171,7 +171,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         .collect();
     tags.push("rss".to_string());
 
-    let media: Vec<Media> = entry
+    let mut media: Vec<Media> = entry
         .links
         .iter()
         .filter(|link| {
@@ -188,6 +188,37 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
             height: None,
         })
         .collect();
+
+    for object in &entry.media {
+        for thumbnail in &object.thumbnails {
+            media.push(Media {
+                url: thumbnail.image.uri.clone(),
+                kind: "image".to_string(),
+                alt: thumbnail.image.title.clone(),
+                width: thumbnail.image.width,
+                height: thumbnail.image.height,
+            });
+        }
+        for content in &object.content {
+            let Some(url) = content.url.as_ref() else {
+                continue;
+            };
+            let content_type = content
+                .content_type
+                .as_ref()
+                .map(|value| value.as_ref())
+                .unwrap_or("");
+            if content_type.starts_with("image/") {
+                media.push(Media {
+                    url: url.to_string(),
+                    kind: "image".to_string(),
+                    alt: object.title.as_ref().map(|title| title.content.clone()),
+                    width: content.width,
+                    height: content.height,
+                });
+            }
+        }
+    }
 
     let external_id = if id.is_empty() {
         url.clone()
