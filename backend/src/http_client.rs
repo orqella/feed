@@ -108,6 +108,29 @@ impl SafeClient {
         self.request(raw_url, headers, max_bytes, true).await
     }
 
+    /// POST an application/x-www-form-urlencoded request. Used by provider
+    /// token endpoints; the URL still goes through the same SSRF guard.
+    pub async fn post_form(
+        &self,
+        raw_url: &str,
+        headers: &[(&str, &str)],
+        form: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form)
+            .finish();
+        self.request_with(
+            raw_url,
+            headers,
+            max_bytes,
+            false,
+            reqwest::Method::POST,
+            Some(body),
+        )
+        .await
+    }
+
     async fn request(
         &self,
         raw_url: &str,
@@ -115,11 +138,39 @@ impl SafeClient {
         max_bytes: usize,
         allow_truncate: bool,
     ) -> Result<HttpResponse, HttpError> {
+        self.request_with(
+            raw_url,
+            headers,
+            max_bytes,
+            allow_truncate,
+            reqwest::Method::GET,
+            None,
+        )
+        .await
+    }
+
+    async fn request_with(
+        &self,
+        raw_url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        allow_truncate: bool,
+        mut method: reqwest::Method,
+        mut body: Option<String>,
+    ) -> Result<HttpResponse, HttpError> {
         let mut current = raw_url.to_string();
         for _ in 0..=MAX_REDIRECTS {
             let target = resolve_target(&current).await?;
             let client = self.client_for(&target)?;
-            let mut request = client.get(target.url.clone()).header(ACCEPT, "*/*");
+            let mut request = if method == reqwest::Method::POST {
+                client
+                    .post(target.url.clone())
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(body.clone().unwrap_or_default())
+            } else {
+                client.get(target.url.clone())
+            }
+            .header(ACCEPT, "*/*");
 
             for (name, value) in headers {
                 request = request.header(*name, *value);
@@ -140,6 +191,10 @@ impl SafeClient {
                     .join(&location)
                     .map_err(|error| HttpError::InvalidUrl(error.to_string()))?
                     .to_string();
+                if status == 303 {
+                    method = reqwest::Method::GET;
+                    body = None;
+                }
                 continue;
             }
 

@@ -70,3 +70,13 @@ The hidden **VTuber** channel uses the base source label `vtuber`, sort
 Selecting **All** clears the active view. Views are configured in the channel
 editor and combine with the channel's base filter and source membership; they
 do not change them.
+
+
+## Twitch
+
+The starter roster is YouTube/RSS/Mastodon because Twitch requires a local
+Twitch application connection. To add Twitch channels, create a Twitch app in
+the developer console, add its Client ID/Secret under **Sources → Connections**,
+then add **Twitch channel** sources with `content = Live and VODs`. Suggested
+folder: `VTuber/Twitch`; labels `vtuber`, `vtuber-creator`, and the appropriate
+region label. Use the same channel views; no extra channel is needed.

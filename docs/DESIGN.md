@@ -340,6 +340,22 @@ CREATE TABLE channels (
   updated_at  TEXT NOT NULL
 );
 
+CREATE TABLE provider_credentials (
+  id          TEXT PRIMARY KEY,
+  provider    TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  secret_json TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE provider_tokens (
+  credential_id TEXT PRIMARY KEY REFERENCES provider_credentials(id) ON DELETE CASCADE,
+  token_json    TEXT NOT NULL,
+  expires_at    TEXT,
+  updated_at    TEXT NOT NULL
+);
+
 CREATE TABLE folders (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
@@ -599,6 +615,7 @@ known items and stops.
 | Civitai | 60 min | Public site API; NSFW off by default |
 | arXiv | 24 h | 3 s between calls; once/day per query |
 | Hugging Face | 60 min | Public Hub API; conservative |
+| Twitch | 30 min | App token; live + VOD endpoints; Helix points |
 | YouTube | 60 min | Channel RSS; one request |
 | GitHub | 60 min | Atom feeds; conditional GET |
 
@@ -619,7 +636,7 @@ The per-source endpoint details, auth requirements, quotas, and caveats are in
 [`SOURCES.md`](SOURCES.md). The implemented groups are:
 
 1. `hackernews`, `lobsters`, `rss`, `json`, `civitai` (core reader)
-2. `bluesky`, `mastodon`, `lemmy`, `piefed` (federated/social)
+2. `bluesky`, `mastodon`, `lemmy`, `piefed`, `twitch` (social/authenticated video)
 3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
 4. `opml` import/export (not an ingestion adapter; a source-management tool)
 
@@ -814,6 +831,11 @@ Responses are JSON; errors use:
 | POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
 | GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
 | POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
+| GET | `/api/v1/credentials` | Provider connection metadata (never secrets) |
+| POST | `/api/v1/credentials` | Add a local provider connection |
+| PATCH | `/api/v1/credentials/:id` | Rename or replace connection credentials |
+| DELETE | `/api/v1/credentials/:id` | Delete an unused connection |
+| POST | `/api/v1/credentials/:id/test` | Refresh/test the provider token |
 | POST | `/api/v1/scheduler/auto` | Pause or resume scheduled source refresh |
 | POST | `/api/v1/maintenance/prune` | Run retention and size pruning now |
 | POST | `/api/v1/maintenance/backup` | Create a `VACUUM INTO` backup |
@@ -1185,7 +1207,29 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
   signature and must be updated whenever a binary changes.
 - The module index pins a commit and the tree digest; the daemon verifies it.
 
-### 12.2 Sandbox
+### 12.2 Authenticated providers
+
+Anonymous sources remain the default. A new `provider_credentials` table stores
+optional provider app credentials selected by sources via `config.credential_id`.
+`provider_tokens` caches short-lived access tokens. The first implemented
+provider is Twitch (app client-credentials flow); future providers can extend
+the same `AuthManager` and credential API without changing source records.
+
+- The API never returns `secret_json`; connection views expose only provider,
+  name, source count, and whether a token is cached.
+- Deleting a connection is blocked while any source references it.
+- Secrets and cached tokens are plaintext in `feed.db`; use full-disk
+  encryption and treat backups/exports as secrets.
+- Twitch source configs hold only `credential_id`, `channel`, and `content`
+  (`both`, `live`, or `vods`). The adapter requests
+  `/helix/users`, `/helix/streams`, and `/helix/videos` (archives and
+  highlights) through the SSRF-safe client. `AuthManager` refreshes and caches
+  the app token.
+- Third-party video embedding is not used: the module shell CSP allows
+  `frame-src 'self'`, so YouTube/Twitch iframes are blocked. Items open the
+  provider page instead.
+
+### 12.3 Sandbox
 
 The sidecar needs only its module directory and network access. It does not
 need host home access or credentials.
@@ -1204,7 +1248,7 @@ same-capabilities-everywhere requirement. Keep the module unsandboxed and
 document the trust decision until Orqella has a cross-platform filesystem
 boundary; do not treat unsandboxed as the long-term security goal.
 
-### 12.3 Health and logs
+### 12.4 Health and logs
 
 - `/health` is cheap and checks the DB with `SELECT 1`; return 503 on failure.
 - `/api/v1/status` returns version, uptime, schema version, DB/WAL bytes,
@@ -1216,7 +1260,7 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - A sidecar log is captured by Orqella; the UI links to the health panel, not
   the raw log, for normal users.
 
-### 12.4 Backup, retention, and size
+### 12.5 Backup, retention, and size
 
 - `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`
   and keeps the 20 newest backups; the UI exposes it in **Sources →
@@ -1257,7 +1301,7 @@ boundary; do not treat unsandboxed as the long-term security goal.
   `data/feed.db`, start; migrations run.
 - Keep the last pre-migration copy until the new version has started cleanly.
 
-### 12.5 Agent tools (MCP)
+### 12.6 Agent tools (MCP)
 
 - The module declares `mcp` in `module.toml`, plus a `[mcp]` section and
   per-tool JSON Schemas under `mcp/`. Tools are namespaced by Orqella as
@@ -1278,7 +1322,7 @@ boundary; do not treat unsandboxed as the long-term security goal.
   MCP/import smoke example: three public RSS sources, nested folders, and two
   channel definitions, with no credentials.
 
-### 12.6 Resource expectations
+### 12.7 Resource expectations
 
 | Metric | Target |
 | --- | --- |

@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     adapters::{AdapterError, AdapterRegistry, FetchContext, FetchMode},
+    auth::AuthManager,
     http_client::{HostLimiter, SafeClient},
     model::SourceRow,
     normalize,
@@ -70,6 +71,7 @@ pub struct Ingestor {
     pool: SqlitePool,
     registry: Arc<AdapterRegistry>,
     client: SafeClient,
+    auth: Arc<AuthManager>,
     limiter: HostLimiter,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     concurrency: tokio::sync::Semaphore,
@@ -82,6 +84,7 @@ impl Ingestor {
         registry: Arc<AdapterRegistry>,
         settings: IngestSettings,
     ) -> Arc<Self> {
+        let auth = AuthManager::new(pool.clone());
         Arc::new(Self {
             pool,
             registry,
@@ -89,6 +92,7 @@ impl Ingestor {
                 "Feed/{} (+https://orqella.io; Orqella module)",
                 env!("CARGO_PKG_VERSION")
             )),
+            auth,
             limiter: HostLimiter::new(),
             locks: Mutex::new(HashMap::new()),
             concurrency: tokio::sync::Semaphore::new(4),
@@ -206,6 +210,7 @@ impl Ingestor {
         };
         let ctx = FetchContext {
             client: &self.client,
+            auth: &self.auth,
             config: &validated.config,
             cursor: cursor.as_ref(),
             backfill: backfill_cursor.as_ref(),
@@ -390,6 +395,7 @@ impl Ingestor {
             .await;
         let ctx = FetchContext {
             client: &self.client,
+            auth: &self.auth,
             config: &validated.config,
             cursor: None,
             backfill: None,

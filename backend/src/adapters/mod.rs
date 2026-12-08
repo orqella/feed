@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
+    auth::AuthManager,
     http_client::{HttpError, HttpResponse, SafeClient},
     model::NormalizedItem,
 };
@@ -23,6 +24,7 @@ pub mod mastodon;
 pub mod piefed;
 pub mod rss;
 pub mod steam;
+pub mod twitch;
 pub mod youtube;
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +99,7 @@ pub enum FetchMode {
 
 pub struct FetchContext<'a> {
     pub client: &'a SafeClient,
+    pub auth: &'a AuthManager,
     pub config: &'a Value,
     pub cursor: Option<&'a Value>,
     pub backfill: Option<&'a Value>,
@@ -127,6 +130,11 @@ pub trait Adapter: Send + Sync {
     fn default_interval_seconds(&self) -> u64;
     fn min_interval_seconds(&self) -> u64;
 
+    /// Provider credential kind required by this adapter, if any.
+    fn credential_provider(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether `POST /sources/{id}/backfill` can request older upstream pages.
     fn supports_backfill(&self) -> bool {
         false
@@ -152,6 +160,7 @@ impl AdapterRegistry {
             Arc::new(arxiv::ArxivAdapter),
             Arc::new(huggingface::HuggingFaceAdapter),
             Arc::new(steam::SteamAdapter),
+            Arc::new(twitch::TwitchAdapter),
             Arc::new(youtube::YouTubeAdapter),
             Arc::new(github::GitHubAdapter),
         ];

@@ -228,6 +228,16 @@
       <div class="feed-manage-section">
         <div class="row spread">
           <div>
+            <p class="eyebrow">Connections</p>
+            <p class="small muted">Local app credentials for authenticated sources. Twitch uses an app Client ID and Client Secret; secrets stay in this device's SQLite database.</p>
+          </div>
+          <button class="button ghost" type="button" id="feed-manage-add-credential">Add connection</button>
+        </div>
+        <div class="feed-manage-credentials" id="feed-manage-credentials"></div>
+      </div>
+      <div class="feed-manage-section">
+        <div class="row spread">
+          <div>
             <p class="eyebrow">Channels</p>
             <p class="small muted">Saved views with source membership and filters. Built-in channels are always available.</p>
           </div>
@@ -330,6 +340,46 @@
           </p>
         </details>
       </div>
+    </section>
+  </div>
+
+  <div class="feed-modal-backdrop" id="feed-credential-modal" hidden>
+    <section class="feed-modal" role="dialog" aria-modal="true" aria-labelledby="feed-credential-title">
+      <header class="row spread feed-modal-head">
+        <div>
+          <p class="eyebrow">Connection</p>
+          <h2 id="feed-credential-title">Add provider credentials</h2>
+        </div>
+        <button class="icon-button" type="button" data-close="feed-credential-modal" aria-label="Close">×</button>
+      </header>
+      <form id="feed-credential-form" class="feed-form">
+        <div class="feed-form-body">
+          <label class="field">
+            <span>Provider</span>
+            <select id="feed-credential-provider">
+              <option value="twitch">Twitch</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Name *</span>
+            <input type="text" id="feed-credential-name" maxlength="80" required placeholder="My Twitch app">
+          </label>
+          <label class="field">
+            <span>Client ID *</span>
+            <input type="text" id="feed-credential-client-id" autocomplete="off" spellcheck="false" required>
+          </label>
+          <label class="field">
+            <span>Client Secret *</span>
+            <input type="password" id="feed-credential-client-secret" autocomplete="new-password" required>
+          </label>
+          <p class="small muted">Create a Twitch application at <span class="mono">dev.twitch.tv/console/apps</span>. The app only needs a client-credentials token; no redirect URL is required for Feed.</p>
+          <p class="small feed-form-status" id="feed-credential-status" role="status"></p>
+        </div>
+        <div class="row spread feed-modal-actions">
+          <button class="button ghost" type="button" data-close="feed-credential-modal">Cancel</button>
+          <button class="button" type="submit" id="feed-credential-submit">Save connection</button>
+        </div>
+      </form>
     </section>
   </div>
 

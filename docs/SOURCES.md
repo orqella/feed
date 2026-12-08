@@ -767,3 +767,25 @@ Feed does not ship catalog presets for adult image boards. They can be
 configured as local JSON sources using the same public APIs; keep those
 configurations local to the installation. Gelbooru remains unsupported because
 its CDN blocks non-Gelbooru referrers.
+
+
+## Twitch
+
+Official API: `https://dev.twitch.tv/docs/api/`. Feed uses the app
+client-credentials flow; no user login or redirect URL is needed.
+
+- Token: `POST https://id.twitch.tv/oauth2/token` with `client_id`,
+  `client_secret`, and `grant_type=client_credentials`. Tokens are cached in
+  `provider_tokens` and refreshed before expiry.
+- `GET /helix/users?login={channel}` resolves the channel id.
+- `GET /helix/streams?user_login={channel}` returns the current live stream.
+- `GET /helix/videos?user_id={id}&type=archive` and `type=highlight` return
+  VODs and highlights.
+- Rate limits are point-based (800 points/minute for the app by default);
+  Feed uses one refresh per 30 minutes per source and the shared per-host
+  scheduler.
+- Credentials are local plaintext in `feed.db`. Do not share backups or config
+  exports containing them.
+- Twitch content can contain mature streams; use source labels/channels and
+  per-item hide/save controls. Feed does not bypass Twitch's player or embed
+  restrictions.

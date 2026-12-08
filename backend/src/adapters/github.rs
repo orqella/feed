@@ -82,6 +82,7 @@ impl Adapter for GitHubAdapter {
         let rss_config = json!({ "url": url });
         let rss_ctx = FetchContext {
             client: ctx.client,
+            auth: ctx.auth,
             config: &rss_config,
             cursor: None,
             backfill: None,

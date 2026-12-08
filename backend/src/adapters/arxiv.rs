@@ -57,6 +57,7 @@ impl Adapter for ArxivAdapter {
         let rss_config = json!({ "url": url.as_str() });
         let rss_ctx = FetchContext {
             client: ctx.client,
+            auth: ctx.auth,
             config: &rss_config,
             cursor: None,
             backfill: None,

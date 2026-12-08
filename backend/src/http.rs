@@ -23,7 +23,7 @@ use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use url::Url;
 
 use crate::{
-    adapters::{AdapterError, AdapterRegistry},
+    adapters::{Adapter, AdapterError, AdapterRegistry},
     catalog,
     config::{ModuleConfig, Settings},
     db::{self, StatusSnapshot},
@@ -151,6 +151,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mcp/create-channel", post(mcp_create_channel))
         .route("/api/mcp/add-sources", post(mcp_add_sources))
         .route("/api/mcp/create-folder", post(mcp_create_folder))
+        .route(
+            "/api/v1/credentials",
+            get(list_credentials).post(create_credential),
+        )
+        .route(
+            "/api/v1/credentials/{id}",
+            axum::routing::patch(update_credential).delete(delete_credential),
+        )
+        .route("/api/v1/credentials/{id}/test", post(test_credential))
         .route("/api/v1/scheduler/auto", post(set_auto_refresh))
         .route("/api/v1/maintenance/prune", post(prune))
         .route("/api/v1/maintenance/backup", post(backup))
@@ -429,6 +438,52 @@ async fn delete_folder(
     }
 }
 
+async fn validate_source_credential(
+    state: &AppState,
+    adapter: &dyn Adapter,
+    config: &Value,
+) -> Result<(), ApiError> {
+    let credential_id = config
+        .get("credential_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match adapter.credential_provider() {
+        Some(provider) => {
+            let credential_id = credential_id.ok_or_else(|| {
+                ApiError::bad_request(
+                    "credential_required",
+                    "Choose a provider connection for this source.",
+                )
+            })?;
+            let credential = crate::auth::get_credential(&state.pool, credential_id)
+                .await
+                .map_err(|error| ApiError::internal("credentials_unavailable", error))?
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "unknown_credential",
+                        "That provider connection does not exist.",
+                    )
+                })?;
+            if credential.provider != provider {
+                return Err(ApiError::bad_request(
+                    "credential_provider_mismatch",
+                    "The selected connection belongs to a different provider.",
+                ));
+            }
+        }
+        None => {
+            if credential_id.is_some() {
+                return Err(ApiError::bad_request(
+                    "credential_not_supported",
+                    "This source kind does not use a provider connection.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn validate_source_folder(
     state: &AppState,
     raw: Option<String>,
@@ -589,6 +644,7 @@ async fn insert_source(
     let validated = adapter
         .validate(&body.config)
         .map_err(api_error_from_adapter)?;
+    validate_source_credential(state, adapter.as_ref(), &validated.config).await?;
     let name = body
         .name
         .and_then(clean_source_name)
@@ -668,6 +724,7 @@ async fn update_source(
     let provided_config = body.config.is_some();
     let config = body.config.clone().unwrap_or_else(|| existing.config());
     let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+    validate_source_credential(&state, adapter.as_ref(), &validated.config).await?;
     let reset_fetch_state = provided_config && validated.config != existing.config();
     let name = body
         .name
@@ -2483,11 +2540,15 @@ async fn mcp_state(
     let folders = repo::list_folders(&state.pool)
         .await
         .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
+    let credentials = crate::auth::list_credentials(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
     Ok(Json(json!({
         "generated_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "sources": sources.iter().map(mcp_source_summary).collect::<Vec<_>>(),
         "channels": channels,
         "folders": folders,
+        "credentials": credentials,
         "notes": [
             "Source configs are omitted from this view because they can contain credentials.",
             "Use the catalog tool for source kind config fields and presets.",
@@ -2952,6 +3013,128 @@ async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, A
 }
 
 #[derive(Debug, Deserialize)]
+struct CreateCredentialRequest {
+    provider: String,
+    name: String,
+    secret: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchCredentialRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    secret: Option<Value>,
+}
+
+fn credential_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request(
+            "credential_name_required",
+            "A connection name is required.",
+        ));
+    }
+    Ok(name.chars().take(80).collect())
+}
+
+async fn list_credentials(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let credentials = crate::auth::list_credentials(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("credentials_unavailable", error))?;
+    Ok(Json(json!({ "credentials": credentials })))
+}
+
+async fn create_credential(
+    State(state): State<AppState>,
+    Json(body): Json<CreateCredentialRequest>,
+) -> Result<Response, ApiError> {
+    crate::auth::validate_provider(&body.provider)
+        .map_err(|message| ApiError::bad_request("invalid_provider", message))?;
+    let secret = crate::auth::validate_secret(&body.provider, &body.secret)
+        .map_err(|message| ApiError::bad_request("invalid_credential", message))?;
+    let name = credential_name(&body.name)?;
+    let row = crate::auth::create_credential(&state.pool, &body.provider, &name, secret)
+        .await
+        .map_err(|error| ApiError::internal("credential_create_failed", error))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": row.id, "provider": row.provider, "name": row.name })),
+    )
+        .into_response())
+}
+
+async fn update_credential(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchCredentialRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let existing = crate::auth::get_credential(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("credential_unavailable", error))?
+        .ok_or_else(|| {
+            ApiError::not_found("credential_not_found", "That connection does not exist.")
+        })?;
+    let name = match body.name.as_deref() {
+        Some(name) => credential_name(name)?,
+        None => existing.name,
+    };
+    let secret = match body.secret {
+        Some(secret) => Some(
+            crate::auth::validate_secret(&existing.provider, &secret)
+                .map_err(|message| ApiError::bad_request("invalid_credential", message))?,
+        ),
+        None => None,
+    };
+    let row = crate::auth::update_credential(&state.pool, &id, &name, secret)
+        .await
+        .map_err(|error| ApiError::internal("credential_update_failed", error))?
+        .ok_or_else(|| {
+            ApiError::not_found("credential_not_found", "That connection does not exist.")
+        })?;
+    Ok(Json(
+        json!({ "id": row.id, "provider": row.provider, "name": row.name }),
+    ))
+}
+
+async fn delete_credential(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let usage = crate::auth::source_usage(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("credential_unavailable", error))?;
+    if usage > 0 {
+        return Err(ApiError::conflict(
+            "credential_in_use",
+            format!("This connection is used by {usage} source(s); remove or reassign them first."),
+        ));
+    }
+    let deleted = crate::auth::delete_credential(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("credential_delete_failed", error))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(
+            "credential_not_found",
+            "That connection does not exist.",
+        ))
+    }
+}
+
+async fn test_credential(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = crate::auth::AuthManager::new(state.pool.clone());
+    auth.test(&id)
+        .await
+        .map_err(|error| ApiError::bad_request("credential_test_failed", error.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
 struct AutoRefreshRequest {
     enabled: bool,
 }
@@ -3068,6 +3251,14 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code,
             message: "The Feed sidecar could not complete the request.".to_string(),
+        }
+    }
+
+    fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            message: message.into(),
         }
     }
 
@@ -3254,6 +3445,108 @@ mod tests {
         assert_eq!(json["sources"].as_array().unwrap().len(), 1);
         assert_eq!(json["sources"][0]["kind"], "rss");
     }
+    #[tokio::test]
+    async fn credentials_gate_authenticated_sources() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "provider": "twitch",
+            "name": "Twitch app",
+            "secret": { "client_id": "client-id", "client_secret": "client-secret" }
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/credentials")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let credential: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let credential_id = credential["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "kind": "twitch",
+            "name": "Twitch channel",
+            "config": {
+                "credential_id": credential_id,
+                "channel": "example_channel",
+                "content": "both"
+            },
+            "interval_seconds": 1800
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let source_id = source["id"].as_str().unwrap().to_string();
+        assert_eq!(source["config"]["credential_id"], credential_id);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/credentials/{credential_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/sources/{source_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/credentials/{credential_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
     #[tokio::test]
     async fn resolves_a_channel_view_filter() {
         let state = test_state().await;

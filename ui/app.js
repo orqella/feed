@@ -10,6 +10,7 @@
     status: null,
     sources: [],
     folders: [],
+    credentials: [],
     channels: [],
     items: [],
     cursor: null,
@@ -480,12 +481,16 @@
   };
 
   const loadSources = async () => {
-    const [payload, folderPayload] = await Promise.all([
+    const [payload, folderPayload, credentialPayload] = await Promise.all([
       api("GET", "/api/v1/sources"),
       api("GET", "/api/v1/folders").catch(() => ({ folders: [] })),
+      api("GET", "/api/v1/credentials").catch(() => ({ credentials: [] })),
     ]);
     state.sources = Array.isArray(payload?.sources) ? payload.sources : [];
     state.folders = Array.isArray(folderPayload?.folders) ? folderPayload.folders : [];
+    state.credentials = Array.isArray(credentialPayload?.credentials)
+      ? credentialPayload.credentials
+      : [];
     setText("feed-sources-count", fmtNumber(state.sources.length));
     const knownFolders = new Set(state.folders.map((folder) => folder.id));
     let prunedFolders = false;
@@ -507,6 +512,7 @@
     renderSources();
     renderManageSources();
     renderManageFolders();
+    renderManageCredentials();
     renderManageChannels();
     updateCounts();
   };
@@ -2287,7 +2293,22 @@
 
       let input;
       const value = Object.prototype.hasOwnProperty.call(config, field.key) ? config[field.key] : field.default;
-      if (field.type === "select") {
+      if (field.type === "credential") {
+        input = document.createElement("select");
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent = state.credentials.length
+          ? "Choose a connection…"
+          : "No connections yet — add one in Sources → Connections";
+        input.append(empty);
+        for (const credential of state.credentials) {
+          const option = document.createElement("option");
+          option.value = credential.id;
+          option.textContent = `${credential.name} (${credential.provider})`;
+          input.append(option);
+        }
+        input.value = value === undefined || value === null ? "" : String(value);
+      } else if (field.type === "select") {
         input = document.createElement("select");
         for (const option of field.options || []) {
           const node = document.createElement("option");
@@ -3045,6 +3066,7 @@
     if (blurToggle) blurToggle.checked = state.blurSensitiveThumbnails;
     renderManageSources();
     renderManageFolders();
+    renderManageCredentials();
     renderManageChannels();
     renderRankStatus();
     updateMaintenanceDescription();
@@ -3473,6 +3495,137 @@
       await loadChannels();
     } catch (error) {
       showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const renderManageCredentials = () => {
+    const container = $("feed-manage-credentials");
+    if (!container) return;
+    if (!state.credentials.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted";
+      empty.textContent = "No provider connections yet.";
+      container.replaceChildren(empty);
+      return;
+    }
+    container.replaceChildren(
+      ...state.credentials.map((credential) => {
+        const row = document.createElement("div");
+        row.className = "feed-manage-credential";
+        const info = document.createElement("div");
+        const name = document.createElement("div");
+        name.className = "feed-manage-credential-name";
+        name.textContent = credential.name;
+        const meta = document.createElement("p");
+        meta.className = "feed-manage-credential-meta";
+        const pieces = [
+          credential.provider,
+          `${fmtNumber(credential.source_count)} source${
+            credential.source_count === 1 ? "" : "s"
+          }`,
+          credential.has_token ? "token cached" : "not tested",
+        ];
+        meta.textContent = pieces.join(" · ");
+        info.append(name, meta);
+
+        const actions = document.createElement("div");
+        actions.className = "feed-manage-credential-actions";
+        const test = document.createElement("button");
+        test.type = "button";
+        test.className = "button ghost";
+        test.textContent = "Test";
+        test.addEventListener("click", async () => {
+          test.disabled = true;
+          try {
+            await api(
+              "POST",
+              `/api/v1/credentials/${encodeURIComponent(credential.id)}/test`
+            );
+            showToast("Connection works");
+            await loadSources();
+          } catch (error) {
+            showToast(errorMessage(error), "bad");
+          } finally {
+            test.disabled = false;
+          }
+        });
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "button ghost";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", async () => {
+          const confirmed = await showConfirm({
+            title: "Delete connection?",
+            message: `Delete “${credential.name}”? Its cached token is removed. This is blocked while sources still use it.`,
+            confirmLabel: "Delete connection",
+            danger: true,
+          });
+          if (!confirmed) return;
+          try {
+            await api(
+              "DELETE",
+              `/api/v1/credentials/${encodeURIComponent(credential.id)}`
+            );
+            await loadSources();
+            showToast("Connection deleted");
+          } catch (error) {
+            showToast(errorMessage(error), "bad");
+          }
+        });
+        actions.append(test, remove);
+        row.append(info, actions);
+        return row;
+      })
+    );
+  };
+
+  const openCredentialModal = () => {
+    rememberModalFocus();
+    const form = $("feed-credential-form");
+    form?.reset();
+    const status = $("feed-credential-status");
+    if (status) {
+      status.textContent = "";
+      status.dataset.tone = "";
+    }
+    const modal = $("feed-credential-modal");
+    if (modal) modal.hidden = false;
+    $("feed-credential-name")?.focus();
+  };
+
+  const saveCredential = async (event) => {
+    event.preventDefault();
+    const status = $("feed-credential-status");
+    const name = String($("feed-credential-name")?.value || "").trim();
+    const clientId = String($("feed-credential-client-id")?.value || "").trim();
+    const clientSecret = String(
+      $("feed-credential-client-secret")?.value || ""
+    ).trim();
+    if (!name || !clientId || !clientSecret) {
+      if (status) {
+        status.textContent = "Name, Client ID, and Client Secret are required.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
+    try {
+      if (status) {
+        status.textContent = "Saving…";
+        status.dataset.tone = "";
+      }
+      await api("POST", "/api/v1/credentials", {
+        provider: $("feed-credential-provider")?.value || "twitch",
+        name,
+        secret: { client_id: clientId, client_secret: clientSecret },
+      });
+      closeModal("feed-credential-modal");
+      await loadSources();
+      showToast("Connection added");
+    } catch (error) {
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
     }
   };
 
@@ -4462,6 +4615,11 @@
       closeAddMenu();
       openFolderModal();
     });
+    $("feed-manage-add-credential")?.addEventListener("click", () => {
+      closeModal("feed-manage-modal");
+      openCredentialModal();
+    });
+    $("feed-credential-form")?.addEventListener("submit", saveCredential);
     $("feed-manage-add-folder")?.addEventListener("click", () => {
       closeModal("feed-manage-modal");
       openFolderModal();

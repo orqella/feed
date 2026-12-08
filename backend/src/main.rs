@@ -1,4 +1,5 @@
 mod adapters;
+mod auth;
 mod catalog;
 mod config;
 mod config_transfer;

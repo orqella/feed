@@ -429,6 +429,29 @@ fn validate_source(
     Ok((name, validated.config, interval))
 }
 
+async fn credential_error(
+    pool: &sqlx::SqlitePool,
+    registry: &AdapterRegistry,
+    kind: &str,
+    config: &Value,
+) -> Option<String> {
+    let adapter = registry.get(kind)?;
+    let provider = adapter.credential_provider()?;
+    let credential_id = config
+        .get("credential_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    match crate::auth::get_credential(pool, credential_id).await {
+        Ok(Some(credential)) if credential.provider == provider => None,
+        Ok(Some(_)) => Some("the selected connection belongs to a different provider".to_string()),
+        Ok(None) => Some(format!(
+            "connection `{credential_id}` is not configured on this install"
+        )),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 fn channel_filter(channel: &ConfigChannel) -> Result<(ChannelFilter, bool), String> {
     let mut filter = channel.filter.clone().sanitize()?;
     let all_sources =
@@ -456,16 +479,23 @@ pub async fn inspect(
     let mut sources = Vec::new();
     for source in &file.sources {
         let preview = match validate_source(registry, source) {
-            Ok((name, config, _)) => SourcePreview {
-                key: source.key.clone(),
-                name,
-                kind: source.kind.clone(),
-                enabled: source.enabled,
-                hidden: source.hidden,
-                folder: source.folder.clone(),
-                duplicate: existing.contains(&source_duplicate_key(&source.kind, &config)),
-                error: None,
-            },
+            Ok((name, config, _)) => {
+                let credential_error =
+                    credential_error(pool, registry, &source.kind, &config).await;
+                if let Some(message) = &credential_error {
+                    errors.push(message.clone());
+                }
+                SourcePreview {
+                    key: source.key.clone(),
+                    name,
+                    kind: source.kind.clone(),
+                    enabled: source.enabled,
+                    hidden: source.hidden,
+                    folder: source.folder.clone(),
+                    duplicate: existing.contains(&source_duplicate_key(&source.kind, &config)),
+                    error: credential_error,
+                }
+            }
             Err(error) => {
                 errors.push(error.clone());
                 SourcePreview {
@@ -577,6 +607,10 @@ pub async fn import(
             }
         };
         let (name, config, interval) = validated;
+        if let Some(error) = credential_error(pool, registry, &source.kind, &config).await {
+            errors.push(error);
+            continue;
+        }
         let key = source_duplicate_key(&source.kind, &config);
         if existing.contains(&key) {
             if selected_sources.contains(source.key.as_str()) {

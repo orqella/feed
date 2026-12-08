@@ -67,6 +67,19 @@ fn text(key: &'static str, label: &'static str, required: bool) -> SourceField {
     }
 }
 
+fn credential(key: &'static str, label: &'static str) -> SourceField {
+    SourceField {
+        key,
+        label,
+        field_type: "credential",
+        required: true,
+        default: None,
+        options: Vec::new(),
+        placeholder: None,
+        help: Some("Add or manage provider credentials in Sources → Connections."),
+    }
+}
+
 fn number(key: &'static str, label: &'static str, default: i64) -> SourceField {
     SourceField {
         key,
@@ -485,6 +498,32 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                 ),
                 with_placeholder(text("query", "Search", false), "qwen"),
                 number("limit", "Limit", 50),
+            ],
+        },
+        SourceKindMeta {
+            kind: "twitch",
+            label: "Twitch channel",
+            description: "Live streams and VODs from one Twitch channel. Requires a local Twitch app connection.",
+            auth: "app",
+            available: true,
+            supports_backfill: false,
+            phase: 3,
+            default_interval_seconds: 1800,
+            min_interval_seconds: 900,
+            docs: "https://dev.twitch.tv/docs/api/reference/",
+            fields: vec![
+                credential("credential_id", "Twitch connection"),
+                with_placeholder(text("channel", "Channel login", true), "some_channel"),
+                select(
+                    "content",
+                    "Content",
+                    "both",
+                    &[
+                        ("both", "Live and VODs"),
+                        ("live", "Live only"),
+                        ("vods", "VODs only"),
+                    ],
+                ),
             ],
         },
         SourceKindMeta {

@@ -205,6 +205,7 @@ impl Adapter for BlueskyAdapter {
                 url.query_pairs_mut().append_pair("cursor", &seed);
                 let second_ctx = FetchContext {
                     client: ctx.client,
+                    auth: ctx.auth,
                     config: ctx.config,
                     cursor: None,
                     backfill: None,

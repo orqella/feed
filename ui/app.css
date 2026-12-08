@@ -1175,6 +1175,50 @@ body.feed-resizing {
   opacity: 0.7;
 }
 
+.feed-manage-credentials {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.feed-manage-credential {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.feed-manage-credential:last-child {
+  border-bottom: 0;
+}
+
+.feed-manage-credential-name {
+  font-weight: 600;
+}
+
+.feed-manage-credential-meta {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.feed-manage-credential-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.feed-manage-credential-actions .button {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+}
+
 .feed-manage-folders {
   display: flex;
   flex-direction: column;

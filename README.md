@@ -51,6 +51,10 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Reads the article when asked.** Reader mode extracts the page through the
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
+- **Supports a small authenticated path.** Twitch uses a local Twitch app
+  Client ID/Secret to fetch live streams and VODs. Credentials and cached
+  tokens stay in `feed.db`; no secret is written to source configs or returned
+  by the API.
 - **Moves configuration between installs.** Export selected feeds or whole
   channels to JSON, optionally downloading the file, then preview a config
   from a file or URL and import only the feeds and channels you choose.
@@ -68,7 +72,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Federated social | Public timelines, hashtags, communities, and author feeds |
 | Research catalogs | Paper, model, dataset, and project metadata APIs |
 | Releases and changelogs | Public Atom release, tag, and commit feeds |
-| Channel and video feeds | Public channel and creator feeds |
+| Channel and video feeds | Public channel/creator feeds; Twitch live and VODs with a local app connection |
 | Game and app news | Public app-news endpoints |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
@@ -209,7 +213,9 @@ ask you for any private URL or token.
   them through the same safe client and serves them through Orqella's
   module-scoped media route. 
 - `data/feed.db` is not encrypted. Use full-disk encryption if reading history
-  matters. The sidecar reads only its module directory and network access.
+  matters. Provider credentials for authenticated sources are stored there in
+  plaintext; treat backups and exports as secrets. The sidecar reads only its
+  module directory and network access.
 
 ## Maintenance
 

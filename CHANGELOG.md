@@ -2,6 +2,24 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.15.0
+
+- Add a generalized local **provider-connection store** and token cache for
+  authenticated sources: `provider_credentials`, `provider_tokens`,
+  `/api/v1/credentials`, and a shared `AuthManager`. Secrets stay in `feed.db`
+  (plaintext), are never returned by the API, and a connection cannot be
+  deleted while sources still reference it.
+- Add the **Twitch** source kind using a Twitch app Client ID/Secret. Each
+  source fetches one channel's live stream and/or VODs through the Helix API;
+  the app token is cached and refreshed locally. The source config holds only
+  `credential_id`, `channel`, and `content`; secrets never appear in source
+  configs, exports, or the MCP catalog.
+- Add **Sources → Connections** for adding, testing, and deleting provider
+  connections, and a credential picker in the source editor.
+- Video playback remains external. The Orqella module shell CSP sets
+  `frame-src 'self'`, so YouTube and Twitch iframes are blocked; items open
+  the provider page instead.
+
 ## 0.14.0
 
 - Add **channel view filters**: named filter presets configured inside a
