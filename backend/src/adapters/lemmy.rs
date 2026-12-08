@@ -260,6 +260,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
     if let Some(thumbnail) = post.thumbnail_url.as_deref() {
         media.push(Media {
             url: thumbnail.to_string(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: post.alt_text.clone(),
             width: None,
@@ -271,6 +272,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
     {
         media.push(Media {
             url: link.to_string(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: post.alt_text.clone(),
             width: image.width,

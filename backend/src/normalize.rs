@@ -92,6 +92,7 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         if let Some(url) = candidate {
             item.media.push(Media {
                 url,
+                preview_url: None,
                 kind: "image".to_string(),
                 alt: Some(item.title.clone()),
                 width: None,
@@ -322,6 +323,9 @@ fn normalize_media(media: Vec<Media>) -> Vec<Media> {
         if !is_public_media_url(&entry.url) || !seen.insert(entry.url.clone()) {
             continue;
         }
+        entry.preview_url = entry
+            .preview_url
+            .filter(|value| is_public_media_url(value) && value != &entry.url);
         entry.kind = if entry.kind.trim().is_empty() {
             "image".to_string()
         } else {
@@ -601,6 +605,7 @@ mod tests {
     fn media_keeps_public_images_and_drops_local_hosts() {
         let media = |url: &str| crate::model::Media {
             url: url.to_string(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: None,
             width: None,

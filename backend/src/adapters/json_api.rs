@@ -35,6 +35,7 @@ struct Mapping {
     language: Option<String>,
     media: Option<String>,
     media_url: Option<String>,
+    media_preview: Option<String>,
     media_alt: Option<String>,
     media_width: Option<String>,
     media_height: Option<String>,
@@ -66,6 +67,7 @@ impl Default for Mapping {
             language: Some("language".to_string()),
             media: Some("media".to_string()),
             media_url: Some("url".to_string()),
+            media_preview: None,
             media_alt: Some("alt".to_string()),
             media_width: Some("width".to_string()),
             media_height: Some("height".to_string()),
@@ -124,6 +126,7 @@ impl Mapping {
             ("language", &mapping.language),
             ("media", &mapping.media),
             ("media_url", &mapping.media_url),
+            ("media_preview", &mapping.media_preview),
             ("media_alt", &mapping.media_alt),
             ("media_width", &mapping.media_width),
             ("media_height", &mapping.media_height),
@@ -361,7 +364,7 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .media
         .as_deref()
         .and_then(|path| path_value(item, path))
-        .map(|value| map_media(value, mapping, base_url))
+        .map(|value| map_media(value, mapping, base_url, item))
         .unwrap_or_default();
     let score = mapping
         .score
@@ -420,7 +423,7 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
     })
 }
 
-fn map_media(value: &Value, mapping: &Mapping, base_url: &str) -> Vec<Media> {
+fn map_media(value: &Value, mapping: &Mapping, base_url: &str, item: &Value) -> Vec<Media> {
     let entries: Vec<&Value> = match value {
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
@@ -443,26 +446,34 @@ fn map_media(value: &Value, mapping: &Mapping, base_url: &str) -> Vec<Media> {
             } else {
                 value_string(entry)
             }?;
+            let context = if entry.is_object() { entry } else { item };
             let url = absolute_url(&raw_url, base_url)?;
+            let preview_url = mapping
+                .media_preview
+                .as_deref()
+                .and_then(|path| path_value(context, path))
+                .and_then(value_string)
+                .and_then(|raw| absolute_url(&raw, base_url));
             let alt = mapping
                 .media_alt
                 .as_deref()
-                .and_then(|path| path_value(entry, path))
+                .and_then(|path| path_value(context, path))
                 .and_then(value_string);
             let width = mapping
                 .media_width
                 .as_deref()
-                .and_then(|path| path_value(entry, path))
+                .and_then(|path| path_value(context, path))
                 .and_then(value_i64)
                 .and_then(|value| u32::try_from(value).ok());
             let height = mapping
                 .media_height
                 .as_deref()
-                .and_then(|path| path_value(entry, path))
+                .and_then(|path| path_value(context, path))
                 .and_then(value_i64)
                 .and_then(|value| u32::try_from(value).ok());
             Some(Media {
                 url,
+                preview_url,
                 kind: "image".to_string(),
                 alt,
                 width,
@@ -714,6 +725,33 @@ mod tests {
         };
         let mapped = map_item(&item, &mapping, "https://example.com").unwrap();
         assert!(mapped.sensitive_media);
+    }
+
+    #[test]
+    fn maps_string_media_with_item_level_preview_and_dimensions() {
+        let item = serde_json::json!({
+            "id": 1,
+            "title": "Post",
+            "file_url": "https://cdn.example/full.jpg",
+            "preview_url": "https://cdn.example/thumb.jpg",
+            "width": 1200,
+            "height": 1600
+        });
+        let mapping = Mapping {
+            media: Some("file_url".to_string()),
+            media_preview: Some("preview_url".to_string()),
+            media_width: Some("width".to_string()),
+            media_height: Some("height".to_string()),
+            ..Mapping::default()
+        };
+        let mapped = map_item(&item, &mapping, "https://example.com").unwrap();
+        assert_eq!(mapped.media[0].url, "https://cdn.example/full.jpg");
+        assert_eq!(
+            mapped.media[0].preview_url.as_deref(),
+            Some("https://cdn.example/thumb.jpg")
+        );
+        assert_eq!(mapped.media[0].width, Some(1200));
+        assert_eq!(mapped.media[0].height, Some(1600));
     }
 
     #[test]

@@ -1578,7 +1578,15 @@ fn stored_media(media_json: &str) -> Vec<Media> {
     serde_json::from_str::<Vec<Media>>(media_json)
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| normalize::is_public_media_url(&entry.url))
+        .filter_map(|mut entry| {
+            if !normalize::is_public_media_url(&entry.url) {
+                return None;
+            }
+            entry.preview_url = entry
+                .preview_url
+                .filter(|value| normalize::is_public_media_url(value) && value != &entry.url);
+            Some(entry)
+        })
         .collect()
 }
 
@@ -1586,7 +1594,7 @@ fn thumbnail_from_media(media_json: &str) -> Option<String> {
     stored_media(media_json)
         .into_iter()
         .find(|entry| entry.kind == "image")
-        .map(|entry| entry.url)
+        .map(|entry| entry.preview_url.unwrap_or(entry.url))
 }
 
 fn fts_query(raw: &str) -> String {
@@ -2105,6 +2113,7 @@ pub async fn backfill_item_media(pool: &SqlitePool) -> sqlx::Result<usize> {
         }
         let media = vec![Media {
             url,
+            preview_url: None,
             kind: "image".to_string(),
             alt: None,
             width: None,
@@ -2416,6 +2425,7 @@ mod tests {
                     "en",
                     vec![Media {
                         url: "https://huggingface.co/model.png".to_string(),
+                        preview_url: None,
                         kind: "image".to_string(),
                         alt: None,
                         width: None,
@@ -3069,6 +3079,73 @@ mod tests {
         let hidden = list_hidden_items(&pool, 10).await.unwrap();
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].id, all.items[0].id);
+    }
+
+    #[tokio::test]
+    async fn list_uses_media_preview_and_detail_uses_full_image() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Preview".to_string(),
+                config: serde_json::json!({"url": "https://preview.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[channel_item(
+                "preview",
+                "https://preview.example/item",
+                "Preview item",
+                &[],
+                "en",
+                vec![Media {
+                    url: "https://cdn.example/full.jpg".to_string(),
+                    preview_url: Some("https://cdn.example/thumb.jpg".to_string()),
+                    kind: "image".to_string(),
+                    alt: None,
+                    width: None,
+                    height: None,
+                }],
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.items[0].thumbnail.as_deref(),
+            Some("https://cdn.example/thumb.jpg")
+        );
+        let detail = get_item(&pool, &page.items[0].id)
+            .await
+            .unwrap()
+            .expect("detail");
+        assert_eq!(detail.media[0].url, "https://cdn.example/full.jpg");
+        assert_eq!(
+            detail.media[0].preview_url.as_deref(),
+            Some("https://cdn.example/thumb.jpg")
+        );
     }
 
     #[tokio::test]

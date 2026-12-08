@@ -2,6 +2,15 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.15
+
+- Use small preview images in lists and fetch the larger image only when the
+  reader opens; the media cache still prevents repeat downloads.
+- Remove blurring from opened reader media; sensitive list thumbnails can be
+  blurred or shown normally with a per-install toggle.
+- Suppress native image context menus so Tauri cannot open a bare image window
+  and strand the app UI.
+
 ## 0.8.14
 
 - Remove all image-board presets from the source catalog. The `json` kind is

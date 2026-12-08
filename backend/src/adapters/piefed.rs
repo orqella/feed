@@ -292,6 +292,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
     {
         media.push(Media {
             url: thumbnail.to_string(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: None,
             width: None,
@@ -303,6 +304,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
     {
         media.push(Media {
             url: link.to_string(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: None,
             width: image.width,

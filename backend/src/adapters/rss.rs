@@ -185,6 +185,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         })
         .map(|link| Media {
             url: link.href.clone(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: link.title.clone(),
             width: None,
@@ -196,6 +197,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         for thumbnail in &object.thumbnails {
             media.push(Media {
                 url: thumbnail.image.uri.clone(),
+                preview_url: None,
                 kind: "image".to_string(),
                 alt: thumbnail.image.title.clone(),
                 width: thumbnail.image.width,
@@ -214,6 +216,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
             if content_type.starts_with("image/") {
                 media.push(Media {
                     url: url.to_string(),
+                    preview_url: None,
                     kind: "image".to_string(),
                     alt: object.title.as_ref().map(|title| title.content.clone()),
                     width: content.width,

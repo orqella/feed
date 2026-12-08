@@ -1570,9 +1570,12 @@ async fn list_hidden_items(
 #[derive(Debug, Deserialize)]
 struct MediaParams {
     url: Option<String>,
+    #[serde(default)]
+    full: Option<bool>,
 }
 
 const MAX_MEDIA_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FULL_MEDIA_BYTES: usize = 8 * 1024 * 1024;
 
 async fn media_proxy(
     State(state): State<AppState>,
@@ -1592,6 +1595,12 @@ async fn media_proxy(
         ));
     }
     let url = parsed.to_string();
+    let full = params.full.unwrap_or(false);
+    let max_bytes = if full {
+        MAX_FULL_MEDIA_BYTES
+    } else {
+        MAX_MEDIA_BYTES
+    };
     let hash = hex_sha256(&url);
     if let Some((content_type, bytes)) = repo::get_cached_media(&state.pool, &hash)
         .await
@@ -1608,13 +1617,17 @@ async fn media_proxy(
                 "Accept",
                 "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.1",
             )],
-            MAX_MEDIA_BYTES,
+            max_bytes,
         )
         .await
         .map_err(|error| match error {
             crate::http_client::HttpError::TooLarge => ApiError::bad_request(
                 "media_too_large",
-                "That image exceeds the 2 MB media limit.",
+                if full {
+                    "That image exceeds the 8 MB reader limit."
+                } else {
+                    "That image exceeds the 2 MB thumbnail limit."
+                },
             ),
             crate::http_client::HttpError::BlockedAddress(_) => {
                 ApiError::bad_request("media_blocked", "That image host is not allowed.")

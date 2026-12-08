@@ -342,6 +342,7 @@ fn extract_media(embed: &Value, media: &mut Vec<Media>) {
             {
                 media.push(Media {
                     url: url.to_string(),
+                    preview_url: None,
                     kind: "image".to_string(),
                     alt: image
                         .get("alt")
@@ -363,6 +364,7 @@ fn extract_media(embed: &Value, media: &mut Vec<Media>) {
         if let Some(url) = external.get("thumb").and_then(Value::as_str) {
             media.push(Media {
                 url: url.to_string(),
+                preview_url: None,
                 kind: "image".to_string(),
                 alt: external
                     .get("title")
@@ -377,6 +379,7 @@ fn extract_media(embed: &Value, media: &mut Vec<Media>) {
         if let Some(url) = video.get("thumbnail").and_then(Value::as_str) {
             media.push(Media {
                 url: url.to_string(),
+                preview_url: None,
                 kind: "image".to_string(),
                 alt: video
                     .get("alt")

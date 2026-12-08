@@ -31,7 +31,8 @@ has a documented public JSON endpoint and no feed.
     "tags_separator": " ",
     "language": "language",
     "media": "images",
-    "media_url": "url",
+    "media_url": "file_url",
+    "media_preview": "preview_url",
     "media_alt": "alt",
     "media_width": "width",
     "media_height": "height",
@@ -74,7 +75,7 @@ array.
 | `summary` | Treated as HTML and sanitized. |
 | `content` | Sanitized HTML or plain text. `content_format` can be `auto`, `html`, or `text`. |
 | `tags` | Array of strings, or a separated string. `tags_separator` defaults to a comma. |
-| `media` | Array of strings or objects. `media_url`, `media_alt`, `media_width`, and `media_height` pick fields from each object. |
+| `media` | Array of strings or objects. `media_url`, `media_preview`, `media_alt`, `media_width`, and `media_height` pick fields from each object. `media_url` is the larger reader image; `media_preview` is the list thumbnail. |
 | `content_warning` | A textual warning; a string is used verbatim. |
 | `sensitive_media` | Boolean, or a string field compared with `sensitive_media_values`; blurs media without adding warning text. |
 | `sensitive_media_values` | Case-insensitive string values such as `questionable` or `explicit`. |

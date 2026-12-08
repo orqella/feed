@@ -281,6 +281,7 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
                 .or(attachment.url.as_ref())
                 .map(|url| Media {
                     url: url.clone(),
+                    preview_url: None,
                     kind: "image".to_string(),
                     alt: attachment.description,
                     width: None,

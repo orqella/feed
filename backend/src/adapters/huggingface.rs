@@ -332,6 +332,7 @@ fn map_paper(item: DailyPaperItem) -> Option<NormalizedItem> {
         .thumbnail
         .map(|url| Media {
             url,
+            preview_url: None,
             kind: "image".to_string(),
             alt: Some(paper.title.clone()),
             width: None,

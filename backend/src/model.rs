@@ -84,7 +84,11 @@ pub struct NormalizedItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Media {
+    /// The full or larger image used in the reader.
     pub url: String,
+    /// Optional smaller preview used for list thumbnails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
     #[serde(default = "default_media_kind")]
     pub kind: String,
     pub alt: Option<String>,

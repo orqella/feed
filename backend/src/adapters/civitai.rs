@@ -269,6 +269,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
         .take(4)
         .map(|image| Media {
             url: image.url.clone(),
+            preview_url: None,
             kind: "image".to_string(),
             alt: Some(model.name.clone()),
             width: image.width,

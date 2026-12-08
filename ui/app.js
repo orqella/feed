@@ -42,6 +42,7 @@
     sourceMenuId: null,
     sourceMenuReturnFocus: null,
     showHiddenSources: false,
+    blurSensitiveThumbnails: true,
   };
 
   const api = (method, path, body) =>
@@ -143,13 +144,15 @@
     return state.mediaPrefixPromise;
   };
 
-  const mediaUrl = (value) => {
+  const mediaUrl = (value, full = false) => {
     if (!state.meta?.features?.remote_images) return null;
     const safe = safeLink(value);
     if (!safe || !state.mediaPrefix || Date.now() >= state.mediaPrefixExpires) {
       return null;
     }
-    return `${state.mediaPrefix}media?url=${encodeURIComponent(safe)}`;
+    return `${state.mediaPrefix}media?url=${encodeURIComponent(safe)}${
+      full ? "&full=true" : ""
+    }`;
   };
 
   const resolveLink = (value, base) => {
@@ -780,7 +783,7 @@
       const thumbnail = mediaUrl(item.thumbnail);
       if (showThumbnails && thumbnail) {
         const thumb = document.createElement("img");
-        const blurred = Boolean(item.sensitive_media);
+        const blurred = state.blurSensitiveThumbnails && Boolean(item.sensitive_media);
         thumb.className = blurred
           ? "feed-item-thumb is-blurred"
           : "feed-item-thumb";
@@ -1196,7 +1199,7 @@
       link.rel = "noopener noreferrer nofollow";
     });
     host.querySelectorAll("img").forEach((image) => {
-      const src = mediaUrl(resolveLink(image.getAttribute("src"), baseHref));
+      const src = mediaUrl(resolveLink(image.getAttribute("src"), baseHref), true);
       if (!src) {
         image.remove();
         return;
@@ -1357,7 +1360,7 @@
         mediaHost.append(note);
       } else {
         media.forEach((entry) => {
-          const src = mediaUrl(entry.url);
+          const src = mediaUrl(entry.url, true);
           if (!src) return;
           const image = document.createElement("img");
           image.src = src;
@@ -1365,14 +1368,6 @@
           image.loading = "lazy";
           if (entry.width) image.width = entry.width;
           if (entry.height) image.height = entry.height;
-          if (detail.sensitive_media) {
-            image.classList.add("is-blurred");
-            image.title = "Sensitive media — click to reveal";
-            image.addEventListener("click", () => {
-              image.classList.remove("is-blurred");
-              image.title = "";
-            });
-          }
           mediaHost.append(image);
         });
       }
@@ -2131,6 +2126,8 @@
     rememberModalFocus();
     const hiddenToggle = $("feed-show-hidden-sources");
     if (hiddenToggle) hiddenToggle.checked = state.showHiddenSources;
+    const blurToggle = $("feed-blur-sensitive");
+    if (blurToggle) blurToggle.checked = state.blurSensitiveThumbnails;
     renderManageSources();
     renderManageChannels();
     renderRankStatus();
@@ -2546,6 +2543,7 @@
 
   const READER_WIDTH_KEY = "feed.reader_width";
   const SHOW_HIDDEN_SOURCES_KEY = "feed.show_hidden_sources";
+  const BLUR_SENSITIVE_KEY = "feed.blur_sensitive_thumbnails";
 
   const saveShowHiddenSources = () => {
     window.orqella
@@ -2554,6 +2552,28 @@
         value: state.showHiddenSources,
       })
       .catch(() => {});
+  };
+
+  const saveBlurSensitive = () => {
+    window.orqella
+      .call("storage.set", {
+        key: BLUR_SENSITIVE_KEY,
+        value: state.blurSensitiveThumbnails,
+      })
+      .catch(() => {});
+  };
+
+  const loadBlurSensitive = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", {
+        key: BLUR_SENSITIVE_KEY,
+      });
+      if (typeof value === "boolean") state.blurSensitiveThumbnails = value;
+    } catch {
+      state.blurSensitiveThumbnails = true;
+    }
+    const toggle = $("feed-blur-sensitive");
+    if (toggle) toggle.checked = state.blurSensitiveThumbnails;
   };
 
   const loadShowHiddenSources = async () => {
@@ -2687,6 +2707,14 @@
         loadItems({ reset: true }),
         loadStatus(),
       ]);
+    });
+    $("feed-blur-sensitive")?.addEventListener("change", (event) => {
+      state.blurSensitiveThumbnails = Boolean(event.target.checked);
+      saveBlurSensitive();
+      renderList();
+    });
+    document.addEventListener("contextmenu", (event) => {
+      if (event.target instanceof HTMLImageElement) event.preventDefault();
     });
     $("feed-rank-reset")?.addEventListener("click", resetRank);
     $("feed-source-menu")?.addEventListener("focusout", (event) => {
@@ -2943,6 +2971,7 @@
         loadMediaPrefix(),
         loadReaderWidth(),
         loadShowHiddenSources(),
+        loadBlurSensitive(),
       ]);
       await Promise.all([loadSources(), loadStatus()]);
       await loadChannels();

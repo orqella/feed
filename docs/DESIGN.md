@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.14. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.15. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -920,6 +920,13 @@ You items plus counts.
   route. The browser never contacts the image host. The first visible
   thumbnails load eagerly; later ones are lazy. Media URLs pointing at loopback,
   private, link-local, or `.local`/`.internal` hosts are dropped.
+- Sources can provide a small `preview_url` and a larger `url` per media item.
+  Lists use the preview; the reader requests the larger image on demand. Both
+  go through the same cache, so reopening an item does not redownload it.
+  Sensitive list thumbnails can be blurred with the per-install toggle;
+  opened reader images are not blurred. Native image context menus are
+  suppressed so the Tauri shell cannot replace the app with a bare image
+  window.
 - Feed bodies are rendered as sanitized HTML. HTML summaries are preferred;
   text-only bodies are parsed as Markdown before sanitization, so `**` and
   reference links do not leak into the reader or list snippets.

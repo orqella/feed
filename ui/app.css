@@ -1301,8 +1301,7 @@ body.feed-resizing {
   background: var(--bg-soft);
 }
 
-.feed-item-thumb.is-blurred,
-#feed-reader-media img.is-blurred {
+.feed-item-thumb.is-blurred {
   cursor: zoom-in;
   filter: blur(5px);
   clip-path: inset(0 round var(--radius));
