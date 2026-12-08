@@ -734,6 +734,19 @@ body.feed-resizing {
   width: min(760px, 100%);
 }
 
+.feed-confirm {
+  width: min(440px, 100%);
+}
+
+.feed-confirm .feed-modal-actions {
+  margin-top: 16px;
+}
+
+.button.is-danger {
+  border-color: color-mix(in oklab, var(--red) 55%, var(--line));
+  color: var(--red);
+}
+
 .feed-modal-head {
   align-items: flex-start;
   gap: 12px;

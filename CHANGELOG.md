@@ -16,6 +16,9 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
   allowed.
 - Keep a separate development database script for smoke tests; the live
   database is copied, never modified.
+- Replace native `confirm()` with an in-page confirmation dialog; source and
+  channel deletion, prune, rank reset, and mark-all-read now work inside the
+  sandboxed module iframe.
 - Start from a clean learned ranking and explain the learning signals in the
   UI/docs.
 

@@ -38,6 +38,7 @@
     mediaPrefix: null,
     mediaPrefixExpires: 0,
     mediaPrefixPromise: null,
+    confirmResolver: null,
   };
 
   const api = (method, path, body) =>
@@ -342,9 +343,14 @@
   };
 
   const resetRank = async () => {
-    if (!window.confirm("Reset learned ranking and interaction signals? Read/saved state stays.")) {
-      return;
-    }
+    const confirmed = await showConfirm({
+      title: "Reset learned ranking?",
+      message:
+        "This clears learned weights and interaction history. Read, saved, and hidden state stays.",
+      confirmLabel: "Reset ranking",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api("POST", "/api/v1/rank/reset");
       closeReader();
@@ -1312,13 +1318,14 @@
       return;
     }
     const scope = state.search ? "this search" : channelTitle();
-    if (
-      !window.confirm(
-        `Mark ${fmtNumber(unread)} unread item${unread === 1 ? "" : "s"} in ${scope} as read?`
-      )
-    ) {
-      return;
-    }
+    const confirmed = await showConfirm({
+      title: "Mark all read?",
+      message: `Mark ${fmtNumber(unread)} unread item${
+        unread === 1 ? "" : "s"
+      } in ${scope} as read?`,
+      confirmLabel: "Mark read",
+    });
+    if (!confirmed) return;
     try {
       const result = await api("POST", "/api/v1/items/read-all", {
         channel: state.channel,
@@ -1495,6 +1502,44 @@
     if (!open) state.modalReturnFocus = document.activeElement;
   };
 
+  const showConfirm = ({
+    title = "Confirm action",
+    message = "",
+    confirmLabel = "Confirm",
+    danger = false,
+  } = {}) => {
+    const modal = $("feed-confirm-modal");
+    const accept = $("feed-confirm-accept");
+    const cancel = $("feed-confirm-cancel");
+    if (!modal || !accept || !cancel) return Promise.resolve(false);
+    rememberModalFocus();
+    setText("feed-confirm-title", title);
+    setText("feed-confirm-message", message);
+    accept.textContent = confirmLabel;
+    accept.classList.toggle("is-danger", danger);
+    modal.hidden = false;
+    cancel.focus();
+    return new Promise((resolve) => {
+      const controller = new AbortController();
+      state.confirmResolver = (value) => {
+        controller.abort();
+        state.confirmResolver = null;
+        resolve(value);
+      };
+      const choose = (value) => {
+        const finish = state.confirmResolver;
+        if (finish) finish(value);
+        closeModal("feed-confirm-modal");
+      };
+      accept.addEventListener("click", () => choose(true), {
+        signal: controller.signal,
+      });
+      cancel.addEventListener("click", () => choose(false), {
+        signal: controller.signal,
+      });
+    });
+  };
+
   const openSourceModal = (source = null) => {
     rememberModalFocus();
     state.editSourceId = source?.id || null;
@@ -1548,6 +1593,11 @@
     if (!modal) return;
     const wasOpen = !modal.hidden;
     modal.hidden = true;
+    if (wasOpen && id === "feed-confirm-modal" && state.confirmResolver) {
+      const resolve = state.confirmResolver;
+      state.confirmResolver = null;
+      resolve(false);
+    }
     if (wasOpen && state.modalReturnFocus) {
       const target = state.modalReturnFocus;
       state.modalReturnFocus = null;
@@ -1767,7 +1817,15 @@
         remove.className = "button ghost";
         remove.textContent = "Delete";
         remove.addEventListener("click", async () => {
-          if (!window.confirm(`Delete ${source.name} and all of its items?`)) return;
+          const confirmed = await showConfirm({
+            title: "Delete source?",
+            message: `Delete “${source.name}” and all of its items? Saved items from this source are deleted too.`,
+            confirmLabel: "Delete source",
+            danger: true,
+          });
+          if (!confirmed) return;
+          remove.disabled = true;
+          remove.textContent = "Deleting…";
           try {
             await api("DELETE", `/api/v1/sources/${encodeURIComponent(source.id)}`);
             if (state.source === source.id) state.source = null;
@@ -1775,6 +1833,8 @@
             await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
             showToast("Source deleted");
           } catch (error) {
+            remove.disabled = false;
+            remove.textContent = "Delete";
             showToast(errorMessage(error), "bad");
           }
         });
@@ -2070,7 +2130,13 @@
   const deleteChannel = async (id) => {
     const channel = channelMeta(id);
     if (!channel) return;
-    if (!window.confirm(`Delete the “${channel.name}” channel? Items are not deleted.`)) return;
+    const confirmed = await showConfirm({
+      title: "Delete channel?",
+      message: `Delete the “${channel.name}” channel? Items and reading state are not deleted.`,
+      confirmLabel: "Delete channel",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api("DELETE", `/api/v1/channels/${encodeURIComponent(id)}`);
       if (state.channel === id) {
@@ -2231,13 +2297,15 @@
 
   const pruneNow = async () => {
     const retention = state.status?.config?.retention_days;
-    if (
-      !window.confirm(
-        `Remove items older than ${retention ?? "the configured"} days? Saved items are kept.`
-      )
-    ) {
-      return;
-    }
+    const confirmed = await showConfirm({
+      title: "Prune expired items?",
+      message: `Remove items older than ${
+        retention ?? "the configured"
+      } days? Saved items are kept.`,
+      confirmLabel: "Prune now",
+      danger: true,
+    });
+    if (!confirmed) return;
     const status = $("feed-maintenance-status");
     try {
       const result = await api("POST", "/api/v1/maintenance/prune");

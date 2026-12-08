@@ -940,7 +940,8 @@ You items plus counts.
   saved channel stays empty.
 - Built-in **Today** is the last 24 hours with the recommended sort.
 - **Mark all read** applies the active channel, source, or search filter after
-  confirmation.
+  confirmation. Destructive actions use the in-page confirmation dialog
+  because sandboxed module iframes do not expose native `confirm()`.
 - Hidden items can be listed and restored from **Sources → Hidden items**.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached

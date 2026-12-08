@@ -397,6 +397,22 @@
     </section>
   </div>
 
+  <div class="feed-modal-backdrop" id="feed-confirm-modal" hidden>
+    <section class="feed-modal feed-confirm" role="dialog" aria-modal="true" aria-labelledby="feed-confirm-title">
+      <header class="feed-modal-head">
+        <p class="eyebrow">Please confirm</p>
+        <h2 id="feed-confirm-title">Confirm action</h2>
+      </header>
+      <div class="feed-form-body">
+        <p class="small muted" id="feed-confirm-message"></p>
+      </div>
+      <div class="row spread feed-modal-actions">
+        <button class="button ghost" type="button" id="feed-confirm-cancel">Cancel</button>
+        <button class="button" type="button" id="feed-confirm-accept">Confirm</button>
+      </div>
+    </section>
+  </div>
+
   <div class="feed-toast" id="feed-toast" role="status" aria-live="polite" hidden></div>
 
   <script src="app.js"></script>
