@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.11.1
+
+- Prevent mobile long-press from selecting button and feed-item text or
+  showing the native touch callout. Reader content and form fields remain
+  selectable.
+
 ## 0.11.0
 
 - Put every reader action into a right-click/long-press menu on feed items:

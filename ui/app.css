@@ -2004,3 +2004,16 @@ body.feed-resizing {
 .feed-check-list[data-disabled="true"] {
   opacity: 0.5;
 }
+
+/* Touch and mouse long-press are menu gestures on controls, not text
+   selection. Keep article content and form fields selectable. */
+button,
+[role="menuitem"],
+.feed-item,
+.feed-channel,
+.feed-source-row,
+.feed-folder-row {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
