@@ -1033,9 +1033,13 @@
       image.loading = "lazy";
       image.addEventListener("error", () => image.remove(), { once: true });
     });
-    host.querySelectorAll("source").forEach((source) => source.removeAttribute("srcset"));
+    // Only images are proxied. Never leave a browser-direct video/audio/source
+    // fetch behind, even when remote images are enabled.
+    host.querySelectorAll("video, audio, iframe, object, embed, source").forEach((node) =>
+      node.remove()
+    );
     if (!state.meta?.features?.remote_images) {
-      host.querySelectorAll("img, picture, source, video, audio").forEach((node) => node.remove());
+      host.querySelectorAll("img, picture").forEach((node) => node.remove());
     }
   };
 

@@ -317,7 +317,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
         author_url: view.creator.actor_id,
         published_at,
         summary_html: None,
-        content_warning: None,
+        content_warning: post.nsfw.then(|| "NSFW".to_string()),
         content_html: None,
         content_text: post.body,
         language: None,

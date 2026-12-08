@@ -898,8 +898,9 @@ You items plus counts.
   absence of telemetry.
 - A content warning is stored separately from the body and rendered as a
   collapsed disclosure; snippets and reader media stay inside the disclosure.
-  List thumbnails for warned items are shown blurred, and NSFW Civitai models
-  carry a warning even when the source is configured to include them.
+  List thumbnails for warned items are shown blurred. NSFW Civitai, Lemmy, and
+  PieFed items carry a warning even when the source is configured to include
+  them.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
   persisted in module storage. The source manager and source form scroll
   independently of their headers.

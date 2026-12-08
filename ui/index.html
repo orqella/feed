@@ -256,9 +256,11 @@
         <p class="small muted">
           Sources are fetched by a Rust sidecar on this machine. Items and reading
           state live in <span class="mono">data/feed.db</span>. Remote images are
-          off by default. Reader mode fetches the original article when you click
-          it, so that site sees your IP just like opening it directly. No
-          account, analytics, or recommendation service is contacted.
+          off by default; when enabled, the sidecar fetches and caches them
+          through the SSRF-safe client. Reader mode fetches the original article
+          when you click it, so that site sees your IP just like opening it
+          directly. No account, analytics, or recommendation service is
+          contacted.
         </p>
         <p class="small muted">
           Backups are written under <span class="mono">data/backups/</span> (the 20 newest are kept) with

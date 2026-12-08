@@ -77,12 +77,19 @@ impl Mapping {
         if raw.is_null() {
             return Ok(Self::default());
         }
+        let raw = if let Some(text) = raw.as_str() {
+            serde_json::from_str::<Value>(text).map_err(|error| {
+                AdapterError::InvalidConfig(format!("mapping is not valid JSON: {error}"))
+            })?
+        } else {
+            raw.clone()
+        };
         if !raw.is_object() {
             return Err(AdapterError::InvalidConfig(
                 "mapping must be a JSON object".to_string(),
             ));
         }
-        let mapping: Self = serde_json::from_value(raw.clone())
+        let mapping: Self = serde_json::from_value(raw)
             .map_err(|error| AdapterError::InvalidConfig(format!("invalid mapping: {error}")))?;
         if let Some(format) = mapping.content_format.as_deref()
             && !matches!(format, "auto" | "html" | "text")
@@ -595,6 +602,18 @@ mod tests {
         let mapped = map_item(&items[0], &Mapping::default(), "https://example.com").unwrap();
         assert_eq!(mapped.external_id, "a");
         assert!(mapped.published_at.is_some());
+    }
+
+    #[test]
+    fn accepts_a_mapping_stored_as_a_json_string() {
+        let mapping = Mapping::from_config(&serde_json::json!({
+            "url": "https://example.com/api",
+            "mapping": "{\"items\":\"data\",\"title\":\"name\"}"
+        }))
+        .unwrap();
+        assert_eq!(mapping.items.as_deref(), Some("data"));
+        assert_eq!(mapping.title.as_deref(), Some("name"));
+        assert_eq!(mapping.id.as_deref(), Some("id"));
     }
 
     #[test]
