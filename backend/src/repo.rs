@@ -421,20 +421,45 @@ pub async fn update_folder(
     get_folder(pool, id).await
 }
 
-/// Delete one folder and move its child folders and sources up one level.
-pub async fn delete_folder(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+/// Delete one folder. Child folders always move up one level. By default its
+/// sources also move up; `delete_sources` removes every source in the folder
+/// subtree (and therefore their items and saved state) before re-homing
+/// child folders.
+pub async fn delete_folder(
+    pool: &SqlitePool,
+    id: &str,
+    delete_sources: bool,
+) -> sqlx::Result<bool> {
     let Some(folder) = get_folder(pool, id).await? else {
         return Ok(false);
     };
     let now = now_rfc3339();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("UPDATE folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?")
-        .bind(&folder.parent_id)
-        .bind(&now)
+    if delete_sources {
+        let deleted = sqlx::query(
+            "WITH RECURSIVE subtree(id) AS (
+               SELECT id FROM folders WHERE id = ?
+               UNION ALL
+               SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+             )
+             DELETE FROM sources WHERE folder_id IN (SELECT id FROM subtree)",
+        )
         .bind(id)
         .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE sources SET folder_id = ?, updated_at = ? WHERE folder_id = ?")
+        .await?
+        .rows_affected();
+        if deleted > 0 {
+            bump_content_generation_tx(&mut tx).await?;
+        }
+    } else {
+        sqlx::query("UPDATE sources SET folder_id = ?, updated_at = ? WHERE folder_id = ?")
+            .bind(&folder.parent_id)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?")
         .bind(&folder.parent_id)
         .bind(&now)
         .bind(id)
@@ -2994,17 +3019,44 @@ mod tests {
         .unwrap();
         assert_eq!(source.folder_id.as_deref(), Some(child.id.as_str()));
 
-        assert!(delete_folder(&pool, &child.id).await.unwrap());
+        assert!(delete_folder(&pool, &child.id, false).await.unwrap());
         let source = get_source(&pool, &source.id).await.unwrap().unwrap();
         assert_eq!(source.folder_id.as_deref(), Some(root.id.as_str()));
         let moved = get_folder(&pool, &grandchild.id).await.unwrap().unwrap();
         assert_eq!(moved.parent_id.as_deref(), Some(root.id.as_str()));
 
-        assert!(delete_folder(&pool, &root.id).await.unwrap());
+        assert!(delete_folder(&pool, &root.id, false).await.unwrap());
         let source = get_source(&pool, &source.id).await.unwrap().unwrap();
         assert!(source.folder_id.is_none());
         let moved = get_folder(&pool, &grandchild.id).await.unwrap().unwrap();
         assert!(moved.parent_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_folder_tree_can_remove_sources_but_keeps_child_folders() {
+        let pool = test_pool().await;
+        let root = create_folder(&pool, "Root", None).await.unwrap();
+        let child = create_folder(&pool, "Child", Some(&root.id)).await.unwrap();
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Doomed".to_string(),
+                config: serde_json::json!({"url": "https://doomed.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                folder_id: Some(child.id.clone()),
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(delete_folder(&pool, &root.id, true).await.unwrap());
+        assert!(get_source(&pool, &source.id).await.unwrap().is_none());
+        let moved = get_folder(&pool, &child.id).await.unwrap().unwrap();
+        assert!(moved.parent_id.is_none());
+        assert!(get_folder(&pool, &root.id).await.unwrap().is_none());
     }
 
     #[tokio::test]

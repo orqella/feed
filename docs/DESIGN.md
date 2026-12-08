@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.11.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.12.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -797,7 +797,7 @@ Responses are JSON; errors use:
 | GET | `/api/v1/folders` | List source folders |
 | POST | `/api/v1/folders` | Create a source folder |
 | PATCH | `/api/v1/folders/:id` | Rename or move a source folder |
-| DELETE | `/api/v1/folders/:id` | Delete a folder, re-homing its contents |
+| DELETE | `/api/v1/folders/:id?delete_sources=true` | Delete a folder; by default re-home sources, optionally delete the source subtree |
 | GET | `/api/v1/channels` | Built-ins + user channels with counts and hidden flags |
 | POST | `/api/v1/channels` | Create a channel |
 | PATCH | `/api/v1/channels/:id` | Edit a channel |
@@ -923,8 +923,12 @@ items plus source, item, and saved counts.
 - `j`/`k` move, `o`/Enter open, `s` save, `h` hide, `r` refresh, `/` search,
   `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
-  key on it to refresh it, add it to a channel, or move it to a nested folder
-  (including Top level).
+  key on it to refresh it, pause/resume its scheduled polling, add it to a
+  channel, or move it to a nested folder (including Top level).
+- Right-click a folder (or long-press/Shift+F10) to **Rename** or **Delete**.
+  Folder delete uses the in-page confirmation dialog; an optional checkbox
+  deletes every source in the folder subtree and their items/saved state.
+  Unchecked, sources and child folders move up one level.
 - Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
   this, Why this?, Reader mode/Feed view, and Open original. The same menu
   opens from the reader pane. These actions are no longer duplicated in the
@@ -996,9 +1000,12 @@ items plus source, item, and saved counts.
 - Source health: last success, last error, next fetch, item count, a manual
   refresh, and an "Older" action for backfill-capable kinds.
 - Source folders are optional nested groups. The source editor chooses a
-  folder; Settings creates, renames, moves, and deletes folders. The rail
-  starts with Sources collapsed and remembers the rail and folder expansion
-  states.
+  folder; Settings creates, renames, moves, and deletes folders. Folder rows
+  also have a context menu with Rename and Delete. Deleting a folder always
+  re-homes child folders; by default sources move up one level, and an optional
+  confirmation checkbox deletes every source in the subtree (including items
+  and saved state). The rail starts with Sources collapsed and remembers the
+  rail and folder expansion states.
 - Delete source: confirmation explains that its items are deleted; saved items
   from that source are also deleted (there is no cross-source copy).
 

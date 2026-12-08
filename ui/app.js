@@ -44,6 +44,8 @@
     sourceMenuReturnFocus: null,
     channelMenuId: null,
     channelMenuReturnFocus: null,
+    folderMenuId: null,
+    folderMenuReturnFocus: null,
     showHiddenSources: false,
     blurSensitiveThumbnails: true,
     sourcesExpanded: false,
@@ -423,7 +425,10 @@
     });
     if (prunedFolders) saveCollapsedFolders();
     const current = state.sources.find((source) => source.id === state.source);
-    if (current?.hidden && !state.showHiddenSources) {
+    if (state.source && !current) {
+      state.source = null;
+      state.channel = "all";
+    } else if (current?.hidden && !state.showHiddenSources) {
       state.source = null;
       state.channel = "all";
     }
@@ -599,6 +604,7 @@
     closeItemMenu({ restoreFocus: false });
     closeChannelMenu({ restoreFocus: false });
     closeSourceMenu({ restoreFocus: false });
+    closeFolderMenu({ restoreFocus: false });
     const menu = $("feed-add-menu");
     const button = $("feed-add-source");
     if (!menu || !button) return;
@@ -782,6 +788,34 @@
     );
   };
 
+  const closeFolderMenu = ({ restoreFocus = true } = {}) => {
+    const menu = $("feed-folder-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    state.folderMenuId = null;
+    if (restoreFocus && state.folderMenuReturnFocus?.isConnected) {
+      state.folderMenuReturnFocus.focus();
+    }
+    state.folderMenuReturnFocus = null;
+  };
+
+  const openFolderMenu = (folder, x, y, returnFocus = document.activeElement) => {
+    closeAddMenu();
+    closeSourceMenu({ restoreFocus: false });
+    closeChannelMenu({ restoreFocus: false });
+    closeItemMenu({ restoreFocus: false });
+    const menu = $("feed-folder-menu");
+    if (!menu) return;
+    state.folderMenuId = folder.id;
+    state.folderMenuReturnFocus = returnFocus;
+    setText("feed-folder-menu-name", folder.name);
+    menu.hidden = false;
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    fitPopup(menu);
+    $("feed-folder-menu-rename")?.focus();
+  };
+
   const closeChannelMenu = ({ restoreFocus = true } = {}) => {
     const menu = $("feed-channel-menu");
     if (!menu || menu.hidden) return;
@@ -797,6 +831,7 @@
     closeAddMenu();
     closeSourceMenu({ restoreFocus: false });
     closeItemMenu({ restoreFocus: false });
+    closeFolderMenu({ restoreFocus: false });
     const menu = $("feed-channel-menu");
     if (!menu) return;
     state.channelMenuId = channel.id;
@@ -830,6 +865,7 @@
     closeAddMenu();
     closeSourceMenu({ restoreFocus: false });
     closeChannelMenu({ restoreFocus: false });
+    closeFolderMenu({ restoreFocus: false });
     const menu = $("feed-item-menu");
     if (!menu || !item) return;
     state.itemMenuId = item.id;
@@ -858,12 +894,20 @@
     closeAddMenu();
     closeChannelMenu({ restoreFocus: false });
     closeItemMenu({ restoreFocus: false });
+    closeFolderMenu({ restoreFocus: false });
     const menu = $("feed-source-menu");
     const name = $("feed-source-menu-name");
     if (!menu) return;
     state.sourceMenuId = source.id;
     state.sourceMenuReturnFocus = returnFocus;
     if (name) name.textContent = source.name;
+    const toggleEnabled = $("feed-source-menu-enabled");
+    if (toggleEnabled) {
+      toggleEnabled.textContent = source.enabled ? "Pause refresh" : "Resume refresh";
+      toggleEnabled.title = source.enabled
+        ? "Stop scheduled refresh; manual refresh still works"
+        : "Resume scheduled refresh";
+    }
     renderSourceMenuChannels(source);
     renderSourceMenuFolders(source);
     closeSourceSubmenus();
@@ -962,6 +1006,7 @@
     button.dataset.error = String(Boolean(source.last_error));
     button.dataset.attention = String(Boolean(source.needs_attention));
     button.dataset.hidden = String(Boolean(source.hidden));
+    button.dataset.paused = String(!source.enabled);
     button.dataset.active = String(source.id === state.source);
 
     const dot = document.createElement("span");
@@ -971,7 +1016,12 @@
     const name = document.createElement("span");
     name.className = "feed-source-name";
     name.textContent = source.name;
-    name.title = source.last_error || (source.hidden ? `${source.name} (hidden)` : source.name);
+    const stateNotes = [];
+    if (source.hidden) stateNotes.push("hidden");
+    if (!source.enabled) stateNotes.push("refresh paused");
+    name.title =
+      source.last_error ||
+      (stateNotes.length ? `${source.name} (${stateNotes.join(", ")})` : source.name);
 
     const count = document.createElement("span");
     count.className = "feed-source-count";
@@ -983,6 +1033,12 @@
       hidden.className = "feed-source-hidden";
       hidden.textContent = "hidden";
       button.append(hidden);
+    }
+    if (!source.enabled) {
+      const paused = document.createElement("span");
+      paused.className = "feed-source-hidden";
+      paused.textContent = "paused";
+      button.append(paused);
     }
     if (source.needs_attention) {
       const attention = document.createElement("span");
@@ -1108,7 +1164,62 @@
         count.className = "feed-folder-count";
         count.textContent = fmtNumber(folderSourceCount(folder.id, visibleSources));
         button.append(chevron, name, count);
-        button.addEventListener("click", () => {
+        button.setAttribute("aria-haspopup", "menu");
+        let folderLongPressed = false;
+        let folderPressTimer = null;
+        let folderPressOrigin = null;
+        const cancelFolderPress = () => {
+          window.clearTimeout(folderPressTimer);
+          folderPressTimer = null;
+          folderPressOrigin = null;
+        };
+        button.addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          openFolderMenu(folder, event.clientX, event.clientY, button);
+        });
+        button.addEventListener("pointerdown", (event) => {
+          if (event.pointerType !== "touch") return;
+          cancelFolderPress();
+          folderLongPressed = false;
+          folderPressOrigin = { x: event.clientX, y: event.clientY };
+          folderPressTimer = window.setTimeout(() => {
+            folderLongPressed = true;
+            openFolderMenu(folder, event.clientX, event.clientY, button);
+            try {
+              navigator.vibrate?.(10);
+            } catch {
+              // Vibration is optional in sandboxed frames.
+            }
+            cancelFolderPress();
+          }, 550);
+        });
+        button.addEventListener("pointermove", (event) => {
+          if (!folderPressOrigin) return;
+          if (
+            Math.abs(event.clientX - folderPressOrigin.x) > 10 ||
+            Math.abs(event.clientY - folderPressOrigin.y) > 10
+          ) {
+            cancelFolderPress();
+          }
+        });
+        button.addEventListener("pointerup", cancelFolderPress);
+        button.addEventListener("pointercancel", cancelFolderPress);
+        button.addEventListener("keydown", (event) => {
+          if (
+            event.key === "ContextMenu" ||
+            (event.shiftKey && event.key === "F10")
+          ) {
+            event.preventDefault();
+            const rect = button.getBoundingClientRect();
+            openFolderMenu(folder, rect.left, rect.bottom + 4, button);
+          }
+        });
+        button.addEventListener("click", (event) => {
+          if (folderLongPressed) {
+            folderLongPressed = false;
+            event.preventDefault();
+            return;
+          }
           if (state.collapsedFolders.has(folder.id)) {
             state.collapsedFolders.delete(folder.id);
           } else {
@@ -2131,21 +2242,32 @@
     if (!open) state.modalReturnFocus = document.activeElement;
   };
 
-  const showConfirm = ({
+  const showConfirmChoice = ({
     title = "Confirm action",
     message = "",
     confirmLabel = "Confirm",
     danger = false,
+    optionLabel = null,
+    optionChecked = false,
   } = {}) => {
     const modal = $("feed-confirm-modal");
     const accept = $("feed-confirm-accept");
     const cancel = $("feed-confirm-cancel");
-    if (!modal || !accept || !cancel) return Promise.resolve(false);
+    if (!modal || !accept || !cancel) {
+      return Promise.resolve({ confirmed: false, checked: false });
+    }
     rememberModalFocus();
     setText("feed-confirm-title", title);
     setText("feed-confirm-message", message);
     accept.textContent = confirmLabel;
     accept.classList.toggle("is-danger", danger);
+    const optionWrap = $("feed-confirm-option-wrap");
+    const option = $("feed-confirm-option");
+    setText("feed-confirm-option-label", optionLabel || "");
+    if (optionWrap && option) {
+      optionWrap.hidden = !optionLabel;
+      option.checked = Boolean(optionChecked);
+    }
     modal.hidden = false;
     cancel.focus();
     return new Promise((resolve) => {
@@ -2153,7 +2275,13 @@
       state.confirmResolver = (value) => {
         controller.abort();
         state.confirmResolver = null;
-        resolve(value);
+        if (value && typeof value === "object") resolve(value);
+        else {
+          resolve({
+            confirmed: Boolean(value),
+            checked: Boolean(option?.checked),
+          });
+        }
       };
       const choose = (value) => {
         const finish = state.confirmResolver;
@@ -2168,6 +2296,9 @@
       });
     });
   };
+
+  const showConfirm = async (options = {}) =>
+    (await showConfirmChoice(options)).confirmed;
 
   const folderOptionRows = (excludeId = null) => {
     const excluded = new Set();
@@ -2293,18 +2424,41 @@
   const deleteFolder = async (id) => {
     const folder = state.folders.find((entry) => entry.id === id);
     if (!folder) return;
-    const confirmed = await showConfirm({
+    const count = folderSourceCount(folder.id, state.sources);
+    const choice = await showConfirmChoice({
       title: "Delete folder?",
-      message: `Delete the “${folder.name}” folder? Its sources and subfolders move up one level and are not deleted.`,
+      message:
+        count > 0
+          ? `Delete the “${folder.name}” folder? Sources and subfolders move up one level by default.`
+          : `Delete the “${folder.name}” folder? Its subfolders move up one level.`,
       confirmLabel: "Delete folder",
       danger: true,
+      optionLabel:
+        count > 0
+          ? `Also delete all ${fmtNumber(count)} configured source${
+              count === 1 ? "" : "s"
+            } in this folder and its subfolders (items and saved state are removed)`
+          : null,
+      optionChecked: false,
     });
-    if (!confirmed) return;
+    if (!choice.confirmed) return;
     try {
-      await api("DELETE", `/api/v1/folders/${encodeURIComponent(id)}`);
+      const query = choice.checked ? "?delete_sources=true" : "";
+      await api(
+        "DELETE",
+        `/api/v1/folders/${encodeURIComponent(id)}${query}`
+      );
       if (state.editFolderId === id) closeModal("feed-folder-modal");
-      await loadSources();
-      showToast("Folder deleted");
+      if (choice.checked && state.selected) closeReader();
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        choice.checked ? loadItems({ reset: true }) : Promise.resolve(),
+        loadStatus(),
+      ]);
+      showToast(
+        choice.checked ? "Folder and its sources deleted" : "Folder deleted"
+      );
     } catch (error) {
       showToast(errorMessage(error), "bad");
     }
@@ -2386,7 +2540,7 @@
     if (wasOpen && id === "feed-confirm-modal" && state.confirmResolver) {
       const resolve = state.confirmResolver;
       state.confirmResolver = null;
-      resolve(false);
+      resolve({ confirmed: false, checked: false });
     }
     if (wasOpen && state.modalReturnFocus) {
       const target = state.modalReturnFocus;
@@ -3866,6 +4020,24 @@
         closeChannelMenu({ restoreFocus: false });
       }
     });
+    $("feed-folder-menu-rename")?.addEventListener("click", () => {
+      const folder = state.folders.find(
+        (entry) => entry.id === state.folderMenuId
+      );
+      closeFolderMenu({ restoreFocus: false });
+      if (folder) openFolderModal(folder);
+    });
+    $("feed-folder-menu-delete")?.addEventListener("click", async () => {
+      const id = state.folderMenuId;
+      closeFolderMenu({ restoreFocus: false });
+      if (id) await deleteFolder(id);
+    });
+    $("feed-folder-menu")?.addEventListener("focusout", (event) => {
+      const menu = $("feed-folder-menu");
+      if (menu && !menu.contains(event.relatedTarget)) {
+        closeFolderMenu({ restoreFocus: false });
+      }
+    });
 
     $("feed-add-source")?.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -3965,6 +4137,27 @@
       if (source) refreshSourceOnly(source);
       else closeSourceMenu();
     });
+    $("feed-source-menu-enabled")?.addEventListener("click", async () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      closeSourceMenu({ restoreFocus: false });
+      if (!source) return;
+      try {
+        await api("PATCH", `/api/v1/sources/${encodeURIComponent(source.id)}`, {
+          enabled: !source.enabled,
+        });
+        await Promise.all([
+          loadSources(),
+          loadChannels(),
+          loadItems({ reset: true }),
+          loadStatus(),
+        ]);
+        showToast(
+          source.enabled ? "Scheduled refresh paused" : "Scheduled refresh resumed"
+        );
+      } catch (error) {
+        showToast(errorMessage(error), "bad");
+      }
+    });
     $("feed-source-menu-add")?.addEventListener("pointerenter", () => {
       setSourceSubmenu("channels", true);
     });
@@ -4004,11 +4197,16 @@
       if (itemMenu && !itemMenu.hidden && !itemMenu.contains(event.target)) {
         closeItemMenu({ restoreFocus: false });
       }
+      const folderMenu = $("feed-folder-menu");
+      if (folderMenu && !folderMenu.hidden && !folderMenu.contains(event.target)) {
+        closeFolderMenu({ restoreFocus: false });
+      }
     });
     window.addEventListener("resize", () => {
       closeSourceMenu({ restoreFocus: false });
       closeChannelMenu({ restoreFocus: false });
       closeItemMenu({ restoreFocus: false });
+      closeFolderMenu({ restoreFocus: false });
       closeAddMenu();
     });
     $("feed-error-retry")?.addEventListener("click", async () => {
@@ -4283,6 +4481,12 @@
         if (addMenu && !addMenu.hidden) {
           event.preventDefault();
           closeAddMenu({ restoreFocus: true });
+          return;
+        }
+        const folderMenu = $("feed-folder-menu");
+        if (folderMenu && !folderMenu.hidden) {
+          event.preventDefault();
+          closeFolderMenu();
           return;
         }
         const itemMenu = $("feed-item-menu");

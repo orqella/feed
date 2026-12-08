@@ -382,11 +382,18 @@ async fn update_folder(
     Ok(Json(folder))
 }
 
+#[derive(Debug, Deserialize)]
+struct DeleteFolderParams {
+    #[serde(default)]
+    delete_sources: Option<bool>,
+}
+
 async fn delete_folder(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(params): Query<DeleteFolderParams>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = repo::delete_folder(&state.pool, &id)
+    let deleted = repo::delete_folder(&state.pool, &id, params.delete_sources.unwrap_or(false))
         .await
         .map_err(|error| ApiError::internal("folder_delete_failed", error))?;
     if deleted {

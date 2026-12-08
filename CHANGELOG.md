@@ -2,6 +2,17 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.12.0
+
+- Add a right-click/long-press menu to folder rows with **Rename** and
+  **Delete**.
+- Folder deletion explains the default (sources and subfolders move up one
+  level) and offers an unchecked **Also delete all configured sources** choice.
+  The option removes every source in the folder and its subfolders, including
+  items and saved state; the confirmation stays in the in-page dialog.
+- Add **Pause refresh / Resume refresh** to the source context menu. It toggles
+  only that source's scheduled polling; manual refresh and backfill still work.
+
 ## 0.11.2
 
 - Add **Move to folder** to the source context menu. It lists nested folders

@@ -998,6 +998,15 @@ body.feed-resizing {
   width: min(440px, 100%);
 }
 
+.feed-confirm-option {
+  margin-top: 4px;
+  align-items: flex-start;
+}
+
+.feed-confirm-option input {
+  margin-top: 2px;
+}
+
 .feed-confirm .feed-modal-actions {
   margin-top: 16px;
 }

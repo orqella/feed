@@ -559,6 +559,12 @@
     </section>
   </div>
 
+  <div class="feed-source-menu" id="feed-folder-menu" role="menu" hidden>
+    <p class="feed-source-menu-name" id="feed-folder-menu-name"></p>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-folder-menu-rename">Rename</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-folder-menu-delete">Delete…</button>
+  </div>
+
   <div class="feed-source-menu feed-item-menu" id="feed-item-menu" role="menu" hidden>
     <p class="feed-source-menu-name" id="feed-item-menu-name"></p>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-save">Save</button>
@@ -586,6 +592,9 @@
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-refresh">
       Refresh just this source
     </button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-enabled">
+      Pause refresh
+    </button>
     <button class="feed-source-menu-item feed-source-menu-toggle" type="button" role="menuitem" id="feed-source-menu-add" aria-haspopup="true" aria-expanded="false" aria-controls="feed-source-menu-channels">
       <span>Add to channel</span>
       <span class="feed-source-menu-chevron" aria-hidden="true">›</span>
@@ -606,6 +615,10 @@
       </header>
       <div class="feed-form-body">
         <p class="small muted" id="feed-confirm-message"></p>
+        <label class="feed-check feed-confirm-option" id="feed-confirm-option-wrap" hidden>
+          <input type="checkbox" id="feed-confirm-option">
+          <span id="feed-confirm-option-label"></span>
+        </label>
       </div>
       <div class="row spread feed-modal-actions">
         <button class="button ghost" type="button" id="feed-confirm-cancel">Cancel</button>
