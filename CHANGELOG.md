@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.6
+
+- Refresh the public README and add a screenshot.
+- Prevent long item titles from creating a horizontal scrollbar in the list.
+
 ## 0.8.5
 
 - Add source-level hiding. Hidden sources leave the sidebar and all of their
