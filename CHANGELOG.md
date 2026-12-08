@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.12.1
+
+- Remove the redundant **Add sources…** item from the channel context menu.
+  **Configure…** already opens the same channel editor and source picker. The
+  empty-channel **Add sources** shortcut remains.
+
 ## 0.12.0
 
 - Add a right-click/long-press menu to folder rows with **Rename** and

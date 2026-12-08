@@ -837,13 +837,11 @@
     state.channelMenuId = channel.id;
     state.channelMenuReturnFocus = returnFocus;
     setText("feed-channel-menu-name", channel.name);
-    const add = $("feed-channel-menu-add");
-    if (add) add.hidden = !channel.filter?.explicit_sources;
     menu.hidden = false;
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
     fitPopup(menu);
-    (add?.hidden ? $("feed-channel-menu-configure") : add)?.focus();
+    $("feed-channel-menu-configure")?.focus();
   };
 
   const itemById = (id) =>
@@ -4003,11 +4001,6 @@
     });
     $("feed-channel-delete")?.addEventListener("click", () => {
       if (state.editChannelId) deleteChannel(state.editChannelId);
-    });
-    $("feed-channel-menu-add")?.addEventListener("click", () => {
-      const channel = channelMeta(state.channelMenuId);
-      closeChannelMenu({ restoreFocus: false });
-      if (channel) openChannelModal(channel, { focusSources: true });
     });
     $("feed-channel-menu-configure")?.addEventListener("click", () => {
       const channel = channelMeta(state.channelMenuId);

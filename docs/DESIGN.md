@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.12.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.12.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -933,9 +933,9 @@ items plus source, item, and saved counts.
   this, Why this?, Reader mode/Feed view, and Open original. The same menu
   opens from the reader pane. These actions are no longer duplicated in the
   reader header.
-- Right-click or long-press a custom channel for **Add sources…** and
-  **Configure…**. The empty-state action for a custom channel opens its source
-  picker rather than the new-source form.
+- Right-click or long-press a custom channel for **Configure…**. The
+  empty-state action for a custom channel opens the same editor with the
+  source picker focused, rather than the new-source form.
 - The reader header is title plus close. Source name, author/time/engagement
   metadata, and tags sit in a collapsed **Source & tags** disclosure at the
   bottom, keeping the body area primary.
@@ -1011,10 +1011,10 @@ items plus source, item, and saved counts.
 
 ### 10.4 Channels
 
-- Built-ins cannot be edited or deleted. Custom channels have a context menu
-  with **Add sources…** (focuses the source picker) and **Configure…** (opens
-  the editor). An empty custom channel shows **Add sources** and **Configure
-  channel**; feeding a built-in empty view still offers **Add source**.
+- Built-ins cannot be edited or deleted. Custom channels have a **Configure…**
+  context-menu action, which opens the editor and source picker. An empty
+  custom channel also has **Add sources** and **Configure channel** shortcuts;
+  feeding a built-in empty view still offers **Add source**.
 - A channel editor exposes an **All enabled sources** toggle, source
   membership, labels, include/exclude tags and keywords, authors, domains,
   languages, media-only, max age, and sort.
