@@ -209,6 +209,46 @@ button {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--red) 20%, transparent);
 }
 
+.feed-source-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 230px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 18px 50px color-mix(in oklab, var(--bg) 55%, transparent);
+}
+
+.feed-source-menu-name {
+  margin: 0;
+  padding: 6px 8px 8px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-source-menu-item {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+}
+
+.feed-source-menu-item:hover,
+.feed-source-menu-item:focus-visible {
+  background: color-mix(in oklab, var(--panel) 70%, var(--bg));
+  outline: none;
+}
+
 .feed-source-name {
   flex: 1;
   min-width: 0;

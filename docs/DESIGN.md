@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -880,6 +880,8 @@ You items plus counts.
   (default 5s; 0 disables automatic marking). `m` toggles read immediately.
 - `j`/`k` move, `o`/Enter open, `s` save, `m` toggle read, `h` hide,
   `r` refresh, `/` search, `Esc` close.
+- Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
+  key on it to refresh just that source.
 - Save, hide, "more like this", and "less like this" update local state
   immediately and post the interaction in the background. Failures are shown
   in a toast; the optimistic state remains until the next load. Hiding offers

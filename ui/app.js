@@ -39,6 +39,8 @@
     mediaPrefixExpires: 0,
     mediaPrefixPromise: null,
     confirmResolver: null,
+    sourceMenuId: null,
+    sourceMenuReturnFocus: null,
   };
 
   const api = (method, path, body) =>
@@ -438,6 +440,57 @@
     updateCounts();
   };
 
+  const closeSourceMenu = ({ restoreFocus = true } = {}) => {
+    const menu = $("feed-source-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    state.sourceMenuId = null;
+    if (restoreFocus && state.sourceMenuReturnFocus?.isConnected) {
+      state.sourceMenuReturnFocus.focus();
+    }
+    state.sourceMenuReturnFocus = null;
+  };
+
+  const openSourceMenu = (source, x, y, returnFocus = document.activeElement) => {
+    const menu = $("feed-source-menu");
+    const name = $("feed-source-menu-name");
+    if (!menu) return;
+    state.sourceMenuId = source.id;
+    state.sourceMenuReturnFocus = returnFocus;
+    if (name) name.textContent = source.name;
+    menu.hidden = false;
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+    $("feed-source-menu-refresh")?.focus();
+  };
+
+  const refreshSourceOnly = async (source) => {
+    closeSourceMenu({ restoreFocus: false });
+    const row = document.querySelector(
+      `.feed-source-row[data-source="${source.id}"]`
+    );
+    if (row) row.setAttribute("aria-busy", "true");
+    showToast(`Refreshing ${source.name}…`);
+    try {
+      await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/refresh`);
+      await new Promise((resolve) => window.setTimeout(resolve, 1400));
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      showToast(`${source.name} refreshed`);
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    } finally {
+      if (row?.isConnected) row.removeAttribute("aria-busy");
+    }
+  };
+
   const renderSources = () => {
     const list = $("feed-source-list");
     if (!list) return;
@@ -480,7 +533,62 @@
         button.append(attention);
       }
       button.append(count);
-      button.addEventListener("click", () => {
+      button.setAttribute("aria-haspopup", "menu");
+      let pressTimer = null;
+      let pressOrigin = null;
+      let longPressed = false;
+      const cancelPress = () => {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+        pressOrigin = null;
+      };
+      button.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        openSourceMenu(source, event.clientX, event.clientY, button);
+      });
+      button.addEventListener("pointerdown", (event) => {
+        if (event.pointerType !== "touch") return;
+        cancelPress();
+        longPressed = false;
+        pressOrigin = { x: event.clientX, y: event.clientY };
+        pressTimer = window.setTimeout(() => {
+          longPressed = true;
+          openSourceMenu(source, event.clientX, event.clientY, button);
+          try {
+            navigator.vibrate?.(10);
+          } catch {
+            // Vibration is optional in sandboxed frames.
+          }
+          cancelPress();
+        }, 550);
+      });
+      button.addEventListener("pointermove", (event) => {
+        if (!pressOrigin) return;
+        if (
+          Math.abs(event.clientX - pressOrigin.x) > 10 ||
+          Math.abs(event.clientY - pressOrigin.y) > 10
+        ) {
+          cancelPress();
+        }
+      });
+      button.addEventListener("pointerup", cancelPress);
+      button.addEventListener("pointercancel", cancelPress);
+      button.addEventListener("keydown", (event) => {
+        if (
+          event.key === "ContextMenu" ||
+          (event.shiftKey && event.key === "F10")
+        ) {
+          event.preventDefault();
+          const rect = button.getBoundingClientRect();
+          openSourceMenu(source, rect.left, rect.bottom + 4, button);
+        }
+      });
+      button.addEventListener("click", (event) => {
+        if (longPressed) {
+          longPressed = false;
+          event.preventDefault();
+          return;
+        }
         if (state.selected) closeReader();
         state.source = state.source === source.id ? null : source.id;
         state.channel = "all";
@@ -2447,6 +2555,24 @@
     $("feed-mark-all-read")?.addEventListener("click", markAllRead);
     $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
     $("feed-rank-reset")?.addEventListener("click", resetRank);
+    $("feed-source-menu")?.addEventListener("focusout", (event) => {
+      const menu = $("feed-source-menu");
+      if (menu && !menu.contains(event.relatedTarget)) {
+        closeSourceMenu({ restoreFocus: false });
+      }
+    });
+    $("feed-source-menu-refresh")?.addEventListener("click", () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      if (source) refreshSourceOnly(source);
+      else closeSourceMenu();
+    });
+    document.addEventListener("pointerdown", (event) => {
+      const menu = $("feed-source-menu");
+      if (menu && !menu.hidden && !menu.contains(event.target)) {
+        closeSourceMenu();
+      }
+    });
+    window.addEventListener("resize", () => closeSourceMenu({ restoreFocus: false }));
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
       await Promise.all([
@@ -2578,6 +2704,12 @@
       );
 
       if (event.key === "Escape") {
+        const menu = $("feed-source-menu");
+        if (menu && !menu.hidden) {
+          event.preventDefault();
+          closeSourceMenu();
+          return;
+        }
         if (modalOpen) {
           document.querySelectorAll(".feed-modal-backdrop").forEach((modal) => {
             if (!modal.hidden) closeModal(modal.id);

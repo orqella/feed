@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.2
+
+- Right-click a source on desktop, long-press it on mobile, or press
+  `Shift+F10`/the menu key to refresh only that source.
+
 ## 0.8.1
 
 - Separate textual content warnings from source-known sensitive media.
