@@ -112,8 +112,10 @@ same SQLite file; there is no text model, embedding, or remote service.
 orqella module install https://github.com/orqella/orqella-feed
 ```
 
-Open **Feed** from the Orqella app launcher. The module requests `backend` and
-`storage`; approve `backend` in **Settings → Modules → Feed** if it is pending.
+Open **Feed** from the Orqella app launcher. The module requests `backend`,
+`storage`, `downloads`, and `mcp`; approve `backend` and, when prompted,
+`downloads` (config-file export) and `mcp` (agent tools) in
+**Settings → Modules → Feed**.
 
 From a checkout:
 
@@ -127,16 +129,71 @@ single binary; no runtime toolchain is required.
 
 ## First run
 
-1. Open **Sources → Add source**.
+1. Open **Sources + → New source** (or **Import config…**).
 2. Pick a source family, use a preset, or paste a feed/API URL.
 3. Use **Test** to fetch one page without saving, then save.
-4. Switch between **For You**, **Today**, **All**, **Saved**, or a custom
-   channel.
-5. Open an item to read it; **Reader mode** extracts the original page and
-   **Why this?** shows the ranking explanation.
+4. Optional: use **New folder** in the same menu to group sources in the
+   rail. The source editor also chooses a folder.
+5. Switch between **For You**, **Today**, **All**, **Saved**, or a custom
+   channel. Channels are saved views; their editor chooses source membership
+   and filters.
+6. Open an item to read it. Right-click or long-press items for save, hide,
+   feedback, reader mode, **Why this?**, or the original page.
 
 Nothing is fetched until you add a source. The page remains usable when the
 sidecar is stopped.
+
+## Try the starter config
+
+[`examples/feed-config-starter.json`](examples/feed-config-starter.json) is a
+ready-to-import config with three public RSS feeds, nested `Starter` folders,
+and two channels. It contains no credentials.
+
+1. Open Feed.
+2. Click **Sources** in the rail footer.
+3. Choose **Import config…**.
+4. Load the example file, or paste a direct URL to the raw JSON.
+5. Leave **Select all** checked, or choose individual feeds and channels.
+6. Choose **Import selected**.
+
+Feed recreates the folder tree, feeds, and channels. Items appear after the
+feeds refresh; **Refresh** fetches immediately. The example README explains the
+feed, folder, label, and channel parts:
+[`examples/README.md`](examples/README.md).
+
+## Agent setup with MCP
+
+Feed contributes six tools to Orqella's MCP gateway, so a coding agent can set
+up feeds and channels without driving the UI:
+
+- `module.feed.state` — sources, channels, and folders without source secrets.
+- `module.feed.catalog` — adapter kinds, config fields, presets, and channel
+  filter shape.
+- `module.feed.create_source` — create a source from a kind and config.
+- `module.feed.create_channel` — create a saved channel view.
+- `module.feed.add_sources_to_channel` — add existing sources to an explicit
+  channel.
+- `module.feed.create_folder` — create a top-level or nested source folder.
+
+Read-only tools appear in the default `read` MCP profile. Creation tools are
+mutating and require the `dev` profile:
+
+```bash
+orqella mcp --profile dev
+```
+
+Approve the module's `mcp` permission and keep its `backend` sidecar running.
+Then try prompts such as:
+
+- "Use the Feed catalog and create an RSS source for this URL in a Tech
+  folder."
+- "List my Feed channels and create a Research channel with the sources whose
+  names contain arXiv or Hugging Face."
+- "Add the source named Rust Blog to my Rust channel."
+
+`state` deliberately omits source configuration because custom JSON/API URLs
+can contain credentials. The agent can create new sources from the catalog and
+ask you for any private URL or token.
 
 ## Privacy and storage
 
@@ -191,6 +248,8 @@ FEED_DATA_DIR=data backend/bin/feed-server eval
 
 ## Documentation
 
+- [`examples/feed-config-starter.json`](examples/feed-config-starter.json) —
+  ready-to-import starter config; see the walkthrough above.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, data model, ingestion,
   ranking, API, UI, security, portability, and open questions.
 - [`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md) — add a public JSON API

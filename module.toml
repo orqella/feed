@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.12.2"
+version = "0.13.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -10,7 +10,7 @@ overview_default = true
 page_default = true
 icon = "ui/icon.svg"
 node_scope = "hub"
-permissions = ["backend", "storage", "downloads"]
+permissions = ["backend", "storage", "downloads", "mcp"]
 
 [ui]
 overview_width = 2
@@ -107,3 +107,54 @@ options = [
   { value = "info", label = "Info" },
   { value = "debug", label = "Debug" },
 ]
+
+[mcp]
+enabled = true
+
+[[mcp.tools]]
+name = "state"
+title = "Feed state"
+description = "List configured sources (without secrets), custom and built-in channels, and source folders. Call this before changing feeds or channels."
+input_schema = "mcp/empty.schema.json"
+path = "/api/mcp/state"
+mutating = false
+
+[[mcp.tools]]
+name = "catalog"
+title = "Feed source catalog"
+description = "List source adapter kinds with their config fields and presets, plus built-in channels and the channel filter shape. Use before creating a source."
+input_schema = "mcp/empty.schema.json"
+path = "/api/mcp/catalog"
+mutating = false
+
+[[mcp.tools]]
+name = "create_source"
+title = "Create a source"
+description = "Create a source from a catalog kind and config object. Use labels and folder_id to organize it. Requires the dev MCP profile."
+input_schema = "mcp/create_source.schema.json"
+path = "/api/mcp/create-source"
+mutating = true
+
+[[mcp.tools]]
+name = "create_channel"
+title = "Create a channel"
+description = "Create a saved channel view with optional source membership and filters. Use state for source ids. Requires the dev MCP profile."
+input_schema = "mcp/create_channel.schema.json"
+path = "/api/mcp/create-channel"
+mutating = true
+
+[[mcp.tools]]
+name = "add_sources_to_channel"
+title = "Add sources to a channel"
+description = "Add existing source ids to an explicit channel while preserving its filters. Requires the dev MCP profile."
+input_schema = "mcp/add_sources.schema.json"
+path = "/api/mcp/add-sources"
+mutating = true
+
+[[mcp.tools]]
+name = "create_folder"
+title = "Create a source folder"
+description = "Create a top-level or nested source folder. Requires the dev MCP profile."
+input_schema = "mcp/create_folder.schema.json"
+path = "/api/mcp/create-folder"
+mutating = true

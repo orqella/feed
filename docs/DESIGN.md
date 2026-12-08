@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.12.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.13.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -815,6 +815,12 @@ Responses are JSON; errors use:
 | GET | `/api/v1/config/exports/:id` | Download a prepared config JSON |
 | POST | `/api/v1/config/inspect` | Load and validate a config from content or URL |
 | POST | `/api/v1/config/import` | Add selected feeds and channels |
+| POST | `/api/mcp/state` | MCP snapshot: sources without configs, channels, folders |
+| POST | `/api/mcp/catalog` | MCP source-kind/preset catalog and filter shape |
+| POST | `/api/mcp/create-source` | MCP source creation |
+| POST | `/api/mcp/create-channel` | MCP channel creation |
+| POST | `/api/mcp/add-sources` | MCP add existing sources to a channel |
+| POST | `/api/mcp/create-folder` | MCP folder creation |
 
 ### 9.2 List query
 
@@ -1229,7 +1235,28 @@ boundary; do not treat unsandboxed as the long-term security goal.
   `data/feed.db`, start; migrations run.
 - Keep the last pre-migration copy until the new version has started cleanly.
 
-### 12.5 Resource expectations
+### 12.5 Agent tools (MCP)
+
+- The module declares `mcp` in `module.toml`, plus a `[mcp]` section and
+  per-tool JSON Schemas under `mcp/`. Tools are namespaced by Orqella as
+  `module.feed.<name>`.
+- Read tools: `state` (sources without `config`, channels, folders) and
+  `catalog` (adapter kinds, fields, presets, built-in channels, filter shape).
+  Source configs are deliberately omitted because custom API/RSS URLs may carry
+  credentials.
+- Mutating tools: `create_source`, `create_channel`, `add_sources_to_channel`,
+  and `create_folder`. They reuse the same adapter validation and repository
+  paths as the UI/API. Mutating tools require Orqella's `dev` MCP profile; read
+  tools work in the default `read` profile. The `mcp` permission remains the
+  security boundary and every call is audited by the host.
+- The MCP sidecar paths accept a JSON body and return JSON. They are ordinary
+  token-protected sidecar routes; the daemon gateway forwards the tool
+  arguments after the `mcp` grant.
+- The starter config at `examples/feed-config-starter.json` doubles as the
+  MCP/import smoke example: three public RSS sources, nested folders, and two
+  channel definitions, with no credentials.
+
+### 12.6 Resource expectations
 
 | Metric | Target |
 | --- | --- |

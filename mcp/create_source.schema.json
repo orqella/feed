@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "description": "Source adapter kind from the catalog tool, such as rss, hackernews, github, or json."
+    },
+    "config": {
+      "type": "object",
+      "description": "Adapter configuration. Call the catalog tool first to see each kind's fields and example presets."
+    },
+    "name": {
+      "type": "string",
+      "description": "Optional display name. Adapters usually derive a useful name when omitted."
+    },
+    "labels": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional labels used by channel label filters."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Whether scheduled refresh is enabled. Defaults to true."
+    },
+    "hidden": {
+      "type": "boolean",
+      "description": "Hide the source and its items unless hidden content is revealed. Defaults to false."
+    },
+    "folder_id": {
+      "type": "string",
+      "description": "Existing folder id from the state tool. Empty or omitted means top level."
+    },
+    "interval_seconds": {
+      "type": "integer",
+      "minimum": 60,
+      "description": "Refresh interval in seconds. The adapter and module clamp invalid values."
+    }
+  },
+  "required": ["kind", "config"],
+  "additionalProperties": false
+}

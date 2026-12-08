@@ -144,6 +144,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/config/inspect", post(inspect_config))
         .route("/api/v1/config/import", post(import_config))
         .route("/api/v1/config/exports/{id}", get(download_config))
+        .route("/api/mcp/state", post(mcp_state))
+        .route("/api/mcp/catalog", post(mcp_catalog))
+        .route("/api/mcp/create-source", post(mcp_create_source))
+        .route("/api/mcp/create-channel", post(mcp_create_channel))
+        .route("/api/mcp/add-sources", post(mcp_add_sources))
+        .route("/api/mcp/create-folder", post(mcp_create_folder))
         .route("/api/v1/scheduler/auto", post(set_auto_refresh))
         .route("/api/v1/maintenance/prune", post(prune))
         .route("/api/v1/maintenance/backup", post(backup))
@@ -555,10 +561,10 @@ struct CreateSourceRequest {
     interval_seconds: Option<u64>,
 }
 
-async fn create_source(
-    State(state): State<AppState>,
-    Json(body): Json<CreateSourceRequest>,
-) -> Result<Response, ApiError> {
+async fn insert_source(
+    state: &AppState,
+    body: CreateSourceRequest,
+) -> Result<SourceView, ApiError> {
     let adapter = state
         .registry
         .get(&body.kind)
@@ -576,7 +582,7 @@ async fn create_source(
         .unwrap_or_else(|| adapter.default_interval_seconds())
         .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
     let labels = body.labels.unwrap_or(validated.labels);
-    let folder_id = validate_source_folder(&state, body.folder_id).await?;
+    let folder_id = validate_source_folder(state, body.folder_id).await?;
 
     let source = repo::create_source(
         &state.pool,
@@ -594,10 +600,17 @@ async fn create_source(
     .await
     .map_err(|error| ApiError::internal("source_create_failed", error))?;
 
-    let view = repo::source_view(&state.pool, &source.id)
+    repo::source_view(&state.pool, &source.id)
         .await
         .map_err(|error| ApiError::internal("source_unavailable", error))?
-        .ok_or_else(|| ApiError::internal("source_unavailable", "Source disappeared"))?;
+        .ok_or_else(|| ApiError::internal("source_unavailable", "Source disappeared"))
+}
+
+async fn create_source(
+    State(state): State<AppState>,
+    Json(body): Json<CreateSourceRequest>,
+) -> Result<Response, ApiError> {
+    let view = insert_source(&state, body).await?;
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
@@ -1026,14 +1039,14 @@ struct CreateChannelRequest {
     position: Option<i64>,
 }
 
-async fn create_channel(
-    State(state): State<AppState>,
-    Json(body): Json<CreateChannelRequest>,
-) -> Result<Response, ApiError> {
+async fn insert_channel(
+    state: &AppState,
+    body: CreateChannelRequest,
+) -> Result<ChannelView, ApiError> {
     let name = channel_name(&body.name)?;
     let mut filter = sanitize_channel_filter(body.filter)?;
     let sort = channel_sort(body.sort.as_deref())?;
-    let source_ids = validate_source_ids(&state, body.source_ids).await?;
+    let source_ids = validate_source_ids(state, body.source_ids).await?;
     filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let row = repo::create_channel(
         &state.pool,
@@ -1057,7 +1070,7 @@ async fn create_channel(
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
     let counts = cached_channel_counts(
-        &state,
+        state,
         format!("channel:{}:{}:{}", row.id, row.updated_at, generation),
         query,
     )
@@ -1065,7 +1078,7 @@ async fn create_channel(
     let filter = row.filter();
     let enabled = row.enabled();
     let hidden = row.hidden();
-    let view = ChannelView {
+    Ok(ChannelView {
         id: row.id,
         name: row.name,
         builtin: false,
@@ -1079,7 +1092,14 @@ async fn create_channel(
         total_count: counts.total,
         created_at: Some(row.created_at),
         updated_at: Some(row.updated_at),
-    };
+    })
+}
+
+async fn create_channel(
+    State(state): State<AppState>,
+    Json(body): Json<CreateChannelRequest>,
+) -> Result<Response, ApiError> {
+    let view = insert_channel(&state, body).await?;
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
@@ -2346,6 +2366,168 @@ async fn import_config(
     Ok(Json(result))
 }
 
+fn mcp_source_summary(source: &SourceView) -> Value {
+    json!({
+        "id": source.id,
+        "name": source.name,
+        "kind": source.kind,
+        "labels": source.labels,
+        "enabled": source.enabled,
+        "hidden": source.hidden,
+        "folder_id": source.folder_id,
+        "interval_seconds": source.interval_seconds,
+        "item_count": source.item_count,
+        "last_success_at": source.last_success_at,
+        "last_error": source.last_error,
+    })
+}
+
+async fn mcp_state(
+    State(state): State<AppState>,
+    _body: Option<Json<Value>>,
+) -> Result<Json<Value>, ApiError> {
+    let sources = repo::source_views(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
+    let channels = channel_views(&state, true).await?;
+    let folders = repo::list_folders(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
+    Ok(Json(json!({
+        "generated_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "sources": sources.iter().map(mcp_source_summary).collect::<Vec<_>>(),
+        "channels": channels,
+        "folders": folders,
+        "notes": [
+            "Source configs are omitted from this view because they can contain credentials.",
+            "Use the catalog tool for source kind config fields and presets.",
+            "Channels are saved views; adding sources does not copy items."
+        ],
+    })))
+}
+
+async fn mcp_catalog(
+    State(_state): State<AppState>,
+    _body: Option<Json<Value>>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "source_kinds": catalog::source_kinds(),
+        "source_presets": catalog::presets(),
+        "builtin_channels": ["for-you", "today", "all", "saved"],
+        "channel_filter": {
+            "labels": ["Match source labels"],
+            "include_tags": ["Require any listed tag"],
+            "exclude_tags": ["Reject listed tags"],
+            "include_keywords": ["Require any listed keyword"],
+            "exclude_keywords": ["Reject listed keywords"],
+            "include_authors": ["Require any listed author"],
+            "exclude_authors": ["Reject listed authors"],
+            "include_domains": ["Require any listed domain"],
+            "exclude_domains": ["Reject listed domains"],
+            "languages": ["Require any listed language code"],
+            "media_only": "Only items with media",
+            "max_age_hours": "Maximum item age in hours, or null",
+            "explicit_sources": "Set automatically when source_ids are used"
+        }
+    })))
+}
+
+async fn mcp_create_source(
+    State(state): State<AppState>,
+    Json(body): Json<CreateSourceRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let source = insert_source(&state, body).await?;
+    Ok(Json(json!({ "source": mcp_source_summary(&source) })))
+}
+
+async fn mcp_create_channel(
+    State(state): State<AppState>,
+    Json(body): Json<CreateChannelRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let channel = insert_channel(&state, body).await?;
+    Ok(Json(json!({ "channel": channel })))
+}
+
+#[derive(Debug, Deserialize)]
+struct McpAddSourcesRequest {
+    channel_id: String,
+    #[serde(default)]
+    source_ids: Vec<String>,
+}
+
+async fn mcp_add_sources(
+    State(state): State<AppState>,
+    Json(body): Json<McpAddSourcesRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let existing = repo::get_channel(&state.pool, &body.channel_id)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("channel_not_found", "That channel does not exist."))?;
+    let mut filter = existing.filter();
+    if !filter.explicit_sources {
+        return Err(ApiError::bad_request(
+            "channel_uses_all_sources",
+            "This channel already includes all sources; adding source membership would not change it.",
+        ));
+    }
+    let incoming = validate_source_ids(&state, body.source_ids).await?;
+    let mut source_ids = repo::channel_source_ids(&state.pool, &existing.id)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+    let before = source_ids.len();
+    source_ids.extend(incoming);
+    source_ids.sort();
+    source_ids.dedup();
+    if source_ids.len() == before {
+        return Ok(Json(json!({
+            "channel_id": existing.id,
+            "source_ids": source_ids,
+            "added": 0
+        })));
+    }
+    filter.explicit_sources = true;
+    let updated = repo::update_channel(
+        &state.pool,
+        &existing.id,
+        repo::ChannelUpdate {
+            name: existing.name.clone(),
+            filter,
+            sort: existing.sort.clone(),
+            position: existing.position,
+            enabled: existing.enabled(),
+            hidden: existing.hidden(),
+            source_ids: source_ids.clone(),
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("channel_update_failed", error))?
+    .ok_or_else(|| ApiError::not_found("channel_not_found", "That channel does not exist."))?;
+    Ok(Json(json!({
+        "channel_id": updated.id,
+        "source_ids": source_ids,
+        "added": source_ids.len().saturating_sub(before)
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct McpCreateFolderRequest {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+async fn mcp_create_folder(
+    State(state): State<AppState>,
+    Json(body): Json<McpCreateFolderRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let name = clean_folder_name(&body.name)?;
+    let parent_id = validate_folder_parent(&state, clean_folder_parent(body.parent_id)).await?;
+    let folder = repo::create_folder(&state.pool, &name, parent_id.as_deref())
+        .await
+        .map_err(|error| ApiError::internal("folder_create_failed", error))?;
+    Ok(Json(json!({ "folder": folder })))
+}
+
 #[derive(Debug, Deserialize)]
 struct ExportParams {
     #[serde(default)]
@@ -3076,6 +3258,130 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(source["folder_id"], child_id);
+    }
+
+    #[tokio::test]
+    async fn mcp_tools_create_sources_channels_and_folders() {
+        let app = router(test_state().await);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mcp/create-folder")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Agent folder"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let folder: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(folder["folder"]["name"], "Agent folder");
+        let folder_id = folder["folder"]["id"].as_str().unwrap();
+
+        let mut source_ids = Vec::new();
+        for index in 0..2 {
+            let (name, value) = token_header();
+            let payload = serde_json::json!({
+                "kind": "rss",
+                "name": format!("Agent feed {index}"),
+                "config": { "url": format!("https://example.com/agent-{index}.xml") },
+                "labels": ["agent"],
+                "folder_id": folder_id,
+            });
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/mcp/create-source")
+                        .header(name, value)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(source["source"].get("config").is_none());
+            source_ids.push(source["source"]["id"].as_str().unwrap().to_string());
+        }
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "name": "Agent channel",
+            "sort": "new",
+            "source_ids": [source_ids[0]],
+            "filter": { "explicit_sources": true }
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mcp/create-channel")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let channel: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let channel_id = channel["channel"]["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "channel_id": channel_id,
+            "source_ids": [source_ids[1]]
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mcp/add-sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let added: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(added["added"], 1);
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mcp/state")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let state: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(state["sources"].as_array().unwrap().len(), 2);
+        assert!(state["sources"][0].get("config").is_none());
+        assert!(state["channels"].as_array().unwrap().len() >= 5);
+        assert_eq!(state["folders"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

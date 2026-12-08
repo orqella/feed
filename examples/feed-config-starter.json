@@ -1,0 +1,122 @@
+{
+  "format": "orqella-feed-config",
+  "version": 1,
+  "exported_at": "2026-12-08T00:00:00.000Z",
+  "sources": [
+    {
+      "key": "source-1",
+      "name": "Rust Blog",
+      "kind": "rss",
+      "config": {
+        "url": "https://blog.rust-lang.org/feed.xml"
+      },
+      "labels": [
+        "rust",
+        "news"
+      ],
+      "enabled": true,
+      "hidden": false,
+      "interval_seconds": 1800,
+      "folder": [
+        "Starter",
+        "Engineering"
+      ]
+    },
+    {
+      "key": "source-2",
+      "name": "Simon Willison",
+      "kind": "rss",
+      "config": {
+        "url": "https://simonwillison.net/atom/everything/"
+      },
+      "labels": [
+        "ai",
+        "llm"
+      ],
+      "enabled": true,
+      "hidden": false,
+      "interval_seconds": 1800,
+      "folder": [
+        "Starter",
+        "AI"
+      ]
+    },
+    {
+      "key": "source-3",
+      "name": "Ars Technica",
+      "kind": "rss",
+      "config": {
+        "url": "https://feeds.arstechnica.com/arstechnica/index"
+      },
+      "labels": [
+        "tech",
+        "news"
+      ],
+      "enabled": true,
+      "hidden": false,
+      "interval_seconds": 1800,
+      "folder": [
+        "Starter",
+        "News"
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "key": "channel-1",
+      "name": "Starter mix",
+      "filter": {
+        "labels": [],
+        "explicit_sources": true,
+        "include_tags": [],
+        "exclude_tags": [],
+        "include_keywords": [],
+        "exclude_keywords": [],
+        "include_authors": [],
+        "exclude_authors": [],
+        "include_domains": [],
+        "exclude_domains": [],
+        "languages": [],
+        "media_only": false,
+        "max_age_hours": null
+      },
+      "sort": "new",
+      "enabled": true,
+      "hidden": false,
+      "all_sources": false,
+      "source_keys": [
+        "source-1",
+        "source-2",
+        "source-3"
+      ]
+    },
+    {
+      "key": "channel-2",
+      "name": "Starter AI",
+      "filter": {
+        "labels": [
+          "ai"
+        ],
+        "explicit_sources": true,
+        "include_tags": [],
+        "exclude_tags": [],
+        "include_keywords": [],
+        "exclude_keywords": [],
+        "include_authors": [],
+        "exclude_authors": [],
+        "include_domains": [],
+        "exclude_domains": [],
+        "languages": [],
+        "media_only": false,
+        "max_age_hours": null
+      },
+      "sort": "new",
+      "enabled": true,
+      "hidden": false,
+      "all_sources": false,
+      "source_keys": [
+        "source-2"
+      ]
+    }
+  ]
+}

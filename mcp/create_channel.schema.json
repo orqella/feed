@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Channel name, up to 80 characters."
+    },
+    "sort": {
+      "type": "string",
+      "enum": ["new", "recommended", "top"],
+      "description": "Channel ordering. Defaults to new."
+    },
+    "source_ids": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Source ids from the state tool. Leave empty only with explicit_sources=false to include all enabled sources."
+    },
+    "filter": {
+      "type": "object",
+      "description": "Optional saved-view rules. Use explicit_sources=true when providing source_ids.",
+      "properties": {
+        "labels": { "type": "array", "items": { "type": "string" } },
+        "explicit_sources": { "type": "boolean" },
+        "include_tags": { "type": "array", "items": { "type": "string" } },
+        "exclude_tags": { "type": "array", "items": { "type": "string" } },
+        "include_keywords": { "type": "array", "items": { "type": "string" } },
+        "exclude_keywords": { "type": "array", "items": { "type": "string" } },
+        "include_authors": { "type": "array", "items": { "type": "string" } },
+        "exclude_authors": { "type": "array", "items": { "type": "string" } },
+        "include_domains": { "type": "array", "items": { "type": "string" } },
+        "exclude_domains": { "type": "array", "items": { "type": "string" } },
+        "languages": { "type": "array", "items": { "type": "string" } },
+        "media_only": { "type": "boolean" },
+        "max_age_hours": { "type": ["integer", "null"], "minimum": 1, "maximum": 8760 }
+      },
+      "additionalProperties": false
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Whether the channel is enabled. Defaults to true."
+    },
+    "hidden": {
+      "type": "boolean",
+      "description": "Hide the channel from the rail by default. Defaults to false."
+    }
+  },
+  "required": ["name"],
+  "additionalProperties": false
+}

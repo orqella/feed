@@ -2,6 +2,16 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.13.0
+
+- Add `examples/feed-config-starter.json` and an example walkthrough: three
+  public RSS feeds, nested starter folders, and two channels.
+- Add module-contributed MCP tools for Feed: `state`, `catalog`,
+  `create_source`, `create_channel`, `add_sources_to_channel`, and
+  `create_folder`. State omits source configs so credentials are not exposed;
+  creation tools are mutating and require the `dev` MCP profile.
+- Add the Orqella `mcp` permission and document setup, prompts, and schemas.
+
 ## 0.12.2
 
 - Replace the "no readable content" reader sentence with an **Open original

@@ -787,6 +787,22 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn starter_example_config_validates() {
+        let pool = test_pool().await;
+        let registry = AdapterRegistry::built_in();
+        let inspected = inspect(
+            &pool,
+            &registry,
+            include_str!("../../examples/feed-config-starter.json"),
+        )
+        .await
+        .unwrap();
+        assert!(inspected.errors.is_empty(), "{:?}", inspected.errors);
+        assert_eq!(inspected.sources.len(), 3);
+        assert_eq!(inspected.channels.len(), 2);
+    }
+
     #[test]
     fn parses_the_legacy_source_array() {
         let file =

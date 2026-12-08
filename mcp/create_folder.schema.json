@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Folder name, up to 80 characters."
+    },
+    "parent_id": {
+      "type": "string",
+      "description": "Optional parent folder id from the state tool. Empty or omitted creates a top-level folder."
+    }
+  },
+  "required": ["name"],
+  "additionalProperties": false
+}
