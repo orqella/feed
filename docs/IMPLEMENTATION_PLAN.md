@@ -154,7 +154,7 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **78 tests pass
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **81 tests pass
   as of the 0.8.0 media/source pass.**
 - Idle memory < 80 MB with ~5k items.
 
@@ -439,7 +439,7 @@ If the goal is a usable private reader quickly:
 
 - [x] SSRF-safe image proxy with bounded SQLite media cache.
 - [x] NSFW/content-warning thumbnail blur and Civitai warning.
-- [x] Today channel, mark-all-read, hidden-items manager, configurable
-  auto-read delay, hidden custom channels.
+- [x] Today channel, hidden-items manager, hidden custom channels, nested
+  source folders, per-host request spacing, and a quiet read-state model.
 - [x] Declarative custom JSON API source kind and mapping docs.
 - [x] Separate dev-database script; live data untouched by smoke tests.

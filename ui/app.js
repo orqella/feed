@@ -9,6 +9,7 @@
     meta: null,
     status: null,
     sources: [],
+    folders: [],
     channels: [],
     items: [],
     cursor: null,
@@ -43,6 +44,9 @@
     sourceMenuReturnFocus: null,
     showHiddenSources: false,
     blurSensitiveThumbnails: true,
+    sourcesExpanded: false,
+    collapsedFolders: new Set(),
+    editFolderId: null,
   };
 
   const api = (method, path, body) =>
@@ -241,8 +245,7 @@
     return "Channel";
   };
 
-  const channelUnread = (channel) =>
-    channel?.id === "saved" ? channel?.total_count : channel?.unread_count;
+  const channelTotal = (channel) => channel?.total_count ?? 0;
 
   const channelIsRanked = () =>
     Boolean(
@@ -268,11 +271,6 @@
   const updateHeader = () => {
     setText("feed-view-title", state.search ? `“${state.search}”` : channelTitle());
     setText("feed-view-eyebrow", channelEyebrow());
-    const markAll = $("feed-mark-all-read");
-    if (markAll) {
-      markAll.hidden =
-        state.channel === "saved" || (Number(state.counts?.unread) || 0) === 0;
-    }
     updateModeChip();
     document.querySelectorAll(".feed-channel").forEach((button) => {
       const active = !state.source && button.dataset.channel === state.channel;
@@ -290,12 +288,11 @@
 
   const updateCounts = () => {
     const active = channelMeta();
-    const unread = state.counts.unread ?? channelUnread(active) ?? 0;
-    const total = state.counts.total ?? active?.total_count ?? 0;
-    setText("feed-unread-count", `${fmtNumber(unread)} unread · ${fmtNumber(total)} total`);
+    const total = state.counts.total ?? channelTotal(active);
+    setText("feed-item-count", `${fmtNumber(total)} items`);
     document.querySelectorAll("[data-count]").forEach((element) => {
       const channel = channelMeta(element.dataset.count);
-      element.textContent = fmtNumber(channelUnread(channel) ?? 0);
+      element.textContent = fmtNumber(channelTotal(channel));
     });
   };
 
@@ -382,8 +379,22 @@
   };
 
   const loadSources = async () => {
-    const payload = await api("GET", "/api/v1/sources");
+    const [payload, folderPayload] = await Promise.all([
+      api("GET", "/api/v1/sources"),
+      api("GET", "/api/v1/folders").catch(() => ({ folders: [] })),
+    ]);
     state.sources = Array.isArray(payload?.sources) ? payload.sources : [];
+    state.folders = Array.isArray(folderPayload?.folders) ? folderPayload.folders : [];
+    setText("feed-sources-count", fmtNumber(state.sources.length));
+    const knownFolders = new Set(state.folders.map((folder) => folder.id));
+    let prunedFolders = false;
+    state.collapsedFolders.forEach((id) => {
+      if (!knownFolders.has(id)) {
+        state.collapsedFolders.delete(id);
+        prunedFolders = true;
+      }
+    });
+    if (prunedFolders) saveCollapsedFolders();
     const current = state.sources.find((source) => source.id === state.source);
     if (current?.hidden && !state.showHiddenSources) {
       state.source = null;
@@ -391,6 +402,7 @@
     }
     renderSources();
     renderManageSources();
+    renderManageFolders();
     renderManageChannels();
     updateCounts();
   };
@@ -431,9 +443,9 @@
       state.channels.length
         ? state.channels
         : [
-            { id: "for-you", name: "For You", builtin: true, unread_count: 0 },
-            { id: "today", name: "Today", builtin: true, unread_count: 0 },
-            { id: "all", name: "All", builtin: true, unread_count: 0 },
+            { id: "for-you", name: "For You", builtin: true, total_count: 0 },
+            { id: "today", name: "Today", builtin: true, total_count: 0 },
+            { id: "all", name: "All", builtin: true, total_count: 0 },
             { id: "saved", name: "Saved", builtin: true, total_count: 0 },
           ]
     ).filter((channel) => !channel.hidden || state.showHiddenSources);
@@ -460,7 +472,7 @@
         const count = document.createElement("span");
         count.className = "feed-channel-count";
         count.dataset.count = channel.id;
-        count.textContent = fmtNumber(channelUnread(channel) ?? 0);
+        count.textContent = fmtNumber(channelTotal(channel));
         button.append(count);
         button.addEventListener("click", () => switchChannel(channel.id));
         return button;
@@ -480,6 +492,67 @@
     state.sourceMenuReturnFocus = null;
   };
 
+  const fitSourceMenu = () => {
+    const menu = $("feed-source-menu");
+    if (!menu || menu.hidden) return;
+    const rect = menu.getBoundingClientRect();
+    const left = Number.parseFloat(menu.style.left) || 8;
+    const top = Number.parseFloat(menu.style.top) || 8;
+    menu.style.left = `${Math.max(8, Math.min(left, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - rect.height - 8))}px`;
+  };
+
+  const setSourceSubmenu = (open) => {
+    const submenu = $("feed-source-menu-channels");
+    const toggle = $("feed-source-menu-add");
+    if (!submenu || !toggle) return;
+    submenu.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) fitSourceMenu();
+  };
+
+  const renderSourceMenuChannels = (source) => {
+    const container = $("feed-source-menu-channels");
+    if (!container) return;
+    const channels = state.channels.filter((channel) => !channel.builtin);
+    if (!channels.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-source-submenu-empty";
+      empty.textContent = "No custom channels yet.";
+      container.replaceChildren(empty);
+      return;
+    }
+    container.replaceChildren(
+      ...channels.map((channel) => {
+        const sourceIds = channel.source_ids || [];
+        const allSources = !channel.filter?.explicit_sources;
+        const included = allSources || sourceIds.includes(source.id);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-source-menu-item feed-source-submenu-item";
+        button.setAttribute("role", "menuitem");
+        button.disabled = included;
+        const label = document.createElement("span");
+        label.textContent = channel.name;
+        button.append(label);
+        const notes = [];
+        if (allSources) notes.push("all sources");
+        else if (included) notes.push("added");
+        if (channel.hidden) notes.push("hidden");
+        if (notes.length) {
+          const note = document.createElement("span");
+          note.className = "feed-source-submenu-note";
+          note.textContent = notes.join(" · ");
+          button.append(note);
+        }
+        if (!included) {
+          button.addEventListener("click", () => addSourceToChannel(source, channel));
+        }
+        return button;
+      })
+    );
+  };
+
   const openSourceMenu = (source, x, y, returnFocus = document.activeElement) => {
     const menu = $("feed-source-menu");
     const name = $("feed-source-menu-name");
@@ -487,12 +560,12 @@
     state.sourceMenuId = source.id;
     state.sourceMenuReturnFocus = returnFocus;
     if (name) name.textContent = source.name;
+    renderSourceMenuChannels(source);
+    setSourceSubmenu(false);
     menu.hidden = false;
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
-    const rect = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+    fitSourceMenu();
     $("feed-source-menu-refresh")?.focus();
   };
 
@@ -520,20 +593,184 @@
     }
   };
 
+  const addSourceToChannel = async (source, channel) => {
+    closeSourceMenu({ restoreFocus: false });
+    const sourceIds = [...new Set([...(channel.source_ids || []), source.id])];
+    try {
+      await api("PATCH", `/api/v1/channels/${encodeURIComponent(channel.id)}`, {
+        source_ids: sourceIds,
+      });
+      if (state.selected) closeReader();
+      state.search = "";
+      const search = $("feed-search");
+      if (search) search.value = "";
+      const reveal = !channel.hidden || state.showHiddenSources;
+      if (reveal) {
+        state.channel = channel.id;
+        state.source = null;
+        updateHeader();
+      }
+      await Promise.all([loadChannels(), loadStatus()]);
+      if (reveal) await loadItems({ reset: true });
+      showToast(
+        reveal
+          ? `Added ${source.name} to ${channel.name}`
+          : `Added ${source.name} to ${channel.name} (hidden channel)`
+      );
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const folderPath = (folderId) => {
+    const names = [];
+    const seen = new Set();
+    let current = state.folders.find((folder) => folder.id === folderId);
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      names.unshift(current.name);
+      current = current.parent_id
+        ? state.folders.find((folder) => folder.id === current.parent_id)
+        : null;
+    }
+    return names.join(" / ");
+  };
+
+  const folderSourceCount = (folderId, sources, seen = new Set()) => {
+    if (seen.has(folderId)) return 0;
+    seen.add(folderId);
+    let count = sources.filter((source) => source.folder_id === folderId).length;
+    for (const child of state.folders.filter(
+      (folder) => folder.parent_id === folderId
+    )) {
+      count += folderSourceCount(child.id, sources, seen);
+    }
+    return count;
+  };
+
+  const renderSourceRow = (source) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "feed-source-row";
+    button.dataset.source = source.id;
+    button.dataset.kind = source.kind;
+    button.dataset.error = String(Boolean(source.last_error));
+    button.dataset.attention = String(Boolean(source.needs_attention));
+    button.dataset.hidden = String(Boolean(source.hidden));
+    button.dataset.active = String(source.id === state.source);
+
+    const dot = document.createElement("span");
+    dot.className = "feed-source-dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const name = document.createElement("span");
+    name.className = "feed-source-name";
+    name.textContent = source.name;
+    name.title = source.last_error || (source.hidden ? `${source.name} (hidden)` : source.name);
+
+    const count = document.createElement("span");
+    count.className = "feed-source-count";
+    count.textContent = fmtNumber(source.item_count);
+
+    button.append(dot, name);
+    if (source.hidden) {
+      const hidden = document.createElement("span");
+      hidden.className = "feed-source-hidden";
+      hidden.textContent = "hidden";
+      button.append(hidden);
+    }
+    if (source.needs_attention) {
+      const attention = document.createElement("span");
+      attention.className = "feed-attention";
+      attention.textContent = "!";
+      attention.title = source.last_error || "Needs attention";
+      button.append(attention);
+    }
+    button.append(count);
+    button.setAttribute("aria-haspopup", "menu");
+    let pressTimer = null;
+    let pressOrigin = null;
+    let longPressed = false;
+    const cancelPress = () => {
+      window.clearTimeout(pressTimer);
+      pressTimer = null;
+      pressOrigin = null;
+    };
+    button.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      openSourceMenu(source, event.clientX, event.clientY, button);
+    });
+    button.addEventListener("pointerdown", (event) => {
+      if (event.pointerType !== "touch") return;
+      cancelPress();
+      longPressed = false;
+      pressOrigin = { x: event.clientX, y: event.clientY };
+      pressTimer = window.setTimeout(() => {
+        longPressed = true;
+        openSourceMenu(source, event.clientX, event.clientY, button);
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          // Vibration is optional in sandboxed frames.
+        }
+        cancelPress();
+      }, 550);
+    });
+    button.addEventListener("pointermove", (event) => {
+      if (!pressOrigin) return;
+      if (
+        Math.abs(event.clientX - pressOrigin.x) > 10 ||
+        Math.abs(event.clientY - pressOrigin.y) > 10
+      ) {
+        cancelPress();
+      }
+    });
+    button.addEventListener("pointerup", cancelPress);
+    button.addEventListener("pointercancel", cancelPress);
+    button.addEventListener("keydown", (event) => {
+      if (
+        event.key === "ContextMenu" ||
+        (event.shiftKey && event.key === "F10")
+      ) {
+        event.preventDefault();
+        const rect = button.getBoundingClientRect();
+        openSourceMenu(source, rect.left, rect.bottom + 4, button);
+      }
+    });
+    button.addEventListener("click", (event) => {
+      if (longPressed) {
+        longPressed = false;
+        event.preventDefault();
+        return;
+      }
+      if (state.selected) closeReader();
+      state.source = state.source === source.id ? null : source.id;
+      state.channel = "all";
+      state.search = "";
+      const search = $("feed-search");
+      if (search) search.value = "";
+      updateHeader();
+      closeRail();
+      loadItems({ reset: true });
+    });
+    return button;
+  };
+
   const renderSources = () => {
     const list = $("feed-source-list");
     if (!list) return;
-    if (!state.sources.length) {
+    if (!state.sources.length && !state.folders.length) {
       const empty = document.createElement("p");
       empty.className = "small muted feed-rail-empty";
       empty.textContent = "No sources yet.";
       list.replaceChildren(empty);
       return;
     }
+    const knownFolders = new Set(state.folders.map((folder) => folder.id));
     const visibleSources = state.sources.filter(
       (source) => !source.hidden || state.showHiddenSources
     );
-    if (!visibleSources.length) {
+    if (!visibleSources.length && !state.folders.length) {
       const empty = document.createElement("p");
       empty.className = "small muted feed-rail-empty";
       empty.textContent =
@@ -541,114 +778,62 @@
       list.replaceChildren(empty);
       return;
     }
-    const nodes = visibleSources.map((source) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "feed-source-row";
-      button.dataset.source = source.id;
-      button.dataset.kind = source.kind;
-      button.dataset.error = String(Boolean(source.last_error));
-      button.dataset.attention = String(Boolean(source.needs_attention));
-      button.dataset.hidden = String(Boolean(source.hidden));
-      button.dataset.active = String(source.id === state.source);
 
-      const dot = document.createElement("span");
-      dot.className = "feed-source-dot";
-      dot.setAttribute("aria-hidden", "true");
+    const buildFolders = (parentId, depth) => {
+      const folders = state.folders
+        .filter((folder) => (folder.parent_id || null) === parentId)
+        .sort((left, right) => left.name.localeCompare(right.name));
+      return folders.flatMap((folder) => {
+        const collapsed = state.collapsedFolders.has(folder.id);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-folder-row";
+        button.dataset.folder = folder.id;
+        button.dataset.depth = String(depth);
+        button.setAttribute("aria-expanded", String(!collapsed));
 
-      const name = document.createElement("span");
-      name.className = "feed-source-name";
-      name.textContent = source.name;
-      name.title = source.last_error || (source.hidden ? `${source.name} (hidden)` : source.name);
-
-      const count = document.createElement("span");
-      count.className = "feed-source-count";
-      count.textContent = fmtNumber(source.unread_count);
-
-      button.append(dot, name);
-      if (source.hidden) {
-        const hidden = document.createElement("span");
-        hidden.className = "feed-source-hidden";
-        hidden.textContent = "hidden";
-        button.append(hidden);
-      }
-      if (source.needs_attention) {
-        const attention = document.createElement("span");
-        attention.className = "feed-attention";
-        attention.textContent = "!";
-        attention.title = source.last_error || "Needs attention";
-        button.append(attention);
-      }
-      button.append(count);
-      button.setAttribute("aria-haspopup", "menu");
-      let pressTimer = null;
-      let pressOrigin = null;
-      let longPressed = false;
-      const cancelPress = () => {
-        window.clearTimeout(pressTimer);
-        pressTimer = null;
-        pressOrigin = null;
-      };
-      button.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        openSourceMenu(source, event.clientX, event.clientY, button);
-      });
-      button.addEventListener("pointerdown", (event) => {
-        if (event.pointerType !== "touch") return;
-        cancelPress();
-        longPressed = false;
-        pressOrigin = { x: event.clientX, y: event.clientY };
-        pressTimer = window.setTimeout(() => {
-          longPressed = true;
-          openSourceMenu(source, event.clientX, event.clientY, button);
-          try {
-            navigator.vibrate?.(10);
-          } catch {
-            // Vibration is optional in sandboxed frames.
+        const chevron = document.createElement("span");
+        chevron.className = "feed-folder-chevron";
+        chevron.textContent = "›";
+        chevron.setAttribute("aria-hidden", "true");
+        const name = document.createElement("span");
+        name.className = "feed-folder-name";
+        name.textContent = folder.name;
+        const count = document.createElement("span");
+        count.className = "feed-folder-count";
+        count.textContent = fmtNumber(folderSourceCount(folder.id, visibleSources));
+        button.append(chevron, name, count);
+        button.addEventListener("click", () => {
+          if (state.collapsedFolders.has(folder.id)) {
+            state.collapsedFolders.delete(folder.id);
+          } else {
+            state.collapsedFolders.add(folder.id);
           }
-          cancelPress();
-        }, 550);
+          saveCollapsedFolders();
+          renderSources();
+        });
+
+        const children = document.createElement("div");
+        children.className = "feed-folder-children";
+        children.hidden = collapsed;
+        children.append(
+          ...visibleSources
+            .filter((source) => source.folder_id === folder.id)
+            .map(renderSourceRow),
+          ...buildFolders(folder.id, depth + 1)
+        );
+        return [button, children];
       });
-      button.addEventListener("pointermove", (event) => {
-        if (!pressOrigin) return;
-        if (
-          Math.abs(event.clientX - pressOrigin.x) > 10 ||
-          Math.abs(event.clientY - pressOrigin.y) > 10
-        ) {
-          cancelPress();
-        }
-      });
-      button.addEventListener("pointerup", cancelPress);
-      button.addEventListener("pointercancel", cancelPress);
-      button.addEventListener("keydown", (event) => {
-        if (
-          event.key === "ContextMenu" ||
-          (event.shiftKey && event.key === "F10")
-        ) {
-          event.preventDefault();
-          const rect = button.getBoundingClientRect();
-          openSourceMenu(source, rect.left, rect.bottom + 4, button);
-        }
-      });
-      button.addEventListener("click", (event) => {
-        if (longPressed) {
-          longPressed = false;
-          event.preventDefault();
-          return;
-        }
-        if (state.selected) closeReader();
-        state.source = state.source === source.id ? null : source.id;
-        state.channel = "all";
-        state.search = "";
-        const search = $("feed-search");
-        if (search) search.value = "";
-        updateHeader();
-        closeRail();
-        loadItems({ reset: true });
-      });
-      return button;
-    });
-    list.replaceChildren(...nodes);
+    };
+
+    list.replaceChildren(
+      ...buildFolders(null, 0),
+      ...visibleSources
+        .filter(
+          (source) => !source.folder_id || !knownFolders.has(source.folder_id)
+        )
+        .map(renderSourceRow)
+    );
   };
 
   const renderList = () => {
@@ -720,7 +905,6 @@
       button.type = "button";
       button.className = "feed-item";
       button.dataset.id = item.id;
-      button.dataset.unread = String(!item.state.read);
       if (index === state.activeIndex) button.classList.add("is-active");
 
       const body = document.createElement("div");
@@ -907,27 +1091,7 @@
     const source = state.sources.find((entry) => entry.id === sourceId);
     const row = document.querySelector(`.feed-source-row[data-source="${sourceId}"]`);
     const count = row?.querySelector(".feed-source-count");
-    if (source && count) count.textContent = fmtNumber(source.unread_count);
-  };
-
-  const adjustUnreadCounts = (item, delta) => {
-    if (!item || !delta) return;
-    state.counts.unread = Math.max(0, (state.counts.unread || 0) + delta);
-    const active = channelMeta();
-    if (active && active.id !== "saved") {
-      active.unread_count = Math.max(0, (active.unread_count || 0) + delta);
-    }
-    const source = state.sources.find((entry) => entry.id === item.source_id);
-    if (source) {
-      source.unread_count = Math.max(0, (source.unread_count || 0) + delta);
-      updateSourceCount(source.id);
-    }
-    if (state.status?.storage) {
-      state.status.storage.unread = Math.max(
-        0,
-        (state.status.storage.unread || 0) + delta
-      );
-    }
+    if (source && count) count.textContent = fmtNumber(source.item_count);
   };
 
   const adjustSavedCount = (delta) => {
@@ -935,7 +1099,6 @@
     const savedChannel = channelMeta("saved");
     if (savedChannel) {
       savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) + delta);
-      savedChannel.unread_count = savedChannel.total_count;
     }
     if (state.status?.storage) {
       state.status.storage.saved = Math.max(
@@ -948,35 +1111,20 @@
   const adjustRemovedCounts = (item) => {
     if (!item) return;
     state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
-    if (!item.state?.read) {
-      state.counts.unread = Math.max(0, (state.counts.unread || 0) - 1);
-    }
     const active = channelMeta();
     if (active) {
       active.total_count = Math.max(0, (active.total_count || 0) - 1);
-      if (active.id === "saved") {
-        active.unread_count = active.total_count;
-      } else if (!item.state?.read) {
-        active.unread_count = Math.max(0, (active.unread_count || 0) - 1);
-      }
     }
     if (item.state?.saved && active?.id !== "saved") {
       const savedChannel = channelMeta("saved");
       if (savedChannel) {
         savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) - 1);
-        savedChannel.unread_count = savedChannel.total_count;
       }
     }
     const source = state.sources.find((entry) => entry.id === item.source_id);
-    if (source && !item.state?.read) {
-      source.unread_count = Math.max(0, (source.unread_count || 0) - 1);
+    if (source) {
+      source.item_count = Math.max(0, (source.item_count || 0) - 1);
       updateSourceCount(source.id);
-    }
-    if (state.status?.storage && !item.state?.read) {
-      state.status.storage.unread = Math.max(
-        0,
-        (state.status.storage.unread || 0) - 1
-      );
     }
   };
 
@@ -989,9 +1137,6 @@
     if (state.selected?.id === id) {
       state.selected.state = { ...state.selected.state, ...patch };
       renderReaderActions(state.selected);
-    }
-    if (before && patch.read !== undefined && patch.read !== before.read) {
-      adjustUnreadCounts(item, patch.read ? -1 : 1);
     }
     if (before && patch.saved !== undefined && patch.saved !== before.saved) {
       adjustSavedCount(patch.saved ? 1 : -1);
@@ -1034,9 +1179,6 @@
         if (state.channel === "saved" && !next) {
           state.items = state.items.filter((entry) => entry.id !== id);
           state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
-          if (!item?.state?.read) {
-            state.counts.unread = Math.max(0, (state.counts.unread || 0) - 1);
-          }
           if (state.selected?.id === id) closeReader();
           renderList();
           updateCounts();
@@ -1197,8 +1339,6 @@
       save.textContent = detail.state?.saved ? "Unsave" : "Save";
       save.dataset.on = String(Boolean(detail.state?.saved));
     }
-    const read = $("feed-reader-read");
-    if (read) read.textContent = detail.state?.read ? "Mark unread" : "Mark read";
   };
 
   const decorateReaderHtml = (host, html, baseHref = null) => {
@@ -1496,41 +1636,6 @@
     }
   };
 
-  const markAllRead = async () => {
-    const unread = Number(state.counts?.unread) || 0;
-    if (!unread) {
-      showToast("No unread items in this view");
-      return;
-    }
-    const scope = state.search ? "this search" : channelTitle();
-    const confirmed = await showConfirm({
-      title: "Mark all read?",
-      message: `Mark ${fmtNumber(unread)} unread item${
-        unread === 1 ? "" : "s"
-      } in ${scope} as read?`,
-      confirmLabel: "Mark read",
-    });
-    if (!confirmed) return;
-    try {
-      const result = await api("POST", "/api/v1/items/read-all", {
-        channel: state.channel,
-        source: state.source || undefined,
-        q: state.search || undefined,
-        include_hidden_sources: state.showHiddenSources,
-      });
-      if (state.selected) closeReader();
-      await Promise.all([
-        loadSources(),
-        loadChannels(),
-        loadItems({ reset: true }),
-        loadStatus(),
-      ]);
-      showToast(`Marked ${fmtNumber(result?.marked ?? 0)} read`);
-    } catch (error) {
-      showToast(errorMessage(error), "bad");
-    }
-  };
-
   const populateKindSelect = () => {
     const select = $("feed-source-kind");
     if (!select || !state.meta) return;
@@ -1726,6 +1831,146 @@
     });
   };
 
+  const folderOptionRows = (excludeId = null) => {
+    const excluded = new Set();
+    if (excludeId) {
+      const mark = (id) => {
+        excluded.add(id);
+        state.folders
+          .filter((folder) => folder.parent_id === id)
+          .forEach((folder) => mark(folder.id));
+      };
+      mark(excludeId);
+    }
+    const rows = [];
+    const walk = (parentId, depth) => {
+      state.folders
+        .filter((folder) => (folder.parent_id || null) === parentId)
+        .sort((left, right) => left.name.localeCompare(right.name))
+        .forEach((folder) => {
+          if (!excluded.has(folder.id)) {
+            rows.push({
+              id: folder.id,
+              label: `${"\u00a0".repeat(depth * 2)}${folder.name}`,
+            });
+          }
+          walk(folder.id, depth + 1);
+        });
+    };
+    walk(null, 0);
+    return rows;
+  };
+
+  const fillFolderSelect = (
+    select,
+    selected,
+    excludeId = null,
+    rootLabel = "Top level"
+  ) => {
+    if (!select) return;
+    const root = document.createElement("option");
+    root.value = "";
+    root.textContent = rootLabel;
+    select.replaceChildren(
+      root,
+      ...folderOptionRows(excludeId).map((folder) => {
+        const option = document.createElement("option");
+        option.value = folder.id;
+        option.textContent = folder.label;
+        return option;
+      })
+    );
+    select.value = selected || "";
+  };
+
+  const openFolderModal = (folder = null) => {
+    rememberModalFocus();
+    state.editFolderId = folder?.id || null;
+    setText("feed-folder-modal-eyebrow", folder ? "Edit folder" : "New folder");
+    setText("feed-folder-modal-title", folder ? folder.name : "Add folder");
+    const name = $("feed-folder-name");
+    if (name) name.value = folder?.name || "";
+    fillFolderSelect(
+      $("feed-folder-parent"),
+      folder?.parent_id || "",
+      folder?.id || null
+    );
+    const remove = $("feed-folder-delete");
+    if (remove) remove.hidden = !folder;
+    const status = $("feed-folder-status");
+    if (status) {
+      status.textContent = "";
+      status.dataset.tone = "";
+    }
+    const modal = $("feed-folder-modal");
+    if (modal) modal.hidden = false;
+    name?.focus();
+  };
+
+  const saveFolder = async (event) => {
+    event.preventDefault();
+    const name = String($("feed-folder-name")?.value || "").trim();
+    const status = $("feed-folder-status");
+    if (!name) {
+      if (status) {
+        status.textContent = "A folder name is required.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
+    const parent = $("feed-folder-parent")?.value || "";
+    const body = { name, parent_id: parent };
+    try {
+      if (status) {
+        status.textContent = "Saving…";
+        status.dataset.tone = "";
+      }
+      if (state.editFolderId) {
+        await api(
+          "PATCH",
+          `/api/v1/folders/${encodeURIComponent(state.editFolderId)}`,
+          body
+        );
+      } else {
+        await api("POST", "/api/v1/folders", body);
+      }
+      closeModal("feed-folder-modal");
+      if (!state.sourcesExpanded) {
+        state.sourcesExpanded = true;
+        saveSourcesExpanded();
+        applySourcesExpanded();
+      }
+      await loadSources();
+      showToast(state.editFolderId ? "Folder updated" : "Folder added");
+      state.editFolderId = null;
+    } catch (error) {
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+    }
+  };
+
+  const deleteFolder = async (id) => {
+    const folder = state.folders.find((entry) => entry.id === id);
+    if (!folder) return;
+    const confirmed = await showConfirm({
+      title: "Delete folder?",
+      message: `Delete the “${folder.name}” folder? Its sources and subfolders move up one level and are not deleted.`,
+      confirmLabel: "Delete folder",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api("DELETE", `/api/v1/folders/${encodeURIComponent(id)}`);
+      if (state.editFolderId === id) closeModal("feed-folder-modal");
+      await loadSources();
+      showToast("Folder deleted");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
   const openSourceModal = (source = null, { duplicate = false } = {}) => {
     rememberModalFocus();
     state.editSourceId = duplicate ? null : source?.id || null;
@@ -1771,6 +2016,12 @@
       }
       const labels = $("feed-source-labels");
       if (labels) labels.value = (source?.labels || []).join(", ");
+      fillFolderSelect(
+        $("feed-source-folder"),
+        source?.folder_id || "",
+        null,
+        "Top level"
+      );
       const enabled = $("feed-source-enabled");
       if (enabled) enabled.checked = source ? Boolean(source.enabled) : true;
       const hidden = $("feed-source-hidden");
@@ -1836,6 +2087,7 @@
       labels,
       enabled,
       hidden,
+      folder_id: $("feed-source-folder")?.value || "",
       interval_seconds: Math.max(60, Math.round((intervalMinutes || 15) * 60)),
     };
     if (name) body.name = name;
@@ -1850,6 +2102,11 @@
         await api("POST", "/api/v1/sources", body);
       }
       closeModal("feed-source-modal");
+      if (!state.sourcesExpanded) {
+        state.sourcesExpanded = true;
+        saveSourcesExpanded();
+        applySourcesExpanded();
+      }
       await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
       showToast(state.editSourceId ? "Source updated" : "Source added");
       state.editSourceId = null;
@@ -1926,10 +2183,12 @@
         const pieces = [
           source.kind,
           `${intervalMinutes}m`,
-          `${fmtNumber(source.unread_count)} unread / ${fmtNumber(source.item_count)} items`,
+          `${fmtNumber(source.item_count)} items`,
         ];
         if (!source.enabled) pieces.push("paused");
         if (source.hidden) pieces.push("hidden");
+        const path = folderPath(source.folder_id);
+        if (path) pieces.push(path);
         if (source.needs_attention) pieces.push("needs attention");
         if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
         if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
@@ -2144,6 +2403,7 @@
     const blurToggle = $("feed-blur-sensitive");
     if (blurToggle) blurToggle.checked = state.blurSensitiveThumbnails;
     renderManageSources();
+    renderManageFolders();
     renderManageChannels();
     renderRankStatus();
     updateMaintenanceDescription();
@@ -2240,7 +2500,7 @@
           filter: collectChannelFilter(),
           source_ids: channelSourceIds(),
         });
-        preview.textContent = `Preview: ${fmtNumber(counts.unread)} unread · ${fmtNumber(counts.total)} total`;
+        preview.textContent = `Preview: ${fmtNumber(counts.total)} items`;
       } catch (error) {
         preview.textContent = `Preview: ${errorMessage(error)}`;
       }
@@ -2395,6 +2655,71 @@
     }
   };
 
+  const renderManageFolders = () => {
+    const container = $("feed-manage-folders");
+    if (!container) return;
+    if (!state.folders.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted";
+      empty.textContent = "No folders yet. Folders are optional.";
+      container.replaceChildren(empty);
+      return;
+    }
+    const rows = [];
+    const walk = (parentId, depth) => {
+      state.folders
+        .filter((folder) => (folder.parent_id || null) === parentId)
+        .sort((left, right) => left.name.localeCompare(right.name))
+        .forEach((folder) => {
+          const row = document.createElement("div");
+          row.className = "feed-manage-folder";
+          row.style.paddingLeft = `${10 + depth * 18}px`;
+          const info = document.createElement("div");
+          const name = document.createElement("div");
+          name.className = "feed-manage-folder-name";
+          name.textContent = folder.name;
+          const meta = document.createElement("p");
+          meta.className = "feed-manage-folder-meta";
+          const count = folderSourceCount(folder.id, state.sources);
+          const subfolders = state.folders.filter(
+            (child) => child.parent_id === folder.id
+          ).length;
+          const pieces = [
+            `${fmtNumber(count)} source${count === 1 ? "" : "s"}`,
+          ];
+          if (subfolders) {
+            pieces.push(
+              `${fmtNumber(subfolders)} subfolder${subfolders === 1 ? "" : "s"}`
+            );
+          }
+          meta.textContent = pieces.join(" · ");
+          info.append(name, meta);
+
+          const actions = document.createElement("div");
+          actions.className = "feed-manage-folder-actions";
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.className = "button ghost";
+          edit.textContent = "Edit";
+          edit.addEventListener("click", () => {
+            closeModal("feed-manage-modal");
+            openFolderModal(folder);
+          });
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "button ghost";
+          remove.textContent = "Delete";
+          remove.addEventListener("click", () => deleteFolder(folder.id));
+          actions.append(edit, remove);
+          row.append(info, actions);
+          rows.push(row);
+          walk(folder.id, depth + 1);
+        });
+    };
+    walk(null, 0);
+    container.replaceChildren(...rows);
+  };
+
   const renderManageChannels = () => {
     const container = $("feed-manage-channels");
     if (!container) return;
@@ -2424,7 +2749,7 @@
               ? "recommended"
               : "newest",
           channel.enabled === false ? "paused" : "enabled",
-          `${fmtNumber(channel.unread_count)} unread / ${fmtNumber(channel.total_count)} items`,
+          `${fmtNumber(channel.total_count)} items`,
         ];
         if (channel.hidden) pieces.push("hidden");
         if (channel.source_ids?.length) {
@@ -2564,6 +2889,62 @@
   const READER_WIDTH_KEY = "feed.reader_width";
   const SHOW_HIDDEN_SOURCES_KEY = "feed.show_hidden_sources";
   const BLUR_SENSITIVE_KEY = "feed.blur_sensitive_thumbnails";
+  const SOURCES_EXPANDED_KEY = "feed.sources_expanded";
+  const COLLAPSED_FOLDERS_KEY = "feed.collapsed_folders";
+
+  const applySourcesExpanded = () => {
+    const section = $("feed-source-section");
+    const list = $("feed-source-list");
+    const toggle = $("feed-sources-toggle");
+    const app = $("feed-app");
+    if (section) section.dataset.collapsed = String(!state.sourcesExpanded);
+    if (list) list.hidden = !state.sourcesExpanded;
+    if (toggle) toggle.setAttribute("aria-expanded", String(state.sourcesExpanded));
+    if (app) app.dataset.sourcesExpanded = String(state.sourcesExpanded);
+  };
+
+  const saveSourcesExpanded = () => {
+    window.orqella
+      .call("storage.set", {
+        key: SOURCES_EXPANDED_KEY,
+        value: state.sourcesExpanded,
+      })
+      .catch(() => {});
+  };
+
+  const loadSourcesExpanded = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", {
+        key: SOURCES_EXPANDED_KEY,
+      });
+      state.sourcesExpanded = value === true;
+    } catch {
+      state.sourcesExpanded = false;
+    }
+    applySourcesExpanded();
+  };
+
+  const saveCollapsedFolders = () => {
+    window.orqella
+      .call("storage.set", {
+        key: COLLAPSED_FOLDERS_KEY,
+        value: [...state.collapsedFolders],
+      })
+      .catch(() => {});
+  };
+
+  const loadCollapsedFolders = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", {
+        key: COLLAPSED_FOLDERS_KEY,
+      });
+      state.collapsedFolders = new Set(
+        Array.isArray(value) ? value.filter((id) => typeof id === "string") : []
+      );
+    } catch {
+      state.collapsedFolders = new Set();
+    }
+  };
 
   const saveShowHiddenSources = () => {
     window.orqella
@@ -2695,6 +3076,14 @@
     });
 
     $("feed-add-source")?.addEventListener("click", () => openSourceModal());
+    $("feed-manage-add-folder")?.addEventListener("click", () => {
+      closeModal("feed-manage-modal");
+      openFolderModal();
+    });
+    $("feed-folder-form")?.addEventListener("submit", saveFolder);
+    $("feed-folder-delete")?.addEventListener("click", () => {
+      if (state.editFolderId) deleteFolder(state.editFolderId);
+    });
     $("feed-manage")?.addEventListener("click", openManage);
     $("feed-empty-add")?.addEventListener("click", () => openSourceModal());
     $("feed-empty-manage")?.addEventListener("click", openManage);
@@ -2708,7 +3097,6 @@
     });
     $("feed-refresh")?.addEventListener("click", refreshAll);
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
-    $("feed-mark-all-read")?.addEventListener("click", markAllRead);
     $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
     $("feed-show-hidden-sources")?.addEventListener("change", async (event) => {
       state.showHiddenSources = Boolean(event.target.checked);
@@ -2747,6 +3135,17 @@
       const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
       if (source) refreshSourceOnly(source);
       else closeSourceMenu();
+    });
+    $("feed-source-menu-add")?.addEventListener("pointerenter", () => {
+      setSourceSubmenu(true);
+    });
+    $("feed-source-menu-add")?.addEventListener("click", () => {
+      setSourceSubmenu(true);
+    });
+    $("feed-sources-toggle")?.addEventListener("click", () => {
+      state.sourcesExpanded = !state.sourcesExpanded;
+      saveSourcesExpanded();
+      applySourcesExpanded();
     });
     document.addEventListener("pointerdown", (event) => {
       const menu = $("feed-source-menu");
@@ -2790,9 +3189,6 @@
     $("feed-reader-close")?.addEventListener("click", closeReader);
     $("feed-reader-save")?.addEventListener("click", () => {
       if (state.selected) toggleSaved(state.selected.id);
-    });
-    $("feed-reader-read")?.addEventListener("click", () => {
-      if (state.selected) markRead(state.selected.id, !state.selected.state?.read);
     });
     $("feed-reader-hide")?.addEventListener("click", () => {
       if (state.selected) hideItem(state.selected.id);
@@ -2950,9 +3346,6 @@
       } else if (event.key === "s") {
         const item = selectedOrActive();
         if (item) toggleSaved(item.id);
-      } else if (event.key === "m") {
-        const item = selectedOrActive();
-        if (item) markRead(item.id, !item.state?.read);
       } else if (event.key === "h") {
         const item = selectedOrActive();
         if (item) hideItem(item.id);
@@ -2992,6 +3385,8 @@
         loadReaderWidth(),
         loadShowHiddenSources(),
         loadBlurSensitive(),
+        loadSourcesExpanded(),
+        loadCollapsedFolders(),
       ]);
       await Promise.all([loadSources(), loadStatus()]);
       await loadChannels();

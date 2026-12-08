@@ -33,7 +33,7 @@ Add one artifact per platform to `module.toml`:
 ```toml
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/orqella-feed/releases/download/v0.8.16/feed-server-linux-x86_64"
+url = "https://github.com/orqella/orqella-feed/releases/download/v0.9.0/feed-server-linux-x86_64"
 sha256 = "..."
 ```
 

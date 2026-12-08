@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.16. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.9.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -110,6 +110,9 @@ are excluded from every channel, search, and count. Enabling **Show hidden
 sources, channels, and their items** reveals the row and includes those items
 everywhere until the toggle is turned off. The source editor exposes the hidden toggle,
 and the source manager can duplicate a source into a prefilled add form.
+Sources may also sit in nested folders. A folder is purely organizational:
+membership never changes which items a source contributes, and deleting a
+folder re-homes its sources and child folders one level up.
 
 ### 3.2 Items
 
@@ -326,6 +329,15 @@ CREATE TABLE channels (
   position    INTEGER NOT NULL DEFAULT 0,
   enabled     INTEGER NOT NULL DEFAULT 1,
   hidden      INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE folders (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  parent_id   TEXT REFERENCES folders(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -583,7 +595,11 @@ known items and stops.
 | GitHub | 60 min | Atom feeds; conditional GET |
 
 Adapters can declare a higher minimum; the scheduler never goes below it. The
-UI shows the effective interval and the next run.
+UI shows the effective interval and the next run. Independently of that
+per-source interval, the scheduler spaces requests to the same host by 750 ms
+(2 s for manual refresh and backfill) and groups common `www`/mobile prefixes
+into one bucket. Fifty YouTube channels therefore refresh as a polite series
+rather than a burst.
 
 ## 7. Source adapters
 
@@ -774,6 +790,10 @@ Responses are JSON; errors use:
 | POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
 | POST | `/api/v1/sources/:id/backfill` | Fetch one older upstream page |
 | POST | `/api/v1/sources/test` | Validate a config without saving |
+| GET | `/api/v1/folders` | List source folders |
+| POST | `/api/v1/folders` | Create a source folder |
+| PATCH | `/api/v1/folders/:id` | Rename or move a source folder |
+| DELETE | `/api/v1/folders/:id` | Delete a folder, re-homing its contents |
 | GET | `/api/v1/channels` | Built-ins + user channels with counts and hidden flags |
 | POST | `/api/v1/channels` | Create a channel |
 | PATCH | `/api/v1/channels/:id` | Edit a channel |
@@ -795,7 +815,8 @@ Responses are JSON; errors use:
 - `source` — source UUID (repeatable or comma-separated).
 - `sort` — `recommended`, `new`, `top`. For You defaults to `recommended`
   when the recommendations setting is on.
-- `state` — `unread`, `saved`, `all` (default `unread` for reader views).
+- `state` — `unread`, `saved`, `all`. The API defaults to unread; the page
+  requests `all` because read/unread is no longer a visible mode.
 - `include_hidden_sources` — include items from sources marked hidden. The UI
   sends this while **Show hidden sources, channels, and their items** is
   enabled.
@@ -883,8 +904,8 @@ Desktop:
 Mobile: one column. The navigation rail is a full-height sheet; Channels and
 Sources each scroll inside their own bounded area so a long channel list cannot
 overlap the source list. The list is primary; the reader opens as a full-screen
-sheet. The overview card uses the same API and shows the top three unread For
-You items plus counts.
+sheet. The overview card uses the same API and shows the three latest For You
+items plus source, item, and saved counts.
 
 ### 10.2 Interactions
 
@@ -948,6 +969,10 @@ You items plus counts.
 - Edit source: same form; changing the interval or config resets backoff.
 - Source health: last success, last error, next fetch, item count, a manual
   refresh, and an "Older" action for backfill-capable kinds.
+- Source folders are optional nested groups. The source editor chooses a
+  folder; Settings creates, renames, moves, and deletes folders. The rail
+  starts with Sources collapsed and remembers the rail and folder expansion
+  states.
 - Delete source: confirmation explains that its items are deleted; saved items
   from that source are also deleted (there is no cross-source copy).
 
@@ -957,13 +982,12 @@ You items plus counts.
 - A channel editor exposes an **All enabled sources** toggle, source
   membership, labels, include/exclude tags and keywords, authors, domains,
   languages, media-only, max age, and sort.
-- A live preview count ("42 unread") is computed before saving. With the
+- A live preview count ("42 items") is computed before saving. With the
   all-sources toggle off and no sources checked, the preview is zero and the
   saved channel stays empty.
 - Built-in **Today** is the last 24 hours with the recommended sort.
-- **Mark all read** applies the active channel, source, or search filter after
-  confirmation. Destructive actions use the in-page confirmation dialog
-  because sandboxed module iframes do not expose native `confirm()`.
+- Destructive actions use the in-page confirmation dialog because sandboxed
+  module iframes do not expose native `confirm()`.
 - Hiding is a reversible per-item state, not a folder or deletion. A hidden
   item stays in `items`, keeps its read/saved state, is excluded from every
   channel/count, and is listed in **Sources → Hidden items** (latest 100) for
@@ -987,6 +1011,12 @@ You items plus counts.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.
+- The source context menu offers **Add to channel**. It lists custom channels,
+  disables ones that already include the source (or already cover all
+  sources), and updates the chosen channel's membership without opening the
+  channel editor.
+- The rail shows channel and source totals, not unread counts. Read state is
+  kept for ranking but has no visible controls or bulk actions.
 
 ### 10.5 Empty, error, and offline states
 
@@ -995,7 +1025,7 @@ You items plus counts.
   Settings path and a Retry button. The page must not be blank.
 - Source failing: the list still renders cached items; the source health panel
   explains the failure.
-- No unread items: show a calm empty state with a "Show read" action.
+- No items in a view: show a calm empty state with a refresh or channel hint.
 - Narrow screen: no horizontal scrolling; the reader is a sheet; long titles
   wrap.
 

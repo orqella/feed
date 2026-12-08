@@ -31,13 +31,16 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service.
-- **Builds views, not folders.** Channels combine source membership with
-  labels, tags, keywords, authors, domains, languages, media-only filters, and
-  maximum age. Built-ins cover a ranked feed, the last 24 hours, everything,
-  and saved items.
+- **Separates views from organization.** Channels combine source membership
+  with labels, tags, keywords, authors, domains, languages, media-only filters,
+  and maximum age. Nested source folders keep the rail navigable without
+  changing item membership. Built-ins cover a ranked feed, the last 24 hours,
+  everything, and saved items.
 - **Explains its ranking.** Freshness, engagement, channel fit, affinity, and
   seen/read penalties are broken down in **Why this?**. An optional local
-  logistic layer learns from saves, hides, more/less-like, and dwell.
+  logistic layer learns from saves, hides, more/less-like, and dwell. Read
+  state is tracked only as an internal ranking signal; there are no unread
+  counts or mailbox-style bulk actions.
 - **Reads the article when asked.** Reader mode extracts the page through the
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
@@ -60,10 +63,12 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
 The built-in adapters are anonymous-first. A source can be tested before it is
-saved, paused without deleting its items, hidden as a whole, duplicated into a
-new prefilled source, or refreshed individually from its context menu. Hidden
-sources, hidden custom channels, and hidden-source content can be revealed
-temporarily with **Show hidden sources, channels, and their items**;
+saved, paused without deleting its items, hidden as a whole, placed in a nested
+folder, duplicated into a new prefilled source, or refreshed individually from
+its context menu. Requests to the same site are spaced automatically across
+sources, so adding many channels from one service does not create a burst.
+Hidden sources, hidden custom channels, and hidden-source content can be
+revealed temporarily with **Show hidden sources, channels, and their items**;
 individually hidden items stay hidden.
 
 For the per-endpoint research notes, quotas, and caveats, see
@@ -76,7 +81,9 @@ A channel is a saved view, not a folder. The built-ins are **For You**,
 **Today**, **All**, and **Saved**. User channels add source membership and any
 combination of labels, include/exclude tags and keywords, authors, domains,
 languages, media-only, and maximum age. A custom channel can be hidden from
-the rail without deleting its rules or membership.
+the rail without deleting its rules or membership. Right-click or long-press a
+source to add it to a channel; the page switches to that channel and refreshes
+it. The Sources rail starts collapsed and expands into the folder tree.
 
 For You and channels with the **Recommended** sort use a local score:
 freshness, engagement, channel fit, source/kind/tag/author/domain affinity, and

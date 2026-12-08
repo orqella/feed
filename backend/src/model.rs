@@ -15,6 +15,7 @@ pub struct SourceRow {
     pub labels_json: String,
     pub enabled: i64,
     pub hidden: i64,
+    pub folder_id: Option<String>,
     pub interval_seconds: i64,
     pub next_fetch_at: Option<String>,
     pub etag: Option<String>,
@@ -171,6 +172,7 @@ pub struct SourceView {
     pub labels: Vec<String>,
     pub enabled: bool,
     pub hidden: bool,
+    pub folder_id: Option<String>,
     pub interval_seconds: i64,
     pub next_fetch_at: Option<String>,
     pub last_fetch_at: Option<String>,
@@ -327,6 +329,16 @@ impl ChannelRow {
     pub fn hidden(&self) -> bool {
         self.hidden != 0
     }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FolderRow {
+    pub id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

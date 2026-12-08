@@ -2,6 +2,23 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.9.0
+
+- Add nested source folders. Assign a source in its editor; create, rename,
+  move, and delete folders in Settings. Deleting a folder re-homes its sources
+  and subfolders one level up instead of deleting them.
+- Collapse the Sources rail by default so channels get the space. The rail and
+  folder expansion states persist per install.
+- Add **Add to channel** to the source context menu. Choosing a channel adds
+  the source, switches to that channel, and refreshes its items immediately.
+- Space requests to the same site across sources: 750 ms for scheduled runs
+  and 2 s for manual/backfill requests, instead of treating each source's full
+  refresh interval as a host-wide gap. Common `www`/mobile prefixes share a
+  bucket, so many channels from one service refresh politely.
+- Hide the mailbox-style read/unread interface: no unread counts, Mark all
+  read, Mark read, or read dimming. Read state remains an internal ranking
+  signal, and the overview shows the latest items and total counts.
+
 ## 0.8.16
 
 - Make custom channels hideable. A hidden channel leaves the rail without

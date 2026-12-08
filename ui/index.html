@@ -10,7 +10,7 @@
 </head>
 <body>
   <a class="feed-skip" href="#feed-list">Skip to items</a>
-  <div class="feed-app" id="feed-app">
+  <div class="feed-app" id="feed-app" data-sources-expanded="false">
     <aside class="feed-rail" id="feed-rail" aria-label="Feed navigation">
       <div class="feed-brand">
         <img src="icon.svg" alt="" class="feed-brand-icon">
@@ -39,12 +39,16 @@
         </nav>
       </div>
 
-      <div class="feed-rail-section">
+      <div class="feed-rail-section feed-source-section" id="feed-source-section" data-collapsed="true">
         <div class="row spread feed-rail-heading">
-          <p class="eyebrow">Sources</p>
+          <button class="feed-rail-toggle" type="button" id="feed-sources-toggle" aria-expanded="false" aria-controls="feed-source-list">
+            <span class="feed-rail-chevron" aria-hidden="true">›</span>
+            <span class="eyebrow">Sources</span>
+            <span class="feed-rail-count" id="feed-sources-count">0</span>
+          </button>
           <button class="icon-button" type="button" id="feed-add-source" aria-label="Add source">+</button>
         </div>
-        <div class="feed-source-list" id="feed-source-list">
+        <div class="feed-source-list" id="feed-source-list" hidden>
           <p class="small muted feed-rail-empty">No sources yet.</p>
         </div>
       </div>
@@ -69,8 +73,7 @@
         </div>
         <div class="feed-list-actions">
           <span class="chip" id="feed-mode-chip">Chronological</span>
-          <span class="chip" id="feed-unread-count">— unread</span>
-          <button class="button ghost" type="button" id="feed-mark-all-read">Mark all read</button>
+          <span class="chip" id="feed-item-count">— items</span>
           <button class="button ghost feed-mobile-only" type="button" id="feed-menu-toggle">Menu</button>
         </div>
       </header>
@@ -116,7 +119,6 @@
           <p class="small muted feed-reader-meta" id="feed-reader-meta"></p>
           <div class="row feed-reader-actions">
             <button class="button ghost" type="button" id="feed-reader-save">Save</button>
-            <button class="button ghost" type="button" id="feed-reader-read">Mark read</button>
             <button class="button ghost" type="button" id="feed-reader-hide">Hide</button>
             <button class="button ghost" type="button" id="feed-reader-more">More like this</button>
             <button class="button ghost" type="button" id="feed-reader-less">Less like this</button>
@@ -168,6 +170,10 @@
             <span>Labels <small class="muted">(comma-separated)</small></span>
             <input type="text" id="feed-source-labels" placeholder="ai, rust, news">
           </label>
+          <label class="field">
+            <span>Folder</span>
+            <select id="feed-source-folder"></select>
+          </label>
           <label class="feed-check">
             <input type="checkbox" id="feed-source-enabled" checked>
             <span>Enabled</span>
@@ -202,11 +208,21 @@
       <div class="row spread feed-manage-toolbar">
         <div class="row">
           <button class="button" type="button" id="feed-manage-add">Add source</button>
+          <button class="button ghost" type="button" id="feed-manage-add-folder">New folder</button>
           <button class="button ghost" type="button" id="feed-manage-refresh">Refresh all</button>
         </div>
         <span class="small muted" id="feed-manage-status"></span>
       </div>
       <div class="feed-manage-sources" id="feed-manage-sources"></div>
+      <div class="feed-manage-section">
+        <div class="row spread">
+          <div>
+            <p class="eyebrow">Source folders</p>
+            <p class="small muted">Optional nested groups for the source rail. Deleting a folder moves its sources and subfolders up one level.</p>
+          </div>
+        </div>
+        <div class="feed-manage-folders" id="feed-manage-folders"></div>
+      </div>
       <div class="feed-manage-section">
         <div class="row spread">
           <div>
@@ -418,11 +434,48 @@
     </section>
   </div>
 
+  <div class="feed-modal-backdrop" id="feed-folder-modal" hidden>
+    <section class="feed-modal" role="dialog" aria-modal="true" aria-labelledby="feed-folder-modal-title">
+      <header class="row spread feed-modal-head">
+        <div>
+          <p class="eyebrow" id="feed-folder-modal-eyebrow">New folder</p>
+          <h2 id="feed-folder-modal-title">Add folder</h2>
+        </div>
+        <button class="icon-button" type="button" data-close="feed-folder-modal" aria-label="Close">×</button>
+      </header>
+      <form id="feed-folder-form" class="feed-form">
+        <div class="feed-form-body">
+          <label class="field">
+            <span>Name *</span>
+            <input type="text" id="feed-folder-name" maxlength="80" required placeholder="Video channels">
+          </label>
+          <label class="field">
+            <span>Parent folder</span>
+            <select id="feed-folder-parent"></select>
+          </label>
+          <p class="small feed-form-status" id="feed-folder-status" role="status"></p>
+        </div>
+        <div class="row spread feed-modal-actions">
+          <button class="button ghost" type="button" id="feed-folder-delete" hidden>Delete folder</button>
+          <div class="row">
+            <button class="button ghost" type="button" data-close="feed-folder-modal">Cancel</button>
+            <button class="button" type="submit" id="feed-folder-submit">Save folder</button>
+          </div>
+        </div>
+      </form>
+    </section>
+  </div>
+
   <div class="feed-source-menu" id="feed-source-menu" role="menu" hidden>
     <p class="feed-source-menu-name" id="feed-source-menu-name"></p>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-refresh">
       Refresh just this source
     </button>
+    <button class="feed-source-menu-item feed-source-menu-toggle" type="button" role="menuitem" id="feed-source-menu-add" aria-haspopup="true" aria-expanded="false" aria-controls="feed-source-menu-channels">
+      <span>Add to channel</span>
+      <span class="feed-source-menu-chevron" aria-hidden="true">›</span>
+    </button>
+    <div class="feed-source-submenu" id="feed-source-menu-channels" role="menu" hidden></div>
   </div>
 
   <div class="feed-modal-backdrop" id="feed-confirm-modal" hidden>

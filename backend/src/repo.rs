@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     model::{
-        AlsoOn, ChannelFilter, ChannelRow, Counts, ItemDetail, ItemListResponse, ItemStateView,
-        ItemSummary, Media, SourceRow, SourceView,
+        AlsoOn, ChannelFilter, ChannelRow, Counts, FolderRow, ItemDetail, ItemListResponse,
+        ItemStateView, ItemSummary, Media, SourceRow, SourceView,
     },
     normalize::{
         self, collapse_whitespace_preserving_paragraphs, html_to_text, now_rfc3339, snippet,
@@ -18,7 +18,7 @@ use crate::{
 };
 
 const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, hidden, \
-    interval_seconds, next_fetch_at, etag, last_modified, cursor_json, \
+    folder_id, interval_seconds, next_fetch_at, etag, last_modified, cursor_json, \
     backfill_cursor_json, last_fetch_at, last_success_at, last_error, last_error_kind, \
     consecutive_failures, created_at";
 
@@ -160,6 +160,7 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
         labels,
         enabled,
         hidden: source.hidden != 0,
+        folder_id: source.folder_id,
         interval_seconds: source.interval_seconds,
         next_fetch_at: source.next_fetch_at,
         last_fetch_at: source.last_fetch_at,
@@ -181,6 +182,7 @@ pub struct NewSource {
     pub labels: Vec<String>,
     pub enabled: bool,
     pub hidden: bool,
+    pub folder_id: Option<String>,
     pub interval_seconds: i64,
 }
 
@@ -191,9 +193,9 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     let labels_json = serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(
         "INSERT INTO sources
-         (id, kind, name, config_json, labels_json, enabled, hidden, interval_seconds,
+         (id, kind, name, config_json, labels_json, enabled, hidden, folder_id, interval_seconds,
           next_fetch_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&source.kind)
@@ -202,6 +204,7 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     .bind(labels_json)
     .bind(if source.enabled { 1i64 } else { 0i64 })
     .bind(if source.hidden { 1i64 } else { 0i64 })
+    .bind(&source.folder_id)
     .bind(source.interval_seconds)
     .bind(&now)
     .bind(&now)
@@ -258,6 +261,7 @@ pub struct SourceUpdate {
     pub labels: Vec<String>,
     pub enabled: bool,
     pub hidden: bool,
+    pub folder_id: Option<String>,
     pub interval_seconds: i64,
     pub reset_fetch_state: bool,
 }
@@ -273,9 +277,9 @@ pub async fn update_source(
     let result = if update.reset_fetch_state {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, interval_seconds = ?, next_fetch_at = ?, etag = NULL, last_modified = NULL,
-             cursor_json = NULL, backfill_cursor_json = NULL, last_error = NULL,
-             last_error_kind = NULL, consecutive_failures = 0, updated_at = ?
+             hidden = ?, folder_id = ?, interval_seconds = ?, next_fetch_at = ?, etag = NULL,
+             last_modified = NULL, cursor_json = NULL, backfill_cursor_json = NULL,
+             last_error = NULL, last_error_kind = NULL, consecutive_failures = 0, updated_at = ?
              WHERE id = ?",
         )
         .bind(&update.name)
@@ -283,6 +287,7 @@ pub async fn update_source(
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })
         .bind(if update.hidden { 1i64 } else { 0i64 })
+        .bind(&update.folder_id)
         .bind(update.interval_seconds)
         .bind(&now)
         .bind(&now)
@@ -292,13 +297,14 @@ pub async fn update_source(
     } else {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, interval_seconds = ?, updated_at = ? WHERE id = ?",
+             hidden = ?, folder_id = ?, interval_seconds = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&update.name)
         .bind(config_json)
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })
         .bind(if update.hidden { 1i64 } else { 0i64 })
+        .bind(&update.folder_id)
         .bind(update.interval_seconds)
         .bind(&now)
         .bind(id)
@@ -311,6 +317,124 @@ pub async fn update_source(
     }
     sqlx::query(BUMP_CONTENT_GENERATION).execute(pool).await?;
     get_source(pool, id).await
+}
+
+const FOLDER_COLUMNS: &str = "id, name, parent_id, position, created_at, updated_at";
+
+pub async fn list_folders(pool: &SqlitePool) -> sqlx::Result<Vec<FolderRow>> {
+    let sql =
+        format!("SELECT {FOLDER_COLUMNS} FROM folders ORDER BY position, lower(name), created_at");
+    sqlx::query_as::<_, FolderRow>(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn get_folder(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<FolderRow>> {
+    let sql = format!("SELECT {FOLDER_COLUMNS} FROM folders WHERE id = ?");
+    sqlx::query_as::<_, FolderRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn create_folder(
+    pool: &SqlitePool,
+    name: &str,
+    parent_id: Option<&str>,
+) -> sqlx::Result<FolderRow> {
+    let now = now_rfc3339();
+    let id = new_id();
+    let position: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position), 0) + 1 FROM folders WHERE parent_id IS ?",
+    )
+    .bind(parent_id)
+    .fetch_one(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO folders (id, name, parent_id, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(parent_id)
+    .bind(position)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    get_folder(pool, &id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+pub async fn update_folder(
+    pool: &SqlitePool,
+    id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+) -> sqlx::Result<Option<FolderRow>> {
+    let result =
+        sqlx::query("UPDATE folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(parent_id)
+            .bind(now_rfc3339())
+            .bind(id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_folder(pool, id).await
+}
+
+/// Delete one folder and move its child folders and sources up one level.
+pub async fn delete_folder(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let Some(folder) = get_folder(pool, id).await? else {
+        return Ok(false);
+    };
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("UPDATE folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?")
+        .bind(&folder.parent_id)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE sources SET folder_id = ?, updated_at = ? WHERE folder_id = ?")
+        .bind(&folder.parent_id)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let result = sqlx::query("DELETE FROM folders WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// True when `folder_id` is `ancestor_id` or lives below it.
+pub async fn folder_is_within(
+    pool: &SqlitePool,
+    folder_id: &str,
+    ancestor_id: &str,
+) -> sqlx::Result<bool> {
+    let mut current = Some(folder_id.to_string());
+    let mut seen = HashSet::new();
+    while let Some(id) = current {
+        if id == ancestor_id {
+            return Ok(true);
+        }
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        current =
+            sqlx::query_scalar::<_, Option<String>>("SELECT parent_id FROM folders WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(pool)
+                .await?
+                .flatten();
+    }
+    Ok(false)
 }
 
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
@@ -2235,6 +2359,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2249,6 +2374,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2372,6 +2498,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2386,6 +2513,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2598,6 +2726,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folders_nest_and_delete_moves_children_up() {
+        let pool = test_pool().await;
+        let root = create_folder(&pool, "Video", None).await.unwrap();
+        let child = create_folder(&pool, "YouTube", Some(&root.id))
+            .await
+            .unwrap();
+        let grandchild = create_folder(&pool, "Channels", Some(&child.id))
+            .await
+            .unwrap();
+        assert!(
+            folder_is_within(&pool, &grandchild.id, &root.id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !folder_is_within(&pool, &root.id, &grandchild.id)
+                .await
+                .unwrap()
+        );
+
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Channel".to_string(),
+                config: serde_json::json!({"url": "https://example.com/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                folder_id: Some(child.id.clone()),
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.folder_id.as_deref(), Some(child.id.as_str()));
+
+        assert!(delete_folder(&pool, &child.id).await.unwrap());
+        let source = get_source(&pool, &source.id).await.unwrap().unwrap();
+        assert_eq!(source.folder_id.as_deref(), Some(root.id.as_str()));
+        let moved = get_folder(&pool, &grandchild.id).await.unwrap().unwrap();
+        assert_eq!(moved.parent_id.as_deref(), Some(root.id.as_str()));
+
+        assert!(delete_folder(&pool, &root.id).await.unwrap());
+        let source = get_source(&pool, &source.id).await.unwrap().unwrap();
+        assert!(source.folder_id.is_none());
+        let moved = get_folder(&pool, &grandchild.id).await.unwrap().unwrap();
+        assert!(moved.parent_id.is_none());
+    }
+
+    #[tokio::test]
     async fn content_warnings_and_attention_survive_round_trip() {
         let pool = test_pool().await;
         let source = create_source(
@@ -2609,6 +2788,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2679,6 +2859,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2747,6 +2928,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2807,6 +2989,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2891,6 +3074,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -2931,6 +3115,7 @@ mod tests {
                 labels: source.labels(),
                 enabled: true,
                 hidden: true,
+                folder_id: None,
                 interval_seconds: source.interval_seconds,
                 reset_fetch_state: false,
             },
@@ -2977,6 +3162,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -3024,6 +3210,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )
@@ -3102,6 +3289,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )

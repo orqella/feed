@@ -39,7 +39,7 @@
     if (!items.length) {
       const empty = document.createElement("p");
       empty.className = "small muted feed-ov-empty";
-      empty.textContent = "No unread items yet. Add a source or refresh.";
+      empty.textContent = "No items yet. Add a source or refresh.";
       list.replaceChildren(empty);
       return;
     }
@@ -89,21 +89,21 @@
         }),
         window.orqella.call("backend.request", {
           method: "GET",
-          path: `/api/v1/items?channel=for-you&state=unread&sort=new&limit=3${visibility}`,
+          path: `/api/v1/items?channel=for-you&state=all&sort=new&limit=3${visibility}`,
         }),
       ]);
       const storage = status.storage || {};
       const sources = storage.sources ?? 0;
       setBadge(sources > 0 ? "Ready" : "Setup", sources > 0 ? "ok" : "wait");
       setText("feed-ov-sources", String(sources));
-      setText("feed-ov-unread", String(storage.unread ?? 0));
+      setText("feed-ov-items", String(storage.items ?? 0));
       setText("feed-ov-saved", String(storage.saved ?? 0));
       setText("feed-ov-note", storage.fts5 ? "FTS5 · local only" : "Local only");
       renderItems(Array.isArray(payload?.items) ? payload.items : []);
     } catch (error) {
       setBadge("Offline", "offline");
       setText("feed-ov-sources", "—");
-      setText("feed-ov-unread", "—");
+      setText("feed-ov-items", "—");
       setText("feed-ov-saved", "—");
       setText("feed-ov-note", /permission|backend/i.test(String(error?.message || error)) ? "Grant backend permission" : "Sidecar not running");
       const list = $("feed-ov-list");

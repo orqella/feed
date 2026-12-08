@@ -178,25 +178,14 @@ impl Ingestor {
             .get(&source.kind)
             .ok_or_else(|| IngestError::Other(format!("unknown source kind `{}`", source.kind)))?;
         let validated = adapter.validate(&source.config())?;
-        // A user-requested older page should not wait for the scheduled
-        // interval, but still leave a polite gap between upstream requests.
-        let minimum = if backfill {
-            Duration::from_secs(3)
-        } else if manual {
-            Duration::from_secs(5)
+        // Space requests to the same site regardless of how many sources are
+        // due. This is a request gap, not the per-source refresh interval.
+        let minimum = if manual || backfill {
+            Duration::from_secs(2)
         } else {
-            Duration::from_secs(adapter.min_interval_seconds().max(1))
+            Duration::from_millis(750)
         };
-        // Backfill and manual refresh have their own host buckets: a user
-        // click should not wait out the scheduled source interval.
-        let limiter_host = if backfill {
-            format!("{}#backfill", validated.host)
-        } else if manual {
-            format!("{}#manual", validated.host)
-        } else {
-            validated.host.clone()
-        };
-        self.limiter.wait(&limiter_host, minimum).await;
+        self.limiter.wait(&validated.host, minimum).await;
 
         let run_id = repo::start_fetch_run(&self.pool, &source.id).await?;
         let started = Instant::now();
@@ -378,7 +367,7 @@ impl Ingestor {
         let validated = adapter.validate(config)?;
         // Keep repeated "Test" clicks from hammering the same host.
         self.limiter
-            .wait(&format!("{}#test", validated.host), Duration::from_secs(3))
+            .wait(&validated.host, Duration::from_secs(2))
             .await;
         let ctx = FetchContext {
             client: &self.client,

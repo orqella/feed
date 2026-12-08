@@ -124,6 +124,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/sources/{id}/refresh", post(refresh_source))
         .route("/api/v1/sources/{id}/backfill", post(backfill_source))
+        .route("/api/v1/folders", get(list_folders).post(create_folder))
+        .route(
+            "/api/v1/folders/{id}",
+            axum::routing::patch(update_folder).delete(delete_folder),
+        )
         .route("/api/v1/channels", get(list_channels).post(create_channel))
         .route("/api/v1/rank/status", get(rank_status))
         .route("/api/v1/rank/reset", post(reset_rank))
@@ -245,6 +250,170 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
     })
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateFolderRequest {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchFolderRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+fn clean_folder_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request(
+            "folder_name_required",
+            "A folder name is required.",
+        ));
+    }
+    if name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "folder_name_too_long",
+            "Folder names are limited to 80 characters.",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn clean_folder_parent(raw: Option<String>) -> Option<String> {
+    raw.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+async fn validate_folder_parent(
+    state: &AppState,
+    parent_id: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let Some(parent_id) = parent_id else {
+        return Ok(None);
+    };
+    if repo::get_folder(&state.pool, &parent_id)
+        .await
+        .map_err(|error| ApiError::internal("folders_unavailable", error))?
+        .is_none()
+    {
+        return Err(ApiError::bad_request(
+            "unknown_folder",
+            "That parent folder does not exist.",
+        ));
+    }
+    Ok(Some(parent_id))
+}
+
+async fn list_folders(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let folders = repo::list_folders(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("folders_unavailable", error))?;
+    Ok(Json(json!({ "folders": folders })))
+}
+
+async fn create_folder(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFolderRequest>,
+) -> Result<Response, ApiError> {
+    let name = clean_folder_name(&body.name)?;
+    let parent_id = validate_folder_parent(&state, clean_folder_parent(body.parent_id)).await?;
+    let folder = repo::create_folder(&state.pool, &name, parent_id.as_deref())
+        .await
+        .map_err(|error| ApiError::internal("folder_create_failed", error))?;
+    Ok((StatusCode::CREATED, Json(folder)).into_response())
+}
+
+async fn update_folder(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchFolderRequest>,
+) -> Result<Json<crate::model::FolderRow>, ApiError> {
+    let existing = repo::get_folder(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("folder_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("folder_not_found", "That folder does not exist."))?;
+    let name = match body.name.as_deref() {
+        Some(name) => clean_folder_name(name)?,
+        None => existing.name,
+    };
+    let parent_id = match body.parent_id {
+        Some(raw) => clean_folder_parent(Some(raw)),
+        None => existing.parent_id,
+    };
+    if parent_id.as_deref() == Some(id.as_str()) {
+        return Err(ApiError::bad_request(
+            "folder_cycle",
+            "A folder cannot contain itself.",
+        ));
+    }
+    if let Some(parent_id) = parent_id.as_deref() {
+        let parent_exists = repo::get_folder(&state.pool, parent_id)
+            .await
+            .map_err(|error| ApiError::internal("folders_unavailable", error))?
+            .is_some();
+        if !parent_exists {
+            return Err(ApiError::bad_request(
+                "unknown_folder",
+                "That parent folder does not exist.",
+            ));
+        }
+        if repo::folder_is_within(&state.pool, parent_id, &id)
+            .await
+            .map_err(|error| ApiError::internal("folders_unavailable", error))?
+        {
+            return Err(ApiError::bad_request(
+                "folder_cycle",
+                "A folder cannot be moved inside one of its descendants.",
+            ));
+        }
+    }
+    let folder = repo::update_folder(&state.pool, &id, &name, parent_id.as_deref())
+        .await
+        .map_err(|error| ApiError::internal("folder_update_failed", error))?
+        .ok_or_else(|| ApiError::not_found("folder_not_found", "That folder does not exist."))?;
+    Ok(Json(folder))
+}
+
+async fn delete_folder(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = repo::delete_folder(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("folder_delete_failed", error))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(
+            "folder_not_found",
+            "That folder does not exist.",
+        ))
+    }
+}
+
+async fn validate_source_folder(
+    state: &AppState,
+    raw: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let Some(folder_id) = clean_folder_parent(raw) else {
+        return Ok(None);
+    };
+    if repo::get_folder(&state.pool, &folder_id)
+        .await
+        .map_err(|error| ApiError::internal("folders_unavailable", error))?
+        .is_none()
+    {
+        return Err(ApiError::bad_request(
+            "unknown_folder",
+            "That source folder does not exist.",
+        ));
+    }
+    Ok(Some(folder_id))
+}
+
 #[derive(Serialize)]
 struct SchedulerStatus {
     running: bool,
@@ -361,6 +530,8 @@ struct CreateSourceRequest {
     #[serde(default)]
     hidden: Option<bool>,
     #[serde(default)]
+    folder_id: Option<String>,
+    #[serde(default)]
     interval_seconds: Option<u64>,
 }
 
@@ -385,6 +556,7 @@ async fn create_source(
         .unwrap_or_else(|| adapter.default_interval_seconds())
         .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
     let labels = body.labels.unwrap_or(validated.labels);
+    let folder_id = validate_source_folder(&state, body.folder_id).await?;
 
     let source = repo::create_source(
         &state.pool,
@@ -395,6 +567,7 @@ async fn create_source(
             labels,
             enabled: body.enabled.unwrap_or(true),
             hidden: body.hidden.unwrap_or(false),
+            folder_id,
             interval_seconds: interval as i64,
         },
     )
@@ -420,6 +593,8 @@ struct PatchSourceRequest {
     enabled: Option<bool>,
     #[serde(default)]
     hidden: Option<bool>,
+    #[serde(default)]
+    folder_id: Option<String>,
     #[serde(default)]
     interval_seconds: Option<u64>,
 }
@@ -453,6 +628,10 @@ async fn update_source(
         .interval_seconds
         .unwrap_or(existing.interval_seconds.max(60) as u64)
         .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+    let folder_id = match body.folder_id {
+        Some(raw) => validate_source_folder(&state, Some(raw)).await?,
+        None => existing.folder_id.clone(),
+    };
 
     let updated = repo::update_source(
         &state.pool,
@@ -463,6 +642,7 @@ async fn update_source(
             labels,
             enabled: body.enabled.unwrap_or(existing.enabled()),
             hidden: body.hidden.unwrap_or(existing.hidden != 0),
+            folder_id,
             interval_seconds: interval as i64,
             reset_fetch_state,
         },
@@ -2072,6 +2252,7 @@ async fn import(
                     labels: feed.labels,
                     enabled: true,
                     hidden: false,
+                    folder_id: None,
                     interval_seconds: adapter.default_interval_seconds() as i64,
                 });
             }
@@ -2186,6 +2367,7 @@ async fn import(
                     labels,
                     enabled,
                     hidden,
+                    folder_id: None,
                     interval_seconds: interval as i64,
                 });
             }
@@ -2535,6 +2717,126 @@ mod tests {
         assert_eq!(json["sources"][0]["kind"], "rss");
     }
     #[tokio::test]
+    async fn creates_nested_folders_and_assigns_sources() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/folders")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Video"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let root: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let root_id = root["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({ "name": "YouTube", "parent_id": root_id });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/folders")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let child: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let child_id = child["id"].as_str().unwrap().to_string();
+        assert_eq!(child["parent_id"], root_id);
+
+        // A folder cannot be moved under its own child.
+        let (name, value) = token_header();
+        let payload = serde_json::json!({ "parent_id": child_id });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/folders/{root_id}"))
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "kind": "rss",
+            "name": "Channel",
+            "config": { "url": "https://example.com/feed" },
+            "folder_id": child_id,
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let source_id = source["id"].as_str().unwrap().to_string();
+        assert_eq!(source["folder_id"], child_id);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/folders/{root_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/sources/{source_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(source["folder_id"], child_id);
+    }
+
+    #[tokio::test]
     async fn creates_previews_and_deletes_a_channel() {
         let app = router(test_state().await);
         let (name, value) = token_header();
@@ -2730,6 +3032,7 @@ mod tests {
                 labels: Vec::new(),
                 enabled: true,
                 hidden: false,
+                folder_id: None,
                 interval_seconds: 1800,
             },
         )

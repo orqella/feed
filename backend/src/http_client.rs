@@ -342,12 +342,21 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
         || (segments[0] == 0x2001 && segments[1] == 0x0db8) // documentation
 }
 
-/// Per-host spacing. Adapters declare a minimum interval; the scheduler asks
-/// the limiter before every outbound call so one instance cannot hammer a
-/// source.
+/// Per-host spacing. The ingestor asks the limiter before every outbound
+/// request so a set of sources sharing one site cannot burst that host.
 #[derive(Default)]
 pub struct HostLimiter {
     next: Mutex<HashMap<String, Instant>>,
+}
+
+fn host_key(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    for prefix in ["www.", "m.", "mobile.", "amp."] {
+        if let Some(rest) = host.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    host
 }
 
 impl HostLimiter {
@@ -359,7 +368,7 @@ impl HostLimiter {
         if minimum.is_zero() {
             return;
         }
-        let host = host.to_ascii_lowercase();
+        let host = host_key(host);
         loop {
             let wait = {
                 let mut next = self.next.lock().await;
@@ -379,6 +388,14 @@ impl HostLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_common_host_prefixes() {
+        assert_eq!(host_key("WWW.YouTube.com."), "youtube.com");
+        assert_eq!(host_key("m.youtube.com"), "youtube.com");
+        assert_eq!(host_key("youtube.com"), "youtube.com");
+        assert_eq!(host_key("old.example.com"), "old.example.com");
+    }
 
     #[test]
     fn blocks_private_and_loopback_ranges() {
