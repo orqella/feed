@@ -2,10 +2,20 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.14
+
+- Remove all image-board presets from the source catalog. The `json` kind is
+  still available for local configuration.
+
+## 0.8.13
+
+- Remove the explicit image-board presets from the catalog. Adult sources can
+  still be configured locally, but they are not discoverable as presets.
+
 ## 0.8.12
 
 - Add opt-in adult presets for Danbooru, Konachan.com, Yande.re, and Xbooru.
-  All four serve API images directly; no hotlink workaround is used.
+  (Removed in 0.8.13; the source configurations remain usable locally.)
 
 ## 0.8.11
 

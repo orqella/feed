@@ -104,17 +104,11 @@ or domain-specific normalization. The generic adapter is the preferred path for
 ordinary public JSON APIs.
 
 
-## Safebooru
+## Image boards
 
-Use the **Safebooru newest** preset for `safebooru.org`. It calls:
-
-```
-https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Asafe
-```
-
-No account or API key is required. Do not use `safebooru.donmai.us/posts.atom`:
-that host returns a Cloudflare challenge (`403`) to anonymous clients.
-
+Image-board APIs use the `json` kind and are configured locally with a field
+mapping. Feed does not ship image-board presets. Follow the board's API terms
+and respect its image hosting policy.
 
 ## Authenticated endpoints and politeness
 
