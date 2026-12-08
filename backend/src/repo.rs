@@ -337,6 +337,23 @@ pub async fn get_folder(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Fold
         .await
 }
 
+pub async fn find_folder(
+    pool: &SqlitePool,
+    name: &str,
+    parent_id: Option<&str>,
+) -> sqlx::Result<Option<FolderRow>> {
+    let sql = format!(
+        "SELECT {FOLDER_COLUMNS} FROM folders
+         WHERE lower(name) = lower(?) AND parent_id IS ?
+         LIMIT 1"
+    );
+    sqlx::query_as::<_, FolderRow>(sqlx::AssertSqlSafe(sql))
+        .bind(name)
+        .bind(parent_id)
+        .fetch_optional(pool)
+        .await
+}
+
 pub async fn create_folder(
     pool: &SqlitePool,
     name: &str,
@@ -2197,6 +2214,201 @@ pub async fn prune(
     Ok(removed)
 }
 
+const ITEM_PAYLOAD_BYTES: &str = "length(COALESCE(i.title, '')) + length(COALESCE(i.summary_html, '')) + \
+    length(COALESCE(i.content_html, '')) + length(COALESCE(i.content_text, '')) + \
+    length(COALESCE(i.raw_json, '')) + length(COALESCE(i.media_json, '')) + \
+    length(COALESCE(i.tags_json, ''))";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SizePruneOutcome {
+    pub deleted: usize,
+    pub media_cleared: usize,
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub limit_bytes: u64,
+    pub over_limit: bool,
+    pub saved_items: i64,
+    pub saved_bytes: u64,
+}
+
+async fn saved_payload(pool: &SqlitePool) -> sqlx::Result<(i64, u64)> {
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM({ITEM_PAYLOAD_BYTES}), 0)
+         FROM items i JOIN item_state st ON st.item_id = i.id
+         WHERE st.saved_at IS NOT NULL"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
+    let count: i64 = row.try_get(0)?;
+    let bytes: i64 = row.try_get(1)?;
+    Ok((count, bytes.max(0) as u64))
+}
+
+async fn unsaved_payload(pool: &SqlitePool) -> sqlx::Result<(i64, u64)> {
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM({ITEM_PAYLOAD_BYTES}), 0)
+         FROM items i LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE st.saved_at IS NULL"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
+    let count: i64 = row.try_get(0)?;
+    let bytes: i64 = row.try_get(1)?;
+    Ok((count, bytes.max(0) as u64))
+}
+
+async fn delete_oldest_unsaved(
+    pool: &SqlitePool,
+    limit: i64,
+    fts_enabled: bool,
+) -> sqlx::Result<usize> {
+    if limit <= 0 {
+        return Ok(0);
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let removed = sqlx::query(
+        "DELETE FROM items
+         WHERE id IN (
+           SELECT i.id FROM items i
+           LEFT JOIN item_state st ON st.item_id = i.id
+           WHERE st.saved_at IS NULL
+           ORDER BY COALESCE(i.published_at, i.fetched_at) ASC, i.id ASC
+           LIMIT ?
+         )",
+    )
+    .bind(limit)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected() as usize;
+    if removed > 0 {
+        bump_content_generation_tx(&mut tx).await?;
+        if fts_enabled {
+            sqlx::query("DELETE FROM items_fts WHERE item_id NOT IN (SELECT id FROM items)")
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(removed)
+}
+
+async fn clear_media_cache(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let removed = sqlx::query("DELETE FROM media_cache")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+async fn compact_database(pool: &SqlitePool) -> sqlx::Result<()> {
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(pool)
+        .await;
+    sqlx::query("VACUUM").execute(pool).await?;
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(pool)
+        .await;
+    Ok(())
+}
+
+/// Enforce the configured physical database size. Media cache is disposable
+/// and cleared first; then the oldest unsaved items are removed in bounded
+/// batches. Saved items are never deleted.
+pub async fn enforce_db_size_limit(
+    pool: &SqlitePool,
+    db_path: &std::path::Path,
+    limit_bytes: u64,
+    fts_enabled: bool,
+) -> sqlx::Result<SizePruneOutcome> {
+    let (saved_items, saved_bytes) = saved_payload(pool).await?;
+    if limit_bytes == 0 {
+        let (db_bytes, wal_bytes) = crate::db::file_sizes(db_path);
+        return Ok(SizePruneOutcome {
+            deleted: 0,
+            media_cleared: 0,
+            db_bytes,
+            wal_bytes,
+            limit_bytes,
+            over_limit: false,
+            saved_items,
+            saved_bytes,
+        });
+    }
+
+    let mut deleted = 0usize;
+    let mut media_cleared = 0usize;
+    let mut cache_cleared = false;
+    for _ in 0..6 {
+        let (db_bytes, wal_bytes) = crate::db::file_sizes(db_path);
+        let total = db_bytes.saturating_add(wal_bytes);
+        if total <= limit_bytes {
+            break;
+        }
+
+        if !cache_cleared {
+            cache_cleared = true;
+            media_cleared = clear_media_cache(pool).await?;
+            if media_cleared > 0 {
+                if compact_database(pool).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        let (count, payload) = unsaved_payload(pool).await?;
+        if count == 0 {
+            break;
+        }
+        let over = total.saturating_sub(limit_bytes);
+        let average = if count == 0 {
+            0
+        } else {
+            payload / count as u64
+        };
+        // Indexes, FTS, and page overhead make the file larger than the text
+        // payload. Budget three times the measured payload, with a floor.
+        let effective = average.saturating_mul(3).max(8192);
+        // Do not let one oversized feed run delete an unbounded number of
+        // rows in a single maintenance pass.
+        let needed = over.div_ceil(effective).clamp(1, 5000).min(count as u64) as i64;
+        let removed = delete_oldest_unsaved(pool, needed, fts_enabled).await?;
+        if removed == 0 {
+            break;
+        }
+        deleted += removed;
+        if compact_database(pool).await.is_err() {
+            break;
+        }
+    }
+
+    let (db_bytes, wal_bytes) = crate::db::file_sizes(db_path);
+    let over_limit = limit_bytes > 0 && db_bytes.saturating_add(wal_bytes) > limit_bytes;
+    if deleted > 0 || media_cleared > 0 {
+        let _ = sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('last_size_prune_at', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(now_rfc3339())
+        .execute(pool)
+        .await;
+    }
+    Ok(SizePruneOutcome {
+        deleted,
+        media_cleared,
+        db_bytes,
+        wal_bytes,
+        limit_bytes,
+        over_limit,
+        saved_items,
+        saved_bytes,
+    })
+}
+
 fn truncate(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
@@ -2306,7 +2518,7 @@ mod tests {
     use super::*;
     use crate::model::NormalizedItem;
     use crate::normalize;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     async fn test_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -3343,6 +3555,203 @@ mod tests {
             detail.media[0].preview_url.as_deref(),
             Some("https://cdn.example/thumb.jpg")
         );
+    }
+
+    #[tokio::test]
+    async fn retention_prune_never_deletes_saved_items() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Retention".to_string(),
+                config: serde_json::json!({"url": "https://retention.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let old = Utc::now() - chrono::Duration::days(100);
+        let mut saved = channel_item(
+            "saved-old",
+            "https://retention.example/saved",
+            "Saved old item",
+            &[],
+            "en",
+            Vec::new(),
+        );
+        saved.item.published_at = Some(old);
+        let mut dropped = channel_item(
+            "dropped-old",
+            "https://retention.example/dropped",
+            "Dropped old item",
+            &[],
+            "en",
+            Vec::new(),
+        );
+        dropped.item.published_at = Some(old);
+        upsert_items(&pool, &source.id, &[saved, dropped], false)
+            .await
+            .unwrap();
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let saved_id = page
+            .items
+            .iter()
+            .find(|item| item.title == "Saved old item")
+            .unwrap()
+            .id
+            .clone();
+        set_item_state(
+            &pool,
+            &saved_id,
+            StatePatch {
+                read: None,
+                saved: Some(true),
+                hidden: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(prune(&pool, 7, false).await.unwrap(), 1);
+        let remaining = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(remaining.items.len(), 1);
+        assert_eq!(remaining.items[0].id, saved_id);
+        assert!(remaining.items[0].state.saved);
+    }
+
+    #[tokio::test]
+    async fn size_limit_keeps_saved_items_and_reports_remaining_overage() {
+        let directory = std::env::temp_dir().join(format!("feed-size-{}", new_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let db_path = directory.join("feed.db");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&db_path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Size".to_string(),
+                config: serde_json::json!({"url": "https://size.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let mut items = Vec::new();
+        for index in 0..4 {
+            let mut item = channel_item(
+                &format!("size-{index}"),
+                &format!("https://size.example/{index}"),
+                &format!("Item {index}"),
+                &[],
+                "en",
+                Vec::new(),
+            );
+            item.item.content_text = Some("x".repeat(100_000));
+            item.item.content_html = Some(format!("<p>{}</p>", "y".repeat(100_000)));
+            item.item.raw_json = Some("z".repeat(100_000));
+            items.push(item);
+        }
+        upsert_items(&pool, &source.id, &items, false)
+            .await
+            .unwrap();
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 4);
+        let saved_id = page.items.last().unwrap().id.clone();
+        set_item_state(
+            &pool,
+            &saved_id,
+            StatePatch {
+                read: None,
+                saved: Some(true),
+                hidden: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("saved item");
+
+        let outcome = enforce_db_size_limit(&pool, &db_path, 1, false)
+            .await
+            .unwrap();
+        assert!(outcome.deleted >= 3);
+        assert!(outcome.saved_items >= 1);
+        assert!(outcome.saved_bytes > 0);
+        assert!(outcome.over_limit);
+        let remaining = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(remaining.items.len(), 1);
+        assert_eq!(remaining.items[0].id, saved_id);
+        assert!(remaining.items[0].state.saved);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[tokio::test]

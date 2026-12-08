@@ -1,0 +1,799 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    adapters::AdapterRegistry,
+    model::{ChannelFilter, ChannelRow, FolderRow, SourceRow},
+    repo,
+};
+
+pub const CONFIG_FORMAT: &str = "orqella-feed-config";
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedConfigFile {
+    #[serde(default = "default_format")]
+    pub format: String,
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub exported_at: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<ConfigSource>,
+    #[serde(default)]
+    pub channels: Vec<ConfigChannel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSource {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    pub kind: String,
+    pub config: Value,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub interval_seconds: Option<u64>,
+    #[serde(default)]
+    pub folder: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigChannel {
+    #[serde(default)]
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub filter: ChannelFilter,
+    #[serde(default = "default_sort")]
+    pub sort: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub all_sources: bool,
+    #[serde(default)]
+    pub source_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcePreview {
+    pub key: String,
+    pub name: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub folder: Vec<String>,
+    pub duplicate: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelPreview {
+    pub key: String,
+    pub name: String,
+    pub sort: String,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub all_sources: bool,
+    pub source_keys: Vec<String>,
+    pub duplicate_name: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectResult {
+    pub content: String,
+    pub sources: Vec<SourcePreview>,
+    pub channels: Vec<ChannelPreview>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResult {
+    pub imported_sources: usize,
+    pub imported_channels: usize,
+    pub skipped_sources: usize,
+    pub skipped_channels: usize,
+    pub errors: Vec<String>,
+}
+
+fn default_format() -> String {
+    CONFIG_FORMAT.to_string()
+}
+
+fn default_version() -> u32 {
+    CONFIG_VERSION
+}
+
+fn default_sort() -> String {
+    "new".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn normalize_sort(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "recommended" => "recommended".to_string(),
+        "top" => "top".to_string(),
+        _ => "new".to_string(),
+    }
+}
+
+fn trim_name(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+fn clean_labels(labels: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for label in labels {
+        let label = trim_name(&label, 80);
+        if label.is_empty() {
+            continue;
+        }
+        let key = label.to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(label);
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn parse(content: &str) -> Result<FeedConfigFile> {
+    let value: Value = serde_json::from_str(content).context("not valid JSON")?;
+    let mut file = match value {
+        Value::Array(entries) => FeedConfigFile {
+            format: CONFIG_FORMAT.to_string(),
+            version: CONFIG_VERSION,
+            exported_at: None,
+            sources: entries
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    serde_json::from_value::<ConfigSource>(entry)
+                        .ok()
+                        .map(|mut source| {
+                            if source.key.trim().is_empty() {
+                                source.key = format!("source-{}", index + 1);
+                            }
+                            source
+                        })
+                })
+                .collect(),
+            channels: Vec::new(),
+        },
+        Value::Object(mut object) => {
+            if object.contains_key("sources") {
+                object.insert(
+                    "format".to_string(),
+                    Value::String(CONFIG_FORMAT.to_string()),
+                );
+                serde_json::from_value::<FeedConfigFile>(Value::Object(object))
+                    .context("JSON does not match the Feed config format")?
+            } else {
+                bail!("JSON config needs a sources array");
+            }
+        }
+        _ => bail!("JSON config must be an object or an array of sources"),
+    };
+    if file.version > CONFIG_VERSION {
+        bail!(
+            "this config was written by a newer Feed version (format {})",
+            file.version
+        );
+    }
+    if file.sources.is_empty() && file.channels.is_empty() {
+        bail!("this config file has no sources or channels");
+    }
+    let mut keys = HashSet::new();
+    for (index, source) in file.sources.iter_mut().enumerate() {
+        if source.key.trim().is_empty() {
+            source.key = format!("source-{}", index + 1);
+        }
+        if !keys.insert(source.key.clone()) {
+            source.key = format!("source-{}", index + 1);
+            keys.insert(source.key.clone());
+        }
+        source.name = trim_name(&source.name, 120);
+        source.labels = clean_labels(std::mem::take(&mut source.labels));
+    }
+    let mut channel_keys = HashSet::new();
+    for (index, channel) in file.channels.iter_mut().enumerate() {
+        if channel.key.trim().is_empty() {
+            channel.key = format!("channel-{}", index + 1);
+        }
+        if !channel_keys.insert(channel.key.clone()) {
+            channel.key = format!("channel-{}", index + 1);
+            channel_keys.insert(channel.key.clone());
+        }
+        channel.name = trim_name(&channel.name, 80);
+    }
+    Ok(file)
+}
+
+fn folder_paths(folders: &[FolderRow]) -> HashMap<String, Vec<String>> {
+    let by_id: HashMap<&str, &FolderRow> = folders
+        .iter()
+        .map(|folder| (folder.id.as_str(), folder))
+        .collect();
+    let mut out = HashMap::new();
+    for folder in folders {
+        let mut path = Vec::new();
+        let mut current = Some(folder);
+        let mut seen = HashSet::new();
+        while let Some(entry) = current {
+            if !seen.insert(entry.id.as_str()) {
+                break;
+            }
+            path.insert(0, entry.name.clone());
+            current = entry
+                .parent_id
+                .as_deref()
+                .and_then(|parent| by_id.get(parent).copied());
+        }
+        out.insert(folder.id.clone(), path);
+    }
+    out
+}
+
+pub async fn build_export(
+    pool: &sqlx::SqlitePool,
+    source_ids: &[String],
+    channel_ids: &[String],
+) -> Result<FeedConfigFile> {
+    let all_sources = repo::list_sources(pool).await?;
+    let all_channels = repo::list_channels(pool).await?;
+    let folders = repo::list_folders(pool).await?;
+    let paths = folder_paths(&folders);
+    let by_source: HashMap<&str, &SourceRow> = all_sources
+        .iter()
+        .map(|source| (source.id.as_str(), source))
+        .collect();
+    let by_channel: HashMap<&str, &ChannelRow> = all_channels
+        .iter()
+        .map(|channel| (channel.id.as_str(), channel))
+        .collect();
+
+    let mut selected_sources: HashSet<String> = source_ids
+        .iter()
+        .filter(|id| by_source.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let mut selected_channels = Vec::new();
+    for id in channel_ids {
+        let Some(channel) = by_channel.get(id.as_str()).copied() else {
+            continue;
+        };
+        if !channel.filter().explicit_sources {
+            selected_channels.push(channel);
+            continue;
+        }
+        let source_ids = repo::channel_source_ids(pool, &channel.id).await?;
+        if source_ids.is_empty() {
+            selected_channels.push(channel);
+            continue;
+        }
+        selected_sources.extend(source_ids);
+        selected_channels.push(channel);
+    }
+
+    let mut ordered_sources = selected_sources
+        .into_iter()
+        .filter_map(|id| by_source.get(id.as_str()).copied())
+        .collect::<Vec<_>>();
+    ordered_sources.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut source_key_map = HashMap::new();
+    let mut export_sources = Vec::new();
+    for (index, source) in ordered_sources.iter().enumerate() {
+        let key = format!("source-{}", index + 1);
+        source_key_map.insert(source.id.clone(), key.clone());
+        export_sources.push(ConfigSource {
+            key,
+            name: source.name.clone(),
+            kind: source.kind.clone(),
+            config: source.config(),
+            labels: source.labels(),
+            enabled: source.enabled(),
+            hidden: source.hidden != 0,
+            interval_seconds: Some(source.interval_seconds as u64),
+            folder: source
+                .folder_id
+                .as_deref()
+                .and_then(|id| paths.get(id).cloned())
+                .unwrap_or_default(),
+        });
+    }
+
+    selected_channels.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut export_channels = Vec::new();
+    for (index, channel) in selected_channels.iter().enumerate() {
+        let filter = channel.filter();
+        let all_sources = !filter.explicit_sources;
+        let source_ids = repo::channel_source_ids(pool, &channel.id).await?;
+        let source_keys = if all_sources {
+            Vec::new()
+        } else {
+            source_ids
+                .iter()
+                .filter_map(|id| source_key_map.get(id).cloned())
+                .collect()
+        };
+        export_channels.push(ConfigChannel {
+            key: format!("channel-{}", index + 1),
+            name: channel.name.clone(),
+            filter,
+            sort: channel.sort.clone(),
+            enabled: channel.enabled(),
+            hidden: channel.hidden(),
+            all_sources,
+            source_keys,
+        });
+    }
+
+    Ok(FeedConfigFile {
+        format: CONFIG_FORMAT.to_string(),
+        version: CONFIG_VERSION,
+        exported_at: Some(crate::normalize::now_rfc3339()),
+        sources: export_sources,
+        channels: export_channels,
+    })
+}
+
+fn source_duplicate_key(kind: &str, config: &Value) -> String {
+    format!(
+        "{}:{}",
+        kind,
+        serde_json::to_string(config).unwrap_or_default()
+    )
+}
+
+async fn existing_source_keys(pool: &sqlx::SqlitePool) -> Result<HashSet<String>> {
+    Ok(repo::list_sources(pool)
+        .await?
+        .into_iter()
+        .map(|source| source_duplicate_key(&source.kind, &source.config()))
+        .collect())
+}
+
+async fn channel_names(pool: &sqlx::SqlitePool) -> Result<HashSet<String>> {
+    Ok(repo::list_channels(pool)
+        .await?
+        .into_iter()
+        .map(|channel| channel.name.to_lowercase())
+        .collect())
+}
+
+fn unique_channel_name(name: &str, existing: &mut HashSet<String>) -> String {
+    let base = trim_name(name, 80);
+    if !existing.contains(&base.to_lowercase()) {
+        existing.insert(base.to_lowercase());
+        return base;
+    }
+    for index in 1..=1000 {
+        let candidate = if index == 1 {
+            format!("{base} (imported)")
+        } else {
+            format!("{base} (imported {index})")
+        };
+        if !existing.contains(&candidate.to_lowercase()) {
+            existing.insert(candidate.to_lowercase());
+            return candidate;
+        }
+    }
+    base
+}
+
+fn validate_source(
+    registry: &AdapterRegistry,
+    source: &ConfigSource,
+) -> Result<(String, Value, u64), String> {
+    let adapter = registry
+        .get(&source.kind)
+        .ok_or_else(|| format!("unknown source kind `{}`", source.kind))?;
+    let validated = adapter
+        .validate(&source.config)
+        .map_err(|error| format!("{}: {error}", source.name))?;
+    let name = if source.name.trim().is_empty() {
+        validated
+            .name
+            .clone()
+            .unwrap_or_else(|| source.kind.clone())
+    } else {
+        trim_name(&source.name, 120)
+    };
+    let interval = source
+        .interval_seconds
+        .unwrap_or_else(|| adapter.default_interval_seconds())
+        .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+    Ok((name, validated.config, interval))
+}
+
+fn channel_filter(channel: &ConfigChannel) -> Result<(ChannelFilter, bool), String> {
+    let mut filter = channel.filter.clone().sanitize()?;
+    let all_sources =
+        channel.all_sources || (channel.source_keys.is_empty() && !filter.explicit_sources);
+    if all_sources {
+        filter.explicit_sources = false;
+    }
+    Ok((filter, all_sources))
+}
+
+pub async fn inspect(
+    pool: &sqlx::SqlitePool,
+    registry: &AdapterRegistry,
+    content: &str,
+) -> Result<InspectResult> {
+    let file = parse(content)?;
+    let existing = existing_source_keys(pool).await?;
+    let names = channel_names(pool).await?;
+    let file_keys: HashSet<&str> = file
+        .sources
+        .iter()
+        .map(|source| source.key.as_str())
+        .collect();
+    let mut errors = Vec::new();
+    let mut sources = Vec::new();
+    for source in &file.sources {
+        let preview = match validate_source(registry, source) {
+            Ok((name, config, _)) => SourcePreview {
+                key: source.key.clone(),
+                name,
+                kind: source.kind.clone(),
+                enabled: source.enabled,
+                hidden: source.hidden,
+                folder: source.folder.clone(),
+                duplicate: existing.contains(&source_duplicate_key(&source.kind, &config)),
+                error: None,
+            },
+            Err(error) => {
+                errors.push(error.clone());
+                SourcePreview {
+                    key: source.key.clone(),
+                    name: source.name.clone(),
+                    kind: source.kind.clone(),
+                    enabled: source.enabled,
+                    hidden: source.hidden,
+                    folder: source.folder.clone(),
+                    duplicate: false,
+                    error: Some(error),
+                }
+            }
+        };
+        sources.push(preview);
+    }
+    let valid_sources: HashSet<&str> = sources
+        .iter()
+        .filter(|source| source.error.is_none())
+        .map(|source| source.key.as_str())
+        .collect();
+    let mut channels = Vec::new();
+    for channel in &file.channels {
+        let mut error = None;
+        if channel.name.trim().is_empty() {
+            error = Some("a channel name is required".to_string());
+        }
+        let all_sources = match channel_filter(channel) {
+            Ok((_, all_sources)) => all_sources,
+            Err(message) => {
+                error = Some(message);
+                true
+            }
+        };
+        if !all_sources {
+            for key in &channel.source_keys {
+                if !file_keys.contains(key.as_str()) {
+                    error = Some(format!("source key `{key}` is not in this file"));
+                    break;
+                }
+                if !valid_sources.contains(key.as_str()) {
+                    error = Some(format!("source key `{key}` failed validation"));
+                    break;
+                }
+            }
+        }
+        if let Some(message) = &error {
+            errors.push(message.clone());
+        }
+        channels.push(ChannelPreview {
+            key: channel.key.clone(),
+            name: channel.name.clone(),
+            sort: normalize_sort(&channel.sort),
+            enabled: channel.enabled,
+            hidden: channel.hidden,
+            all_sources,
+            source_keys: channel.source_keys.clone(),
+            duplicate_name: names.contains(&channel.name.to_lowercase()),
+            error,
+        });
+    }
+    Ok(InspectResult {
+        content: content.to_string(),
+        sources,
+        channels,
+        errors,
+    })
+}
+
+async fn ensure_folder_path(pool: &sqlx::SqlitePool, path: &[String]) -> Result<String> {
+    let mut parent: Option<String> = None;
+    for raw in path {
+        let name = trim_name(raw, 80);
+        if name.is_empty() {
+            continue;
+        }
+        let existing = repo::find_folder(pool, &name, parent.as_deref()).await?;
+        let folder = match existing {
+            Some(folder) => folder,
+            None => repo::create_folder(pool, &name, parent.as_deref()).await?,
+        };
+        parent = Some(folder.id);
+    }
+    parent.context("empty folder path")
+}
+
+pub async fn import(
+    pool: &sqlx::SqlitePool,
+    registry: &AdapterRegistry,
+    content: &str,
+    source_selection: &[String],
+    channel_selection: &[String],
+) -> Result<ImportResult> {
+    let file = parse(content)?;
+    let selected_sources: HashSet<&str> = source_selection.iter().map(String::as_str).collect();
+    let selected_channels: HashSet<&str> = channel_selection.iter().map(String::as_str).collect();
+    let mut existing = existing_source_keys(pool).await?;
+    let mut resolved: HashMap<String, String> = HashMap::new();
+    let mut errors = Vec::new();
+    let mut imported_sources = 0usize;
+    let mut skipped_sources = 0usize;
+
+    for source in &file.sources {
+        let validated = match validate_source(registry, source) {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
+        let (name, config, interval) = validated;
+        let key = source_duplicate_key(&source.kind, &config);
+        if existing.contains(&key) {
+            if selected_sources.contains(source.key.as_str()) {
+                skipped_sources += 1;
+            }
+            // A channel may legitimately reference an already-present source
+            // even when the user did not select it again.
+            let all = repo::list_sources(pool).await?;
+            if let Some(found) = all
+                .into_iter()
+                .find(|row| row.kind == source.kind && row.config() == config)
+            {
+                resolved.insert(source.key.clone(), found.id);
+            }
+            continue;
+        }
+        if !selected_sources.contains(source.key.as_str()) {
+            continue;
+        }
+        let folder_id = if source.folder.is_empty() {
+            None
+        } else {
+            match ensure_folder_path(pool, &source.folder).await {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    errors.push(format!("{}: could not create folder: {error}", source.name));
+                    None
+                }
+            }
+        };
+        let created = repo::create_source(
+            pool,
+            repo::NewSource {
+                kind: source.kind.clone(),
+                name,
+                config,
+                labels: source.labels.clone(),
+                enabled: source.enabled,
+                hidden: source.hidden,
+                folder_id,
+                interval_seconds: interval as i64,
+            },
+        )
+        .await?;
+        resolved.insert(source.key.clone(), created.id);
+        existing.insert(key);
+        imported_sources += 1;
+    }
+
+    let mut names = channel_names(pool).await?;
+    let mut imported_channels = 0usize;
+    let mut skipped_channels = 0usize;
+    for channel in &file.channels {
+        if !selected_channels.contains(channel.key.as_str()) {
+            continue;
+        }
+        if channel.name.trim().is_empty() {
+            errors.push("a selected channel has no name".to_string());
+            skipped_channels += 1;
+            continue;
+        }
+        let (filter, all_sources) = match channel_filter(channel) {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(format!("{}: {error}", channel.name));
+                skipped_channels += 1;
+                continue;
+            }
+        };
+        let source_ids = if all_sources {
+            Vec::new()
+        } else {
+            let mut ids = Vec::new();
+            let mut missing = Vec::new();
+            for key in &channel.source_keys {
+                match resolved.get(key) {
+                    Some(id) => ids.push(id.clone()),
+                    None => missing.push(key.clone()),
+                }
+            }
+            if !missing.is_empty() {
+                errors.push(format!(
+                    "{}: select the source(s) {} or add them first",
+                    channel.name,
+                    missing.join(", ")
+                ));
+                skipped_channels += 1;
+                continue;
+            }
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        let created = repo::create_channel(
+            pool,
+            repo::NewChannel {
+                name: unique_channel_name(&channel.name, &mut names),
+                filter,
+                sort: normalize_sort(&channel.sort),
+                position: None,
+                enabled: channel.enabled,
+                hidden: channel.hidden,
+                source_ids,
+            },
+        )
+        .await?;
+        let _ = created;
+        imported_channels += 1;
+    }
+
+    Ok(ImportResult {
+        imported_sources,
+        imported_channels,
+        skipped_sources,
+        skipped_channels,
+        errors,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        pool
+    }
+
+    #[tokio::test]
+    async fn export_inspect_and_import_channel_with_existing_source() {
+        let pool = test_pool().await;
+        let registry = AdapterRegistry::built_in();
+        let source = repo::create_source(
+            &pool,
+            repo::NewSource {
+                kind: "rss".to_string(),
+                name: "Exported feed".to_string(),
+                config: serde_json::json!({"url": "https://example.com/feed"}),
+                labels: vec!["news".to_string()],
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let channel = repo::create_channel(
+            &pool,
+            repo::NewChannel {
+                name: "Exported channel".to_string(),
+                filter: ChannelFilter {
+                    explicit_sources: true,
+                    include_tags: vec!["rust".to_string()],
+                    ..ChannelFilter::default()
+                },
+                sort: "top".to_string(),
+                position: None,
+                enabled: true,
+                hidden: false,
+                source_ids: vec![source.id.clone()],
+            },
+        )
+        .await
+        .unwrap();
+
+        let file = build_export(&pool, &[], std::slice::from_ref(&channel.id))
+            .await
+            .unwrap();
+        assert_eq!(file.sources.len(), 1);
+        assert_eq!(file.channels.len(), 1);
+        assert_eq!(file.channels[0].source_keys.len(), 1);
+        assert!(!file.channels[0].all_sources);
+
+        let content = serde_json::to_string(&file).unwrap();
+        let inspected = inspect(&pool, &registry, &content).await.unwrap();
+        assert!(inspected.sources[0].duplicate);
+        assert!(!inspected.channels[0].all_sources);
+
+        let result = import(
+            &pool,
+            &registry,
+            &content,
+            &[],
+            std::slice::from_ref(&file.channels[0].key),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.imported_sources, 0);
+        assert_eq!(result.imported_channels, 1);
+        assert!(result.errors.is_empty());
+
+        let channels = repo::list_channels(&pool).await.unwrap();
+        assert_eq!(channels.len(), 2);
+        let imported = channels
+            .iter()
+            .find(|entry| entry.name.contains("imported"))
+            .expect("imported channel");
+        assert_eq!(
+            repo::channel_source_ids(&pool, &imported.id).await.unwrap(),
+            vec![source.id]
+        );
+    }
+
+    #[test]
+    fn parses_the_legacy_source_array() {
+        let file =
+            parse(r#"[{"kind":"rss","name":"Feed","config":{"url":"https://example.com/feed"}}]"#)
+                .unwrap();
+        assert_eq!(file.sources.len(), 1);
+        assert_eq!(file.sources[0].key, "source-1");
+        assert!(file.channels.is_empty());
+    }
+}

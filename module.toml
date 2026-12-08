@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.9.1"
+version = "0.10.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -10,7 +10,7 @@ overview_default = true
 page_default = true
 icon = "ui/icon.svg"
 node_scope = "hub"
-permissions = ["backend", "storage"]
+permissions = ["backend", "storage", "downloads"]
 
 [ui]
 overview_width = 2
@@ -54,6 +54,16 @@ min = 7
 max = 365
 step = 1
 help = "Saved items are kept until you remove them. Raw API payloads are pruned sooner."
+
+[[config.fields]]
+key = "db_size_limit_mb"
+type = "number"
+label = "Database size limit (MB, 0 = off)"
+default = 4096
+min = 0
+max = 102400
+step = 256
+help = "Oldest unsaved items are pruned automatically if the database grows past this size. Saved items are never deleted; if they alone exceed the limit, Feed warns instead."
 
 [[config.fields]]
 key = "recommendations"

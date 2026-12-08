@@ -106,6 +106,7 @@ pub struct StatusSnapshot {
     pub items: i64,
     pub unread: i64,
     pub saved: i64,
+    pub saved_bytes: u64,
     pub schema_version: i64,
     pub fts5: bool,
     pub db_bytes: u64,
@@ -150,6 +151,19 @@ pub async fn snapshot(
     let items = scalar(pool, &items_sql).await?;
     let unread = scalar(pool, &unread_sql).await?;
     let saved = scalar(pool, &saved_sql).await?;
+    let saved_bytes = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(
+             length(COALESCE(i.title, '')) + length(COALESCE(i.summary_html, '')) +
+             length(COALESCE(i.content_html, '')) + length(COALESCE(i.content_text, '')) +
+             length(COALESCE(i.raw_json, '')) + length(COALESCE(i.media_json, '')) +
+             length(COALESCE(i.tags_json, ''))
+         ), 0)
+         FROM items i JOIN item_state s ON s.item_id = i.id
+         WHERE s.saved_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0) as u64;
 
     let schema_version =
         sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
@@ -178,6 +192,7 @@ pub async fn snapshot(
         items,
         unread,
         saved,
+        saved_bytes,
         schema_version,
         fts5,
         db_bytes,
@@ -207,7 +222,7 @@ pub async fn meta_value(pool: &SqlitePool, key: &str) -> Result<Option<String>> 
     )
 }
 
-fn file_sizes(db_path: &Path) -> (u64, u64) {
+pub(crate) fn file_sizes(db_path: &Path) -> (u64, u64) {
     let db = file_len(db_path);
     let wal = file_len(&PathBuf::from(format!("{}-wal", db_path.display())));
     (db, wal)

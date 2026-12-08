@@ -2,6 +2,21 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.10.0
+
+- Add a **Database size limit (MB)** setting. If the physical DB plus WAL grows
+  past it, Feed clears disposable media cache, compacts, then removes the
+  oldest unsaved items in bounded batches. Saved items are never removed.
+- When saved items alone approach or exceed the size limit, status and the
+  maintenance panel warn to remove saved items or raise the limit. A single
+  item is capped at 1 MiB of stored payload so one oversized feed cannot force
+  a large delete cascade.
+- Add Feed config export/import. Export a chosen set of feeds or whole
+  channels (including filters, source membership, and folders) to JSON;
+  import from a file or direct URL, preview feeds and channels, select all or
+  individually, and add only the selected items.
+- Add the Orqella `downloads` permission for saving config JSON files.
+
 ## 0.9.1
 
 - Propagate a host-wide cooldown when any source receives a rate-limit

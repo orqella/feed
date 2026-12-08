@@ -1,6 +1,7 @@
 mod adapters;
 mod catalog;
 mod config;
+mod config_transfer;
 mod db;
 mod eval;
 mod http;
@@ -79,6 +80,8 @@ async fn main() -> Result<()> {
         IngestSettings {
             default_interval_seconds: settings.module_config.refresh_seconds(),
             retention_days: settings.module_config.retention_days(),
+            db_size_limit_bytes: settings.module_config.db_size_limit_bytes(),
+            db_path: settings.db_path.clone(),
             max_items: 100,
             fts_enabled,
         },

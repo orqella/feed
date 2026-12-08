@@ -1603,6 +1603,73 @@ body.feed-resizing {
   font-size: 0.8rem;
 }
 
+.feed-config-tools {
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 8px;
+}
+
+.feed-config-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.feed-config-group {
+  min-width: 0;
+}
+
+.feed-config-group .eyebrow {
+  margin: 0 0 6px;
+}
+
+.feed-config-list {
+  max-height: 300px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.feed-config-item {
+  align-items: flex-start !important;
+  gap: 8px !important;
+  padding: 3px 0;
+}
+
+.feed-config-item span {
+  overflow: visible !important;
+  white-space: normal !important;
+}
+
+.feed-config-name {
+  color: var(--ink);
+  font-size: 0.8rem;
+}
+
+.feed-config-note {
+  display: block;
+  color: var(--muted);
+  font: 0.66rem var(--font-mono);
+  text-transform: uppercase;
+}
+
+.feed-config-note[data-tone="bad"] {
+  color: var(--red);
+}
+
+.feed-config-url-row {
+  gap: 6px;
+}
+
+.feed-config-url-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .feed-config-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .feed-manage-channels {
   display: flex;
   flex-direction: column;

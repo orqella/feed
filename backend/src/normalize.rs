@@ -33,16 +33,20 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         .filter(|value| !value.is_empty() && value != "(untitled)")
         .map(|value| truncate(value, 1000));
 
-    let base = item.url.as_deref().filter(|value| is_http_url(value));
+    let base = item
+        .url
+        .as_deref()
+        .filter(|value| is_http_url(value))
+        .map(ToOwned::to_owned);
     item.summary_html = item
         .summary_html
         .as_deref()
-        .map(|html| sanitize_html(html, base))
+        .map(|html| sanitize_html(html, base.as_deref()))
         .filter(|html| !html.trim().is_empty());
     item.content_html = item
         .content_html
         .as_deref()
-        .map(|html| sanitize_html(html, base))
+        .map(|html| sanitize_html(html, base.as_deref()))
         .filter(|html| !html.trim().is_empty());
 
     let fallback_text = item
@@ -69,7 +73,7 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         if summary_is_html {
             item.content_html = item.summary_html.clone();
         } else if let Some(text) = raw_text.as_deref() {
-            item.content_html = Some(markdown_to_html(text, base));
+            item.content_html = Some(markdown_to_html(text, base.as_deref()));
         } else if item.summary_html.is_some() {
             item.content_html = item.summary_html.clone();
         }
@@ -124,10 +128,75 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         item.external_id = dedupe_key.clone();
     }
 
+    cap_item_payload(&mut item, base.as_deref());
+
     PreparedItem {
         item,
         canonical_url,
         dedupe_key,
+    }
+}
+
+const MAX_ITEM_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+fn item_payload_bytes(item: &NormalizedItem) -> usize {
+    item.title.len()
+        + item.summary_html.as_deref().map(str::len).unwrap_or(0)
+        + item.content_html.as_deref().map(str::len).unwrap_or(0)
+        + item.content_text.as_deref().map(str::len).unwrap_or(0)
+        + item.raw_json.as_deref().map(str::len).unwrap_or(0)
+        + item
+            .media
+            .iter()
+            .map(|media| media.url.len() + media.alt.as_deref().map(str::len).unwrap_or(0))
+            .sum::<usize>()
+        + item.tags.iter().map(String::len).sum::<usize>()
+}
+
+fn truncate_utf8_bytes(value: &mut Option<String>, max_bytes: usize) {
+    let Some(raw) = value.as_deref() else {
+        return;
+    };
+    if raw.len() <= max_bytes {
+        return;
+    }
+    let mut end = 0;
+    for (index, character) in raw.char_indices() {
+        let next = index + character.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    *value = Some(raw[..end].to_string());
+}
+
+/// Keep one item from dominating the database. Droppable raw payloads go
+/// first, then the duplicated text body is trimmed, and finally HTML is
+/// capped so a single bad feed cannot trigger a large delete cascade.
+fn cap_item_payload(item: &mut NormalizedItem, base: Option<&str>) {
+    if item_payload_bytes(item) <= MAX_ITEM_PAYLOAD_BYTES {
+        return;
+    }
+    item.raw_json = None;
+    if item_payload_bytes(item) <= MAX_ITEM_PAYLOAD_BYTES {
+        return;
+    }
+    truncate_utf8_bytes(&mut item.summary_html, 128 * 1024);
+    truncate_utf8_bytes(&mut item.content_text, 256 * 1024);
+    truncate_utf8_bytes(&mut item.content_html, 512 * 1024);
+    if let Some(html) = item.content_html.take() {
+        item.content_html = Some(sanitize_html(&html, base)).filter(|html| !html.trim().is_empty());
+    }
+    if item_payload_bytes(item) > MAX_ITEM_PAYLOAD_BYTES {
+        let others = item_payload_bytes(item)
+            .saturating_sub(item.content_html.as_deref().map(str::len).unwrap_or(0));
+        let remaining = MAX_ITEM_PAYLOAD_BYTES.saturating_sub(others);
+        truncate_utf8_bytes(&mut item.content_html, remaining);
+        if let Some(html) = item.content_html.take() {
+            item.content_html =
+                Some(sanitize_html(&html, base)).filter(|html| !html.trim().is_empty());
+        }
     }
 }
 
@@ -320,12 +389,15 @@ fn normalize_media(media: Vec<Media>) -> Vec<Media> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for mut entry in media {
-        if !is_public_media_url(&entry.url) || !seen.insert(entry.url.clone()) {
+        if entry.url.len() > 4096
+            || !is_public_media_url(&entry.url)
+            || !seen.insert(entry.url.clone())
+        {
             continue;
         }
-        entry.preview_url = entry
-            .preview_url
-            .filter(|value| is_public_media_url(value) && value != &entry.url);
+        entry.preview_url = entry.preview_url.filter(|value| {
+            value.len() <= 4096 && is_public_media_url(value) && value != &entry.url
+        });
         entry.kind = if entry.kind.trim().is_empty() {
             "image".to_string()
         } else {
@@ -419,6 +491,34 @@ pub fn now_rfc3339() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn caps_a_single_item_payload() {
+        let prepared = prepare(
+            crate::model::NormalizedItem {
+                external_id: "huge".to_string(),
+                url: Some("https://example.com/huge".to_string()),
+                dedupe_url: None,
+                title: "Huge item".to_string(),
+                author: None,
+                author_url: None,
+                published_at: None,
+                summary_html: Some(format!("<p>{}</p>", "s".repeat(300_000))),
+                content_warning: None,
+                sensitive_media: false,
+                content_html: Some(format!("<p>{}</p>", "h".repeat(2_000_000))),
+                content_text: Some("t".repeat(900_000)),
+                language: Some("en".to_string()),
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: Some("r".repeat(900_000)),
+            },
+            "rss",
+        );
+        assert!(item_payload_bytes(&prepared.item) <= MAX_ITEM_PAYLOAD_BYTES);
+        assert!(prepared.item.raw_json.is_none());
+    }
 
     #[test]
     fn canonical_url_removes_tracking_and_sorts_query() {

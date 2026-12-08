@@ -47,6 +47,7 @@
     sourcesExpanded: false,
     collapsedFolders: new Set(),
     editFolderId: null,
+    configImport: null,
   };
 
   const api = (method, path, body) =>
@@ -173,6 +174,14 @@
     if (!Number.isFinite(number)) return "—";
     if (number >= 1000) return `${(number / 1000).toFixed(number >= 10000 ? 0 : 1)}k`;
     return String(number);
+  };
+
+  const fmtBytes = (value) => {
+    const bytes = Number(value) || 0;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   };
 
   const fmtRelative = (value) => {
@@ -305,6 +314,9 @@
     try {
       state.status = await api("GET", withVisibility("/api/v1/status"));
       updateCounts();
+      if ($("feed-manage-modal") && !$("feed-manage-modal").hidden) {
+        updateMaintenanceDescription();
+      }
     } catch {
       // The list view already renders a useful error; status is supplementary.
     }
@@ -2798,6 +2810,384 @@
     );
   };
 
+  const configSourceNote = (source) => {
+    const pieces = [source.kind, `${fmtNumber(source.item_count)} items`];
+    const path = folderPath(source.folder_id);
+    if (path) pieces.push(path);
+    if (source.hidden) pieces.push("hidden");
+    return pieces.join(" · ");
+  };
+
+  const configChannelNote = (channel) => {
+    const pieces = [];
+    pieces.push(
+      channel.filter?.explicit_sources
+        ? `${fmtNumber(channel.source_ids?.length || 0)} source${
+            (channel.source_ids?.length || 0) === 1 ? "" : "s"
+          }`
+        : "all sources"
+    );
+    pieces.push(`${fmtNumber(channel.total_count)} items`);
+    if (channel.hidden) pieces.push("hidden");
+    return pieces.join(" · ");
+  };
+
+  const updateExportConfigCount = () => {
+    const inputs = [
+      ...document.querySelectorAll(
+        "#feed-export-sources input[type=checkbox], #feed-export-channels input[type=checkbox]"
+      ),
+    ];
+    const checked = inputs.filter((input) => input.checked).length;
+    setText("feed-export-count", `${fmtNumber(checked)} selected`);
+  };
+
+  const renderExportConfig = () => {
+    const sources = $("feed-export-sources");
+    const channels = $("feed-export-channels");
+    if (!sources || !channels) return;
+    sources.replaceChildren(
+      ...state.sources.map((source) => {
+        const label = document.createElement("label");
+        label.className = "feed-config-item";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = source.id;
+        input.dataset.exportSource = "true";
+        const text = document.createElement("span");
+        const name = document.createElement("span");
+        name.className = "feed-config-name";
+        name.textContent = source.name;
+        const note = document.createElement("span");
+        note.className = "feed-config-note";
+        note.textContent = configSourceNote(source);
+        text.append(name, note);
+        label.append(input, text);
+        return label;
+      })
+    );
+    if (!state.sources.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No feeds configured.";
+      sources.replaceChildren(empty);
+    }
+    const custom = state.channels.filter((channel) => !channel.builtin);
+    channels.replaceChildren(
+      ...custom.map((channel) => {
+        const label = document.createElement("label");
+        label.className = "feed-config-item";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = channel.id;
+        input.dataset.exportChannel = "true";
+        const text = document.createElement("span");
+        const name = document.createElement("span");
+        name.className = "feed-config-name";
+        name.textContent = channel.name;
+        const note = document.createElement("span");
+        note.className = "feed-config-note";
+        note.textContent = configChannelNote(channel);
+        text.append(name, note);
+        label.append(input, text);
+        return label;
+      })
+    );
+    if (!custom.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No custom channels.";
+      channels.replaceChildren(empty);
+    }
+    updateExportConfigCount();
+  };
+
+  const openExportConfig = () => {
+    rememberModalFocus();
+    renderExportConfig();
+    setText("feed-export-status", "");
+    const preview = $("feed-export-preview");
+    if (preview) {
+      preview.hidden = true;
+      preview.value = "";
+    }
+    const copy = $("feed-export-copy");
+    if (copy) copy.hidden = true;
+    const modal = $("feed-export-modal");
+    if (modal) modal.hidden = false;
+  };
+
+  const exportConfig = async () => {
+    const sourceIds = [
+      ...document.querySelectorAll("#feed-export-sources input:checked"),
+    ].map((input) => input.value);
+    const channelIds = [
+      ...document.querySelectorAll("#feed-export-channels input:checked"),
+    ].map((input) => input.value);
+    const status = $("feed-export-status");
+    if (!sourceIds.length && !channelIds.length) {
+      if (status) status.textContent = "Select at least one feed or channel.";
+      return;
+    }
+    const run = $("feed-export-run");
+    if (run) run.disabled = true;
+    try {
+      if (status) status.textContent = "Building JSON…";
+      const result = await api("POST", "/api/v1/config/export", {
+        source_ids: sourceIds,
+        channel_ids: channelIds,
+      });
+      let downloaded = false;
+      try {
+        if (typeof window.orqella?.download === "function") {
+          await window.orqella.download({
+            path: `/api/v1/config/exports/${encodeURIComponent(result.id)}`,
+            filename: result.filename,
+          });
+          downloaded = true;
+        }
+      } catch {
+        downloaded = false;
+      }
+      if (!downloaded) {
+        const preview = $("feed-export-preview");
+        if (preview) {
+          preview.value = result.content || "";
+          preview.hidden = false;
+        }
+        const copy = $("feed-export-copy");
+        if (copy) copy.hidden = false;
+        if (status) {
+          status.textContent =
+            "Download unavailable. Approve Downloads for Feed in Settings → Modules, or copy the JSON below.";
+          status.dataset.tone = "bad";
+        }
+        showToast("Config built; download needs the Downloads permission", "bad");
+      } else {
+        showToast("Config downloaded");
+        closeModal("feed-export-modal");
+      }
+    } catch (error) {
+      if (status) status.textContent = errorMessage(error);
+      showToast(errorMessage(error), "bad");
+    } finally {
+      if (run) run.disabled = false;
+    }
+  };
+
+  const updateImportConfigCount = () => {
+    const sources = [
+      ...document.querySelectorAll("#feed-config-import-sources input:checked"),
+    ].length;
+    const channels = [
+      ...document.querySelectorAll("#feed-config-import-channels input:checked"),
+    ].length;
+    setText(
+      "feed-config-import-count",
+      `${fmtNumber(sources)} feed${sources === 1 ? "" : "s"} · ${fmtNumber(
+        channels
+      )} channel${channels === 1 ? "" : "s"}`
+    );
+    const run = $("feed-config-import-run");
+    if (run) run.disabled = sources + channels === 0;
+  };
+
+  const renderImportConfig = (inspected) => {
+    const sources = $("feed-config-import-sources");
+    const channels = $("feed-config-import-channels");
+    if (!sources || !channels) return;
+    sources.replaceChildren(
+      ...inspected.sources.map((source) => {
+        const label = document.createElement("label");
+        label.className = "feed-config-item";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = source.key;
+        input.dataset.importSource = "true";
+        input.checked = !source.error;
+        input.disabled = Boolean(source.error);
+        const text = document.createElement("span");
+        const name = document.createElement("span");
+        name.className = "feed-config-name";
+        name.textContent = source.name || source.kind;
+        const note = document.createElement("span");
+        note.className = "feed-config-note";
+        note.dataset.tone = source.error ? "bad" : "";
+        note.textContent = source.error
+          ? source.error
+          : [
+              source.kind,
+              source.duplicate ? "already present" : "new",
+              source.folder?.length ? source.folder.join(" / ") : null,
+              source.hidden ? "hidden" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+        text.append(name, note);
+        label.append(input, text);
+        return label;
+      })
+    );
+    if (!inspected.sources.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No feeds in this file.";
+      sources.replaceChildren(empty);
+    }
+    channels.replaceChildren(
+      ...inspected.channels.map((channel) => {
+        const label = document.createElement("label");
+        label.className = "feed-config-item";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = channel.key;
+        input.dataset.importChannel = "true";
+        input.dataset.sourceKeys = JSON.stringify(channel.source_keys || []);
+        input.dataset.allSources = String(Boolean(channel.all_sources));
+        input.checked = !channel.error;
+        input.disabled = Boolean(channel.error);
+        const text = document.createElement("span");
+        const name = document.createElement("span");
+        name.className = "feed-config-name";
+        name.textContent = channel.name;
+        const note = document.createElement("span");
+        note.className = "feed-config-note";
+        note.dataset.tone = channel.error ? "bad" : "";
+        note.textContent = channel.error
+          ? channel.error
+          : [
+              channel.all_sources
+                ? "all sources"
+                : `${channel.source_keys.length} source${
+                    channel.source_keys.length === 1 ? "" : "s"
+                  }`,
+              channel.duplicate_name ? "name exists" : null,
+              channel.hidden ? "hidden" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+        text.append(name, note);
+        label.append(input, text);
+        return label;
+      })
+    );
+    if (!inspected.channels.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No channels in this file.";
+      channels.replaceChildren(empty);
+    }
+    const preview = $("feed-config-import-preview");
+    if (preview) preview.hidden = false;
+    updateImportConfigCount();
+  };
+
+  const loadImportConfig = async ({ content = null, url = null } = {}) => {
+    const status = $("feed-config-import-status");
+    try {
+      if (status) {
+        status.textContent = "Reading config…";
+        status.dataset.tone = "";
+      }
+      const inspected = await api("POST", "/api/v1/config/inspect", {
+        content,
+        url,
+      });
+      state.configImport = { content: inspected.content };
+      renderImportConfig(inspected);
+      if (status) {
+        status.textContent = inspected.errors?.length
+          ? `${inspected.errors.length} item(s) need attention.`
+          : "Config loaded.";
+        status.dataset.tone = inspected.errors?.length ? "bad" : "";
+      }
+    } catch (error) {
+      state.configImport = null;
+      const preview = $("feed-config-import-preview");
+      if (preview) preview.hidden = true;
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const openImportConfig = () => {
+    rememberModalFocus();
+    state.configImport = null;
+    const status = $("feed-config-import-status");
+    if (status) {
+      status.textContent = "";
+      status.dataset.tone = "";
+    }
+    const preview = $("feed-config-import-preview");
+    if (preview) preview.hidden = true;
+    const file = $("feed-config-import-file");
+    if (file) file.value = "";
+    const url = $("feed-config-import-url");
+    if (url) url.value = "";
+    const run = $("feed-config-import-run");
+    if (run) run.disabled = true;
+    const modal = $("feed-import-modal");
+    if (modal) modal.hidden = false;
+  };
+
+  const importConfig = async () => {
+    if (!state.configImport?.content) return;
+    const sourceKeys = [
+      ...document.querySelectorAll("#feed-config-import-sources input:checked"),
+    ].map((input) => input.value);
+    const channelKeys = [
+      ...document.querySelectorAll("#feed-config-import-channels input:checked"),
+    ].map((input) => input.value);
+    const status = $("feed-config-import-status");
+    if (!sourceKeys.length && !channelKeys.length) {
+      if (status) status.textContent = "Select at least one feed or channel.";
+      return;
+    }
+    const run = $("feed-config-import-run");
+    if (run) run.disabled = true;
+    try {
+      if (status) {
+        status.textContent = "Importing…";
+        status.dataset.tone = "";
+      }
+      const result = await api("POST", "/api/v1/config/import", {
+        content: state.configImport.content,
+        source_keys: sourceKeys,
+        channel_keys: channelKeys,
+      });
+      closeModal("feed-import-modal");
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      const pieces = [
+        `${result?.imported_sources ?? 0} feed${
+          (result?.imported_sources ?? 0) === 1 ? "" : "s"
+        }`,
+        `${result?.imported_channels ?? 0} channel${
+          (result?.imported_channels ?? 0) === 1 ? "" : "s"
+        }`,
+      ];
+      showToast(`Imported ${pieces.join(" and ")}`, result?.errors?.length ? "bad" : "ok");
+      if (result?.errors?.length) {
+        setText("feed-maintenance-status", result.errors.join(" · "));
+      }
+    } catch (error) {
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+      showToast(errorMessage(error), "bad");
+    } finally {
+      if (run) run.disabled = false;
+    }
+  };
+
   const exportSources = async (format) => {
     try {
       const result = await api("GET", `/api/v1/export?format=${format}`);
@@ -2850,11 +3240,14 @@
 
   const pruneNow = async () => {
     const retention = state.status?.config?.retention_days;
+    const limit = state.status?.config?.db_size_limit_bytes || 0;
     const confirmed = await showConfirm({
-      title: "Prune expired items?",
+      title: "Prune now?",
       message: `Remove items older than ${
         retention ?? "the configured"
-      } days? Saved items are kept.`,
+      } days${
+        limit ? " and prune the oldest unsaved items to the database size limit" : ""
+      }? Saved items are kept.`,
       confirmLabel: "Prune now",
       danger: true,
     });
@@ -2862,7 +3255,17 @@
     const status = $("feed-maintenance-status");
     try {
       const result = await api("POST", "/api/v1/maintenance/prune");
-      if (status) status.textContent = `Removed ${result?.removed ?? 0} expired items.`;
+      const sizeDeleted = Number(result?.size_deleted) || 0;
+      const mediaCleared = Number(result?.size_media_cleared) || 0;
+      let message = `Removed ${result?.removed ?? 0} expired items`;
+      if (sizeDeleted) message += ` and ${sizeDeleted} for the size limit`;
+      if (mediaCleared) message += `; cleared ${mediaCleared} cached images`;
+      if (status) {
+        status.textContent = result?.over_limit
+          ? `${message}. Database is still over its size limit.`
+          : `${message}.`;
+        status.dataset.tone = result?.over_limit ? "bad" : "";
+      }
       if (state.selected) closeReader();
       await Promise.all([
         loadSources(),
@@ -2870,7 +3273,13 @@
         loadItems({ reset: true }),
         loadStatus(),
       ]);
-      showToast(`Removed ${result?.removed ?? 0} expired items`);
+      updateMaintenanceDescription();
+      showToast(
+        result?.over_limit
+          ? "Pruned, but the database is still over its limit"
+          : "Prune complete",
+        result?.over_limit ? "bad" : "ok"
+      );
     } catch (error) {
       if (status) status.textContent = errorMessage(error);
       showToast(errorMessage(error), "bad");
@@ -2879,11 +3288,42 @@
 
   const updateMaintenanceDescription = () => {
     const description = $("feed-maintenance-description");
+    const warning = $("feed-size-warning");
     if (!description) return;
-    const retention = state.status?.config?.retention_days;
-    description.textContent = retention
-      ? `Create a consistent SQLite backup. Retention is ${retention} days; prune expired items now.`
-      : "Create a consistent SQLite backup or remove expired items now.";
+    const storage = state.status?.storage || {};
+    const config = state.status?.config || {};
+    const retention = config.retention_days;
+    const limit = Number(config.db_size_limit_bytes) || 0;
+    const total = (Number(storage.db_bytes) || 0) + (Number(storage.wal_bytes) || 0);
+    const savedBytes = Number(storage.saved_bytes) || 0;
+    const parts = [];
+    if (retention) parts.push(`retention ${retention} days`);
+    parts.push(
+      limit
+        ? `database ${fmtBytes(total)} of ${fmtBytes(limit)}`
+        : `database ${fmtBytes(total)}, no size limit`
+    );
+    parts.push("saved items are never pruned");
+    description.textContent = `Create a consistent SQLite backup. ${parts.join(" · ")}.`;
+    if (!warning) return;
+    if (limit && total > limit) {
+      warning.hidden = false;
+      warning.dataset.tone = savedBytes >= limit ? "bad" : "";
+      warning.textContent =
+        savedBytes >= limit
+          ? `Saved items account for about ${fmtBytes(
+              savedBytes
+            )} of stored text, at or above the ${fmtBytes(
+              limit
+            )} limit. Saved items are never deleted; remove some or increase the database size limit.`
+          : `The database is over its ${fmtBytes(
+              limit
+            )} limit. Feed prunes the oldest unsaved items automatically; run Prune now to do it immediately.`;
+    } else {
+      warning.hidden = true;
+      warning.textContent = "";
+      warning.dataset.tone = "";
+    }
   };
 
   const READER_WIDTH_KEY = "feed.reader_width";
@@ -3262,13 +3702,119 @@
     $("feed-source-test")?.addEventListener("click", testSource);
 
     $("feed-opml-export")?.addEventListener("click", () => exportSources("opml"));
-    $("feed-json-export")?.addEventListener("click", () => exportSources("json"));
+    $("feed-config-export")?.addEventListener("click", openExportConfig);
+    $("feed-config-import")?.addEventListener("click", openImportConfig);
     $("feed-opml-import")?.addEventListener("click", () => $("feed-opml-file")?.click());
     $("feed-opml-file")?.addEventListener("change", async (event) => {
       const file = event.target.files?.[0];
       event.target.value = "";
       await importSources(file);
     });
+    $("feed-export-select-all")?.addEventListener("click", () => {
+      document
+        .querySelectorAll(
+          "#feed-export-sources input[type=checkbox], #feed-export-channels input[type=checkbox]"
+        )
+        .forEach((input) => {
+          input.checked = true;
+        });
+      updateExportConfigCount();
+    });
+    $("feed-export-clear")?.addEventListener("click", () => {
+      document
+        .querySelectorAll(
+          "#feed-export-sources input[type=checkbox], #feed-export-channels input[type=checkbox]"
+        )
+        .forEach((input) => {
+          input.checked = false;
+        });
+      updateExportConfigCount();
+    });
+    $("feed-export-sources")?.addEventListener("change", updateExportConfigCount);
+    $("feed-export-channels")?.addEventListener("change", updateExportConfigCount);
+    $("feed-export-run")?.addEventListener("click", exportConfig);
+    $("feed-export-copy")?.addEventListener("click", async () => {
+      const preview = $("feed-export-preview");
+      try {
+        await navigator.clipboard.writeText(preview?.value || "");
+        showToast("Config JSON copied");
+      } catch (error) {
+        showToast(errorMessage(error), "bad");
+      }
+    });
+    $("feed-config-import-file")?.addEventListener("change", async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      try {
+        await loadImportConfig({ content: await file.text() });
+      } catch (error) {
+        showToast(errorMessage(error), "bad");
+      }
+    });
+    $("feed-config-import-url-load")?.addEventListener("click", () => {
+      const url = String($("feed-config-import-url")?.value || "").trim();
+      if (!url) {
+        setText("feed-config-import-status", "Enter a config URL.");
+        return;
+      }
+      loadImportConfig({ url });
+    });
+    $("feed-config-import-url")?.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      $("feed-config-import-url-load")?.click();
+    });
+    $("feed-config-import-select-all")?.addEventListener("click", () => {
+      document
+        .querySelectorAll(
+          "#feed-config-import-sources input[type=checkbox], #feed-config-import-channels input[type=checkbox]"
+        )
+        .forEach((input) => {
+          if (!input.disabled) input.checked = true;
+        });
+      document
+        .querySelectorAll("#feed-config-import-channels input:checked")
+        .forEach((input) => {
+          if (input.dataset.allSources === "false") {
+            for (const key of JSON.parse(input.dataset.sourceKeys || "[]")) {
+              const source = [
+                ...document.querySelectorAll(
+                  "#feed-config-import-sources input[type=checkbox]"
+                ),
+              ].find((entry) => entry.value === key && !entry.disabled);
+              if (source) source.checked = true;
+            }
+          }
+        });
+      updateImportConfigCount();
+    });
+    $("feed-config-import-clear")?.addEventListener("click", () => {
+      document
+        .querySelectorAll(
+          "#feed-config-import-sources input[type=checkbox], #feed-config-import-channels input[type=checkbox]"
+        )
+        .forEach((input) => {
+          input.checked = false;
+        });
+      updateImportConfigCount();
+    });
+    $("feed-config-import-sources")?.addEventListener("change", updateImportConfigCount);
+    $("feed-config-import-channels")?.addEventListener("change", (event) => {
+      const input = event.target;
+      if (input?.checked && input.dataset?.allSources === "false") {
+        for (const key of JSON.parse(input.dataset.sourceKeys || "[]")) {
+          const source = [
+            ...document.querySelectorAll(
+              "#feed-config-import-sources input[type=checkbox]"
+            ),
+          ].find((entry) => entry.value === key && !entry.disabled);
+          if (source) source.checked = true;
+        }
+      }
+      updateImportConfigCount();
+    });
+    $("feed-config-import-run")?.addEventListener("click", importConfig);
     $("feed-manage-backup")?.addEventListener("click", createBackup);
     $("feed-manage-prune")?.addEventListener("click", pruneNow);
 

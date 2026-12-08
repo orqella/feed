@@ -124,3 +124,11 @@ with your own API key/user ID, stay within their request limits, and do not
 bypass the image CDN's hotlink protection. Gelbooru can be used as a
 metadata/link source; image thumbnails are not fetched through a forged
 `Referer`.
+
+## Feed config transfers
+
+The JSON mapping described here configures one source adapter. The
+**Export config / Import config** dialogs use a separate `orqella-feed-config`
+format that carries multiple source definitions plus channel rules, membership,
+and folder paths. See the backup and size section of
+[`DESIGN.md`](DESIGN.md) for that format and its validation rules.

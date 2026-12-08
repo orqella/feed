@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.9.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.10.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -804,10 +804,14 @@ Responses are JSON; errors use:
 | POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
 | GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
 | POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
-| POST | `/api/v1/maintenance/prune` | Run retention now |
+| POST | `/api/v1/maintenance/prune` | Run retention and size pruning now |
 | POST | `/api/v1/maintenance/backup` | Create a `VACUUM INTO` backup |
-| GET | `/api/v1/export?format=json\|opml` | Consistent data export |
-| POST | `/api/v1/import` | OPML or JSON import |
+| GET | `/api/v1/export?format=json\|opml` | Consistent source data export |
+| POST | `/api/v1/import` | OPML or legacy JSON source import |
+| POST | `/api/v1/config/export` | Build a selected feed/channel config JSON |
+| GET | `/api/v1/config/exports/:id` | Download a prepared config JSON |
+| POST | `/api/v1/config/inspect` | Load and validate a config from content or URL |
+| POST | `/api/v1/config/import` | Add selected feeds and channels |
 
 ### 9.2 List query
 
@@ -1013,6 +1017,15 @@ items plus source, item, and saved counts.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.
+- The maintenance panel shows current DB/WAL size against the configured
+  limit, warns when saved text alone reaches it, and lets **Prune now** run
+  retention plus size pruning immediately.
+- **Export config** opens a picker of feeds and custom channels; selecting a
+  channel includes its source configs. **Import config** accepts a file or
+  direct URL, shows a validated preview, supports Select all, and auto-selects
+  a channel's sources when the channel is chosen. The JSON download uses the
+  `downloads` permission; the dialog also offers the JSON for copying if the
+  permission is unavailable.
 - The source context menu offers **Add to channel**. It lists custom channels,
   disables ones that already include the source (or already cover all
   sources), and updates the chosen channel's membership without opening the
@@ -1142,14 +1155,41 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - A sidecar log is captured by Orqella; the UI links to the health panel, not
   the raw log, for normal users.
 
-### 12.4 Backup and restore
+### 12.4 Backup, retention, and size
 
 - `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`
   and keeps the 20 newest backups; the UI exposes it in **Sources →
   Maintenance**.
-- `GET /api/v1/export?format=json` exports source definitions; OPML remains the
-  RSS subscription format. JSON import restores all source kinds. A single bad
-  OPML/JSON entry is reported without aborting the valid entries.
+- Retention deletes items older than `retention_days` unless `item_state.
+  saved_at` is set. Saved items are never deleted by retention or size pruning.
+- `db_size_limit_mb` (0 disables) is a physical limit on `feed.db` plus its
+  WAL. When exceeded, the maintenance pass clears disposable media cache,
+  compacts the database, and then deletes the oldest unsaved items in bounded
+  batches (at most 5,000 rows per pass, six passes, oldest first). It stops if
+  SQLite cannot compact, so a busy writer cannot cause an unbounded delete
+  cascade. `saved_bytes` in status estimates stored text held by saved items;
+  when saved data alone approaches the limit the UI warns to delete saved items
+  or raise the limit.
+- An item's stored payload is capped at 1 MiB in `normalize::prepare` (raw JSON
+  is dropped first, then duplicated text/HTML is trimmed). This keeps one
+  oversized feed item from forcing a large prune.
+- Manual prune returns the retention and size-prune counts plus the remaining
+  size, limit, saved item count, and saved-text estimate.
+- `GET /api/v1/export?format=json` remains the legacy source-definition
+  export; OPML remains the RSS subscription format. The config transfer
+  endpoints use `orqella-feed-config` version 1 with `sources` and `channels`
+  arrays. Channels carry filters, sort, hidden/enabled state, `all_sources`, and
+  `source_keys`; sources carry kind/config/labels/interval and an optional
+  folder path. Export auto-includes a selected explicit channel's sources.
+  Import reuses identical local sources, creates selected folders, previews
+  validation errors, and gives duplicate channel names an `(imported)` suffix.
+  A selected channel whose source keys were neither selected nor already local
+  is skipped with an error rather than silently losing membership. Like the
+  SQLite file itself, exported JSON can contain credentials embedded in custom
+  source URLs; the UI warns that exports should be treated as secrets.
+- Config JSON is written under `data/exports/` and downloaded through the
+  daemon's prepared-download route, which requires the `downloads` permission.
+  Direct-URL import is fetched through the SSRF-safe client with a 4 MiB cap.
 - Orqella backups include `data/`; the DB is in WAL mode, so a live raw copy
   can miss the WAL. Use the backup action or stop the sidecar first.
 - Restore: stop the sidecar, remove stale `-wal`/`-shm`, replace

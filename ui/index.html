@@ -260,13 +260,14 @@
         <div class="row spread">
           <div>
             <p class="eyebrow">Export / import</p>
-            <p class="small muted">OPML imports RSS subscriptions. JSON exports or restores every source kind and its config.</p>
+            <p class="small muted">OPML imports RSS subscriptions. Feed config JSON carries sources, channels, filters, and folders.</p>
           </div>
           <div class="row">
             <button class="button ghost" type="button" id="feed-opml-export">Export OPML</button>
-            <button class="button ghost" type="button" id="feed-json-export">Export JSON</button>
-            <button class="button ghost" type="button" id="feed-opml-import">Import file</button>
-            <input type="file" id="feed-opml-file" accept=".opml,.xml,.json,text/xml,application/xml,application/json" hidden>
+            <button class="button ghost" type="button" id="feed-config-export">Export config…</button>
+            <button class="button ghost" type="button" id="feed-opml-import">Import OPML</button>
+            <button class="button ghost" type="button" id="feed-config-import">Import config…</button>
+            <input type="file" id="feed-opml-file" accept=".opml,.xml,text/xml,application/xml" hidden>
           </div>
         </div>
         <textarea id="feed-opml-text" class="mono feed-opml-text" rows="5" readonly placeholder="Export appears here."></textarea>
@@ -276,6 +277,7 @@
           <div>
             <p class="eyebrow">Maintenance</p>
             <p class="small muted" id="feed-maintenance-description">Create a consistent SQLite backup or remove expired items now.</p>
+            <p class="small feed-form-status" id="feed-size-warning" role="status" hidden></p>
           </div>
           <div class="row">
             <button class="button ghost" type="button" id="feed-manage-backup">Create backup</button>
@@ -463,6 +465,99 @@
           </div>
         </div>
       </form>
+    </section>
+  </div>
+
+  <div class="feed-modal-backdrop" id="feed-export-modal" hidden>
+    <section class="feed-modal feed-modal-wide" role="dialog" aria-modal="true" aria-labelledby="feed-export-title">
+      <header class="row spread feed-modal-head">
+        <div>
+          <p class="eyebrow">Export</p>
+          <h2 id="feed-export-title">Export feed config</h2>
+        </div>
+        <button class="icon-button" type="button" data-close="feed-export-modal" aria-label="Close">×</button>
+      </header>
+      <div class="feed-form-body">
+        <p class="small muted">Select feeds or whole channels. A channel brings its feed configs and filters into one JSON file. Folders are preserved.</p>
+        <div class="row spread feed-config-tools">
+          <div class="row">
+            <button class="button ghost" type="button" id="feed-export-select-all">Select all</button>
+            <button class="button ghost" type="button" id="feed-export-clear">Clear</button>
+          </div>
+          <span class="small muted" id="feed-export-count"></span>
+        </div>
+        <div class="feed-config-picker">
+          <section class="feed-config-group">
+            <p class="eyebrow">Feeds</p>
+            <div class="feed-check-list feed-config-list" id="feed-export-sources"></div>
+          </section>
+          <section class="feed-config-group">
+            <p class="eyebrow">Channels</p>
+            <div class="feed-check-list feed-config-list" id="feed-export-channels"></div>
+          </section>
+        </div>
+        <p class="small muted" id="feed-export-status" role="status"></p>
+        <textarea id="feed-export-preview" class="mono feed-opml-text" rows="6" readonly hidden></textarea>
+        <div class="row">
+          <button class="button ghost" type="button" id="feed-export-copy" hidden>Copy JSON</button>
+        </div>
+      </div>
+      <div class="row spread feed-modal-actions">
+        <button class="button ghost" type="button" data-close="feed-export-modal">Cancel</button>
+        <button class="button" type="button" id="feed-export-run">Export JSON</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="feed-modal-backdrop" id="feed-import-modal" hidden>
+    <section class="feed-modal feed-modal-wide" role="dialog" aria-modal="true" aria-labelledby="feed-import-title">
+      <header class="row spread feed-modal-head">
+        <div>
+          <p class="eyebrow">Import</p>
+          <h2 id="feed-import-title">Import feed config</h2>
+        </div>
+        <button class="icon-button" type="button" data-close="feed-import-modal" aria-label="Close">×</button>
+      </header>
+      <div class="feed-form-body">
+        <p class="small muted">Load a Feed config JSON file or URL, then choose what to add. Existing identical feeds are reused.</p>
+        <div class="feed-form-grid">
+          <label class="field">
+            <span>Config file</span>
+            <input type="file" id="feed-config-import-file" accept=".json,application/json">
+          </label>
+          <label class="field">
+            <span>or direct URL</span>
+            <div class="row feed-config-url-row">
+              <input type="url" id="feed-config-import-url" placeholder="https://example.com/feed-config.json" spellcheck="false">
+              <button class="button ghost" type="button" id="feed-config-import-url-load">Load</button>
+            </div>
+          </label>
+        </div>
+        <p class="small feed-form-status" id="feed-config-import-status" role="status"></p>
+        <div id="feed-config-import-preview" hidden>
+          <div class="row spread feed-config-tools">
+            <div class="row">
+              <button class="button ghost" type="button" id="feed-config-import-select-all">Select all</button>
+              <button class="button ghost" type="button" id="feed-config-import-clear">Clear</button>
+            </div>
+            <span class="small muted" id="feed-config-import-count"></span>
+          </div>
+          <div class="feed-config-picker">
+            <section class="feed-config-group">
+              <p class="eyebrow">Feeds</p>
+              <div class="feed-check-list feed-config-list" id="feed-config-import-sources"></div>
+            </section>
+            <section class="feed-config-group">
+              <p class="eyebrow">Channels</p>
+              <div class="feed-check-list feed-config-list" id="feed-config-import-channels"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+      <div class="row spread feed-modal-actions">
+        <button class="button ghost" type="button" data-close="feed-import-modal">Cancel</button>
+        <button class="button" type="button" id="feed-config-import-run" disabled>Import selected</button>
+      </div>
     </section>
   </div>
 

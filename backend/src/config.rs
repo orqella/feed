@@ -11,6 +11,7 @@ use serde::Deserialize;
 pub struct ModuleConfig {
     pub default_refresh_minutes: u64,
     pub retention_days: u64,
+    pub db_size_limit_mb: u64,
     pub recommendations: bool,
     pub load_remote_images: bool,
     pub show_thumbnails: bool,
@@ -23,6 +24,7 @@ impl Default for ModuleConfig {
         Self {
             default_refresh_minutes: 15,
             retention_days: 90,
+            db_size_limit_mb: 4096,
             recommendations: true,
             load_remote_images: false,
             show_thumbnails: true,
@@ -39,6 +41,10 @@ impl ModuleConfig {
 
     pub fn retention_days(&self) -> u64 {
         self.retention_days.clamp(7, 365)
+    }
+
+    pub fn db_size_limit_bytes(&self) -> u64 {
+        self.db_size_limit_mb.clamp(0, 102_400) * 1024 * 1024
     }
 
     pub fn log_filter(&self) -> String {

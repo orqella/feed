@@ -30,7 +30,8 @@ person, and never asks for an account or sends behavioral data anywhere.
   universal fallback.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
-  into the sidecar; there is no database service.
+  into the sidecar; there is no database service. A configurable database size
+  limit prunes the oldest unsaved items when needed.
 - **Separates views from organization.** Channels combine source membership
   with labels, tags, keywords, authors, domains, languages, media-only filters,
   and maximum age. Nested source folders keep the rail navigable without
@@ -44,6 +45,9 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Reads the article when asked.** Reader mode extracts the page through the
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
+- **Moves configuration between installs.** Export selected feeds or whole
+  channels to JSON, optionally downloading the file, then preview a config
+  from a file or URL and import only the feeds and channels you choose.
 - **Stays useful offline.** The page has clear loading, empty, error, and
   sidecar-stopped states. Search and cached items keep working while upstream
   sources are unavailable.
@@ -147,8 +151,14 @@ sidecar is stopped.
 
 - **Sources → Maintenance → Create backup** runs SQLite `VACUUM INTO` under
   `data/backups/`; the 20 newest backups are kept.
-- Prune removes items past the configured retention period. Saved items are
-  kept; hidden items are not exempt.
+- Prune removes items past the configured retention period. A database size
+  limit (MB) additionally removes the oldest unsaved items when the file grows
+  too large. Saved items are never removed; if saved items alone exceed the
+  limit, Feed warns instead of deleting them. Hidden items are not exempt.
+- Config export/import moves feeds, channels, filters, membership, and folders
+  between installs as JSON. Approve the module's **Downloads** permission to
+  save the export file from the dialog. Config JSON can contain API keys stored
+  in custom source URLs; treat exported files as secrets.
 - Restore by stopping the module, replacing `data/feed.db` with a backup, and
   starting it again. Sources, channels, reading state, and learned weights
   travel with the file.

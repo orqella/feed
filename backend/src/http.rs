@@ -140,6 +140,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/export", get(export))
         .route("/api/v1/import", post(import))
+        .route("/api/v1/config/export", post(export_config))
+        .route("/api/v1/config/inspect", post(inspect_config))
+        .route("/api/v1/config/import", post(import_config))
+        .route("/api/v1/config/exports/{id}", get(download_config))
         .route("/api/v1/maintenance/prune", post(prune))
         .route("/api/v1/maintenance/backup", post(backup))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
@@ -439,6 +443,8 @@ struct ModuleConfigView {
     default_refresh_minutes: u64,
     default_refresh_seconds: u64,
     retention_days: u64,
+    db_size_limit_mb: u64,
+    db_size_limit_bytes: u64,
     recommendations: bool,
     load_remote_images: bool,
     show_thumbnails: bool,
@@ -481,6 +487,8 @@ async fn status(
             default_refresh_minutes: state.config.default_refresh_minutes,
             default_refresh_seconds: state.config.refresh_seconds(),
             retention_days: state.config.retention_days(),
+            db_size_limit_mb: state.config.db_size_limit_mb,
+            db_size_limit_bytes: state.config.db_size_limit_bytes(),
             recommendations: state.config.recommendations,
             load_remote_images: state.config.load_remote_images,
             show_thumbnails: state.config.show_thumbnails,
@@ -2138,6 +2146,194 @@ async fn record_impressions(
     Ok(Json(json!({ "ok": true })))
 }
 
+const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct ConfigExportRequest {
+    #[serde(default)]
+    source_ids: Vec<String>,
+    #[serde(default)]
+    channel_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ConfigExportResponse {
+    id: String,
+    filename: String,
+    content: String,
+}
+
+fn prune_config_exports(directory: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_json = path.extension().and_then(|value| value.to_str()) == Some("json");
+        if !is_json {
+            continue;
+        }
+        if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified())
+            && modified < cutoff
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+async fn export_config(
+    State(state): State<AppState>,
+    Json(body): Json<ConfigExportRequest>,
+) -> Result<Json<ConfigExportResponse>, ApiError> {
+    let file =
+        crate::config_transfer::build_export(&state.pool, &body.source_ids, &body.channel_ids)
+            .await
+            .map_err(|error| ApiError::bad_request("config_export_failed", format!("{error:#}")))?;
+    if file.sources.is_empty() && file.channels.is_empty() {
+        return Err(ApiError::bad_request(
+            "config_empty",
+            "Select at least one source or channel.",
+        ));
+    }
+    let content = serde_json::to_string_pretty(&file)
+        .map_err(|error| ApiError::internal("config_export_failed", error))?;
+    let directory = state.data_dir.join("exports");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| ApiError::internal("config_export_failed", error))?;
+    prune_config_exports(&directory);
+    let id = repo::new_id();
+    let path = directory.join(format!("{id}.json"));
+    std::fs::write(&path, content.as_bytes())
+        .map_err(|error| ApiError::internal("config_export_failed", error))?;
+    let filename = format!("feed-config-{}.json", Utc::now().format("%Y%m%d-%H%M"));
+    Ok(Json(ConfigExportResponse {
+        id,
+        filename,
+        content,
+    }))
+}
+
+async fn download_config(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if id.is_empty()
+        || id.len() > 80
+        || !id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return Err(ApiError::not_found(
+            "config_export_not_found",
+            "That export does not exist.",
+        ));
+    }
+    let path = state.data_dir.join("exports").join(format!("{id}.json"));
+    let bytes = std::fs::read(&path).map_err(|_| {
+        ApiError::not_found("config_export_not_found", "That export does not exist.")
+    })?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(bytes))
+        .map_err(|error| ApiError::internal("config_export_failed", error))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigInspectRequest {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+async fn config_content(
+    state: &AppState,
+    content: Option<String>,
+    url: Option<String>,
+) -> Result<String, ApiError> {
+    if let Some(content) = content.filter(|value| !value.trim().is_empty()) {
+        return Ok(content);
+    }
+    let Some(url) = url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(ApiError::bad_request(
+            "config_missing",
+            "Provide a config file or a direct URL.",
+        ));
+    };
+    let parsed = Url::parse(&url)
+        .map_err(|_| ApiError::bad_request("config_url_invalid", "Enter a valid URL."))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ApiError::bad_request(
+            "config_url_invalid",
+            "Only http and https URLs are allowed.",
+        ));
+    }
+    let response = state
+        .reader_client
+        .get(
+            &url,
+            &[("Accept", "application/json, text/plain;q=0.9")],
+            MAX_CONFIG_BYTES,
+        )
+        .await
+        .map_err(|error| ApiError::bad_request("config_fetch_failed", error.to_string()))?;
+    if !response.is_success() {
+        return Err(ApiError::bad_request(
+            "config_fetch_failed",
+            format!("The URL returned HTTP {}.", response.status),
+        ));
+    }
+    String::from_utf8(response.body)
+        .map_err(|_| ApiError::bad_request("config_fetch_failed", "The URL is not UTF-8 text."))
+}
+
+async fn inspect_config(
+    State(state): State<AppState>,
+    Json(body): Json<ConfigInspectRequest>,
+) -> Result<Json<crate::config_transfer::InspectResult>, ApiError> {
+    let content = config_content(&state, body.content, body.url).await?;
+    let result = crate::config_transfer::inspect(&state.pool, &state.registry, &content)
+        .await
+        .map_err(|error| ApiError::bad_request("config_invalid", format!("{error:#}")))?;
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigImportRequest {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    source_keys: Vec<String>,
+    #[serde(default)]
+    channel_keys: Vec<String>,
+}
+
+async fn import_config(
+    State(state): State<AppState>,
+    Json(body): Json<ConfigImportRequest>,
+) -> Result<Json<crate::config_transfer::ImportResult>, ApiError> {
+    let content = config_content(&state, body.content, body.url).await?;
+    let result = crate::config_transfer::import(
+        &state.pool,
+        &state.registry,
+        &content,
+        &body.source_keys,
+        &body.channel_keys,
+    )
+    .await
+    .map_err(|error| ApiError::bad_request("config_import_failed", format!("{error:#}")))?;
+    Ok(Json(result))
+}
+
 #[derive(Debug, Deserialize)]
 struct ExportParams {
     #[serde(default)]
@@ -2458,9 +2654,26 @@ async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let media_removed = repo::prune_media_cache(&state.pool)
         .await
         .map_err(|error| ApiError::internal("prune_failed", error))?;
-    Ok(Json(
-        json!({ "removed": removed, "media_removed": media_removed }),
-    ))
+    let size = repo::enforce_db_size_limit(
+        &state.pool,
+        &state.db_path,
+        state.config.db_size_limit_bytes(),
+        state.fts_enabled,
+    )
+    .await
+    .map_err(|error| ApiError::internal("prune_failed", error))?;
+    Ok(Json(json!({
+        "removed": removed,
+        "media_removed": media_removed,
+        "size_deleted": size.deleted,
+        "size_media_cleared": size.media_cleared,
+        "db_bytes": size.db_bytes,
+        "wal_bytes": size.wal_bytes,
+        "limit_bytes": size.limit_bytes,
+        "over_limit": size.over_limit,
+        "saved_items": size.saved_items,
+        "saved_bytes": size.saved_bytes,
+    })))
 }
 
 fn clean_source_name(raw: String) -> Option<String> {
@@ -2604,6 +2817,8 @@ mod tests {
             IngestSettings {
                 default_interval_seconds: 900,
                 retention_days: 90,
+                db_size_limit_bytes: 0,
+                db_path: PathBuf::from("/tmp/feed-test/feed.db"),
                 max_items: 10,
                 fts_enabled: false,
             },

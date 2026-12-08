@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +21,8 @@ use crate::{
 pub struct IngestSettings {
     pub default_interval_seconds: u64,
     pub retention_days: u64,
+    pub db_size_limit_bytes: u64,
+    pub db_path: PathBuf,
     pub max_items: usize,
     pub fts_enabled: bool,
 }
@@ -477,8 +480,9 @@ impl Ingestor {
     }
 
     pub async fn run_maintenance(self: Arc<Self>) {
-        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        let mut ticker = tokio::time::interval(Duration::from_secs(60 * 60));
         loop {
+            ticker.tick().await;
             if let Err(error) = repo::prune(
                 &self.pool,
                 self.settings.retention_days,
@@ -488,7 +492,27 @@ impl Ingestor {
             {
                 tracing::warn!(%error, "feed retention prune failed");
             }
-            tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+            match repo::enforce_db_size_limit(
+                &self.pool,
+                &self.settings.db_path,
+                self.settings.db_size_limit_bytes,
+                self.settings.fts_enabled,
+            )
+            .await
+            {
+                Ok(outcome) if outcome.over_limit => {
+                    tracing::warn!(
+                        deleted = outcome.deleted,
+                        db_bytes = outcome.db_bytes,
+                        wal_bytes = outcome.wal_bytes,
+                        limit_bytes = outcome.limit_bytes,
+                        saved_bytes = outcome.saved_bytes,
+                        "database remains over its size limit"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "database size prune failed"),
+            }
         }
     }
 }
