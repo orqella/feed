@@ -38,7 +38,8 @@ has a documented public JSON endpoint and no feed.
     "score": "score",
     "comments": "comments",
     "content_warning": "content_warning",
-    "sensitive_media": "sensitive",
+    "sensitive_media": "rating",
+    "sensitive_media_values": ["questionable", "explicit"],
     "next_url": "paging.next"
   }
 }
@@ -75,7 +76,8 @@ array.
 | `tags` | Array of strings, or a separated string. `tags_separator` defaults to a comma. |
 | `media` | Array of strings or objects. `media_url`, `media_alt`, `media_width`, and `media_height` pick fields from each object. |
 | `content_warning` | A textual warning; a string is used verbatim. |
-| `sensitive_media` | Boolean; blurs the list thumbnail without adding warning text. |
+| `sensitive_media` | Boolean, or a string field compared with `sensitive_media_values`; blurs media without adding warning text. |
+| `sensitive_media_values` | Case-insensitive string values such as `questionable` or `explicit`. |
 | `next_url` | Optional URL or path to the next older page. It is used only by the **Older** backfill action; scheduled polling always reads the first page, so new items cannot be missed. |
 
 ## Safety and failure behavior

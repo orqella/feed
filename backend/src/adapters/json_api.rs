@@ -42,6 +42,7 @@ struct Mapping {
     comments: Option<String>,
     content_warning: Option<String>,
     sensitive_media: Option<String>,
+    sensitive_media_values: Option<Vec<String>>,
     next_url: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl Default for Mapping {
             comments: Some("comments".to_string()),
             content_warning: Some("content_warning".to_string()),
             sensitive_media: None,
+            sensitive_media_values: None,
             next_url: None,
         }
     }
@@ -380,7 +382,18 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .sensitive_media
         .as_deref()
         .and_then(|path| path_value(item, path))
-        .and_then(Value::as_bool)
+        .map(|value| {
+            value.as_bool().unwrap_or_else(|| {
+                value.as_str().is_some_and(|label| {
+                    mapping
+                        .sensitive_media_values
+                        .as_ref()
+                        .is_some_and(|values| {
+                            values.iter().any(|value| value.eq_ignore_ascii_case(label))
+                        })
+                })
+            })
+        })
         .unwrap_or(false);
     let raw = serde_json::to_string(item)
         .ok()
@@ -684,6 +697,23 @@ mod tests {
         assert_eq!(mapped.tags, vec!["1girl", "arknights", "long_hair"]);
         assert!(mapped.published_at.is_some());
         assert_eq!(mapped.media[0].url, "https://safebooru.org/thumb.jpg");
+    }
+
+    #[test]
+    fn maps_rating_values_to_sensitive_media() {
+        let item = serde_json::json!({
+            "id": 1,
+            "title": "Post",
+            "url": "https://example.com/post/1",
+            "rating": "explicit"
+        });
+        let mapping = Mapping {
+            sensitive_media: Some("rating".to_string()),
+            sensitive_media_values: Some(vec!["questionable".to_string(), "explicit".to_string()]),
+            ..Mapping::default()
+        };
+        let mapped = map_item(&item, &mapping, "https://example.com").unwrap();
+        assert!(mapped.sensitive_media);
     }
 
     #[test]

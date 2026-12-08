@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.6. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.7. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,

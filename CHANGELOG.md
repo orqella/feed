@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.7
+
+- Allow JSON sources to derive `sensitive_media` from string rating values
+  such as `questionable` or `explicit`.
+- Blur sensitive reader media until clicked.
+
 ## 0.8.6
 
 - Refresh the public README and add a screenshot.

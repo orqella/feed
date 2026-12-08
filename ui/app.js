@@ -1355,6 +1355,14 @@
           image.loading = "lazy";
           if (entry.width) image.width = entry.width;
           if (entry.height) image.height = entry.height;
+          if (detail.sensitive_media) {
+            image.classList.add("is-blurred");
+            image.title = "Sensitive media — click to reveal";
+            image.addEventListener("click", () => {
+              image.classList.remove("is-blurred");
+              image.title = "";
+            });
+          }
           mediaHost.append(image);
         });
       }
