@@ -55,6 +55,13 @@ async fn main() -> Result<()> {
     if media_backfilled > 0 {
         tracing::info!(items = media_backfilled, "backfilled item thumbnails");
     }
+    let channels_backfilled = repo::backfill_channel_explicit_sources(&pool).await?;
+    if channels_backfilled > 0 {
+        tracing::info!(
+            channels = channels_backfilled,
+            "backfilled channel source scope"
+        );
+    }
     let fts_enabled = db::fts_enabled(&pool).await;
     let shutdown_pool = pool.clone();
 

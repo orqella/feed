@@ -47,7 +47,13 @@ jobs:
           mkdir -p dist
           cp "${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
           cd dist
-          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+          elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+          else
+            python -c "import hashlib, pathlib; p = pathlib.Path('${{ matrix.artifact }}'); print(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name)" > "${{ matrix.artifact }}.sha256"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}

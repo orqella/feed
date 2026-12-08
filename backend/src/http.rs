@@ -54,6 +54,7 @@ pub struct AppState {
     reader_client: SafeClient,
     channel_counts: Arc<Mutex<HashMap<String, (Instant, Counts)>>>,
     rank_cache: RankCache,
+    learning_lock: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -82,6 +83,7 @@ impl AppState {
             )),
             channel_counts: Arc::new(Mutex::new(HashMap::new())),
             rank_cache: Arc::new(Mutex::new(HashMap::new())),
+            learning_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -221,7 +223,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             search: state.fts_enabled,
             fts5: state.fts_enabled,
             embeddings: false,
-            online_learning: true,
+            online_learning: state.config.recommendations,
             reader_mode: true,
             remote_images: state.config.load_remote_images,
             thumbnails: state.config.show_thumbnails && state.config.load_remote_images,
@@ -352,6 +354,7 @@ async fn create_source(
         .map_err(api_error_from_adapter)?;
     let name = body
         .name
+        .and_then(clean_source_name)
         .or(validated.name)
         .unwrap_or_else(|| fallback_name(&body.kind, &validated.config));
     let interval = body
@@ -413,7 +416,10 @@ async fn update_source(
     let config = body.config.clone().unwrap_or_else(|| existing.config());
     let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
     let reset_fetch_state = provided_config && validated.config != existing.config();
-    let name = body.name.unwrap_or(existing.name.clone());
+    let name = body
+        .name
+        .and_then(clean_source_name)
+        .unwrap_or(existing.name.clone());
     let labels = body.labels.unwrap_or_else(|| existing.labels());
     let interval = body
         .interval_seconds
@@ -548,6 +554,9 @@ async fn list_channels(State(state): State<AppState>) -> Result<Json<ChannelsRes
 }
 
 async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
+    let generation = repo::content_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("channels_unavailable", error))?;
     let mut views = Vec::new();
     for (id, name, base_sort) in [
         ("for-you", "For You", "new"),
@@ -572,7 +581,8 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
             filter,
             ..repo::ItemQuery::default()
         };
-        let counts = cached_channel_counts(state, format!("builtin:{id}"), query).await?;
+        let counts =
+            cached_channel_counts(state, format!("builtin:{id}:{generation}"), query).await?;
         let unread = if id == "saved" {
             counts.total
         } else {
@@ -602,7 +612,7 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
             .await
             .map_err(|error| ApiError::internal("channels_unavailable", error))?;
         let query = channel_query(&row, &source_ids, "all");
-        let key = format!("channel:{}:{}", row.id, row.updated_at);
+        let key = format!("channel:{}:{}:{}", row.id, row.updated_at, generation);
         let counts = cached_channel_counts(state, key, query).await?;
         let filter = row.filter();
         let enabled = row.enabled();
@@ -758,9 +768,10 @@ async fn create_channel(
     Json(body): Json<CreateChannelRequest>,
 ) -> Result<Response, ApiError> {
     let name = channel_name(&body.name)?;
-    let filter = sanitize_channel_filter(body.filter)?;
+    let mut filter = sanitize_channel_filter(body.filter)?;
     let sort = channel_sort(body.sort.as_deref())?;
     let source_ids = validate_source_ids(&state, body.source_ids).await?;
+    filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let row = repo::create_channel(
         &state.pool,
         repo::NewChannel {
@@ -778,9 +789,12 @@ async fn create_channel(
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
     let query = channel_query(&row, &source_ids, "all");
+    let generation = repo::content_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?;
     let counts = cached_channel_counts(
         &state,
-        format!("channel:{}:{}", row.id, row.updated_at),
+        format!("channel:{}:{}:{}", row.id, row.updated_at, generation),
         query,
     )
     .await?;
@@ -832,7 +846,7 @@ async fn update_channel(
         Some(name) => channel_name(name)?,
         None => existing.name.clone(),
     };
-    let filter = match body.filter {
+    let mut filter = match body.filter {
         Some(filter) => sanitize_channel_filter(filter)?,
         None => existing.filter(),
     };
@@ -843,6 +857,7 @@ async fn update_channel(
             .await
             .map_err(|error| ApiError::internal("channel_unavailable", error))?,
     };
+    filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let row = repo::update_channel(
         &state.pool,
         &id,
@@ -862,9 +877,12 @@ async fn update_channel(
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
     let query = channel_query(&row, &source_ids, "all");
+    let generation = repo::content_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?;
     let counts = cached_channel_counts(
         &state,
-        format!("channel:{}:{}", row.id, row.updated_at),
+        format!("channel:{}:{}:{}", row.id, row.updated_at, generation),
         query,
     )
     .await?;
@@ -933,8 +951,9 @@ async fn preview_channel(
     State(state): State<AppState>,
     Json(body): Json<PreviewChannelRequest>,
 ) -> Result<Json<Counts>, ApiError> {
-    let filter = sanitize_channel_filter(body.filter)?;
+    let mut filter = sanitize_channel_filter(body.filter)?;
     let source_ids = validate_source_ids(&state, body.source_ids).await?;
+    filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let query = repo::ItemQuery {
         channel: "all".to_string(),
         state: "all".to_string(),
@@ -982,6 +1001,7 @@ async fn rank_status(State(state): State<AppState>) -> Result<Json<RankStatus>, 
 }
 
 async fn reset_rank(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let _guard = state.learning_lock.lock().await;
     let (weights, interactions) = repo::reset_learning(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_reset_failed", error))?;
@@ -1110,6 +1130,7 @@ fn rank_cache_key(
     explicit_sources: bool,
     learned_events: i64,
     interactions: i64,
+    generation: i64,
 ) -> String {
     let filter = query
         .filter
@@ -1117,7 +1138,7 @@ fn rank_cache_key(
         .and_then(|value| serde_json::to_string(value).ok())
         .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         query.channel,
         query.source.as_deref().unwrap_or_default(),
         query.state,
@@ -1127,6 +1148,7 @@ fn rank_cache_key(
         explicit_sources,
         learned_events,
         interactions,
+        generation,
         filter
     )
 }
@@ -1137,8 +1159,15 @@ async fn ranked_items_for_query(
     explicit_sources: bool,
     learned_events: i64,
     interactions: i64,
+    generation: i64,
 ) -> Result<Arc<Vec<rank::ScoredItem>>, ApiError> {
-    let key = rank_cache_key(query, explicit_sources, learned_events, interactions);
+    let key = rank_cache_key(
+        query,
+        explicit_sources,
+        learned_events,
+        interactions,
+        generation,
+    );
     {
         let cache = state.rank_cache.lock().await;
         if let Some((at, ranked)) = cache.get(&key)
@@ -1190,12 +1219,16 @@ async fn ranked_list_response(
     let interactions = repo::interaction_count(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let generation = repo::content_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let ranked = ranked_items_for_query(
         state,
         &spec.query,
         spec.explicit_sources,
         learned_events,
         interactions,
+        generation,
     )
     .await?;
     let offset = decode_ranked_cursor(spec.query.cursor.as_deref()) as usize;
@@ -1218,10 +1251,12 @@ async fn ranked_list_response(
                 &spec.query,
                 spec.explicit_sources,
                 learned_events,
-                interactions
+                interactions,
+                generation
             )
         )
     });
+    let count_key = format!("{count_key}:{generation}");
     let counts = cached_channel_counts(state, count_key, spec.query.clone()).await?;
     Ok(ItemListResponse {
         items,
@@ -1287,12 +1322,16 @@ async fn get_item_why(
     let interactions = repo::interaction_count(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let generation = repo::content_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let ranked = ranked_items_for_query(
         &state,
         &spec.query,
         spec.explicit_sources,
         learned_events_for_rank,
         interactions,
+        generation,
     )
     .await?;
     let item = ranked
@@ -1502,6 +1541,7 @@ async fn learn_from_interaction(
     kind: &str,
     value: f64,
 ) -> Result<(), ApiError> {
+    let _guard = state.learning_lock.lock().await;
     let learned_events = repo::learned_event_count(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
@@ -1514,10 +1554,6 @@ async fn learn_from_interaction(
     else {
         return Ok(());
     };
-    let rows = repo::interest_weights(&state.pool)
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let mut model = rank::LearnedModel::from_rows(&rows, learned_events, Utc::now());
     let features = rank::features_for_item(
         &feature_row.source_id,
         &feature_row.kind,
@@ -1527,10 +1563,18 @@ async fn learn_from_interaction(
         feature_row.language.as_deref(),
         &feature_row.media_json,
     );
-    model.update(&features, label, learning_rate);
-    repo::save_interest_weights(&state.pool, &model.exported_weights(), model.bias)
+    let rows = repo::interest_weights_for(&state.pool, &features)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let mut model = rank::LearnedModel::from_rows(&rows, learned_events, Utc::now());
+    model.update(&features, label, learning_rate);
+    repo::save_interest_weights(
+        &state.pool,
+        &model.exported_weights_for(&features),
+        model.bias,
+    )
+    .await
+    .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     Ok(())
 }
 
@@ -1577,7 +1621,9 @@ async fn record_interaction(
             "That item does not exist.",
         ));
     }
-    if let Err(error) = learn_from_interaction(&state, &id, &body.kind, value).await {
+    if state.config.recommendations
+        && let Err(error) = learn_from_interaction(&state, &id, &body.kind, value).await
+    {
         tracing::warn!(?error, "learned ranking update failed");
     }
     Ok(Json(json!({ "ok": true })))
@@ -1656,7 +1702,12 @@ async fn import(
     Json(body): Json<ImportRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let format = body.format.as_deref().unwrap_or_else(|| {
-        if body.content.trim_start().starts_with('<') {
+        if body
+            .content
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+        {
             "opml"
         } else {
             "json"
@@ -1669,7 +1720,7 @@ async fn import(
         "opml" => {
             let feeds = opml::import(&body.content)
                 .map_err(|error| ApiError::bad_request("opml_invalid", error))?;
-            let existing: HashSet<String> = repo::list_sources(&state.pool)
+            let mut existing: HashSet<String> = repo::list_sources(&state.pool)
                 .await
                 .map_err(|error| ApiError::internal("import_failed", error))?
                 .into_iter()
@@ -1687,17 +1738,20 @@ async fn import(
                     skipped += 1;
                     continue;
                 }
+                existing.insert(feed.url.clone());
                 let config = json!({ "url": feed.url });
                 let adapter = state
                     .registry
                     .get("rss")
                     .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
                 let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+                let name = clean_source_name(feed.name)
+                    .unwrap_or_else(|| fallback_name("rss", &validated.config));
                 repo::create_source(
                     &state.pool,
                     repo::NewSource {
                         kind: "rss".to_string(),
-                        name: feed.name,
+                        name,
                         config: validated.config,
                         labels: feed.labels,
                         enabled: true,
@@ -1778,7 +1832,8 @@ async fn import(
                 let name = entry
                     .get("name")
                     .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
+                    .map(str::to_string)
+                    .and_then(clean_source_name)
                     .or(validated.name)
                     .unwrap_or_else(|| fallback_name(kind, &validated.config));
                 let labels = entry
@@ -1841,6 +1896,19 @@ async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, A
     let bytes = db::backup(&state.pool, &path)
         .await
         .map_err(|error| ApiError::internal("backup_failed", error))?;
+    if let Some(directory) = path.parent()
+        && let Ok(entries) = std::fs::read_dir(directory)
+    {
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.starts_with("feed-") && name.ends_with(".db"))
+            .collect();
+        names.sort();
+        for name in names.into_iter().rev().skip(20) {
+            let _ = std::fs::remove_file(directory.join(name));
+        }
+    }
     Ok(Json(BackupResponse {
         path: path.display().to_string(),
         bytes,
@@ -1856,6 +1924,15 @@ async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     .await
     .map_err(|error| ApiError::internal("prune_failed", error))?;
     Ok(Json(json!({ "removed": removed })))
+}
+
+fn clean_source_name(raw: String) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.chars().take(120).collect())
+    }
 }
 
 fn fallback_name(kind: &str, config: &Value) -> String {

@@ -1507,3 +1507,15 @@ body.feed-resizing {
     min-height: 38px;
   }
 }
+
+.feed-item-cw {
+  padding: 1px 5px;
+  border: 1px solid color-mix(in oklab, var(--amber) 45%, var(--line));
+  border-radius: 999px;
+  color: var(--amber);
+  font: 0.62rem var(--font-mono);
+}
+
+.feed-check-list[data-disabled="true"] {
+  opacity: 0.5;
+}

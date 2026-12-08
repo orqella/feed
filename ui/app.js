@@ -17,6 +17,8 @@
     source: null,
     search: "",
     loading: false,
+    loadToken: 0,
+    openToken: 0,
     activeIndex: -1,
     selected: null,
     openedAt: 0,
@@ -72,6 +74,19 @@
   const clearError = () => {
     const banner = $("feed-error");
     if (banner) banner.hidden = true;
+  };
+
+  const safeLink = (value) => {
+    if (typeof value !== "string") return null;
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+        return null;
+      }
+      return url.toString();
+    } catch {
+      return null;
+    }
   };
 
   const fmtNumber = (value) => {
@@ -219,6 +234,12 @@
     if (!rank) {
       element.textContent = "Learned ranking: unavailable";
       if (reset) reset.disabled = true;
+      return;
+    }
+    if (state.meta?.features?.recommendations === false) {
+      element.textContent =
+        "Personal ranking is off in module settings. Learned history can still be reset.";
+      if (reset) reset.disabled = !rank.learned_events;
       return;
     }
     if (!rank.learned_events) {
@@ -408,6 +429,16 @@
           "feed-empty-text",
           "Feed reads public APIs and RSS feeds, keeps everything in one local SQLite file, and never asks for an account."
         );
+      } else if (
+        channelMeta()?.filter?.explicit_sources &&
+        !channelMeta()?.source_ids?.length
+      ) {
+        setText("feed-empty-eyebrow", "Channel setup");
+        setText("feed-empty-title", "No sources selected");
+        setText(
+          "feed-empty-text",
+          "This channel's selected sources were removed or none were chosen. Edit the channel to pick sources, or check All enabled sources."
+        );
       } else if (state.search) {
         setText("feed-empty-eyebrow", "Search");
         setText("feed-empty-title", "No matching items");
@@ -417,6 +448,15 @@
         setText("feed-empty-title", "Nothing here yet");
         setText("feed-empty-text", "New items will appear as sources refresh. You can also check the All channel or Saved.");
       }
+      const needsChannelSetup =
+        channelMeta()?.filter?.explicit_sources &&
+        !channelMeta()?.source_ids?.length;
+      const editChannel = $("feed-empty-edit-channel");
+      if (editChannel) editChannel.hidden = !needsChannelSetup;
+      const addSource = $("feed-empty-add");
+      if (addSource) addSource.hidden = Boolean(needsChannelSetup);
+      const manage = $("feed-empty-manage");
+      if (manage) manage.hidden = Boolean(needsChannelSetup);
       list.hidden = true;
       $("feed-load-more").hidden = true;
       setText("feed-list-note", "");
@@ -479,6 +519,13 @@
       const stats = [];
       if (Number(item.score) > 0) stats.push(`${fmtNumber(item.score)} pts`);
       if (Number(item.comments) > 0) stats.push(`${fmtNumber(item.comments)} comments`);
+      if (item.content_warning) {
+        const warning = document.createElement("span");
+        warning.className = "feed-item-cw";
+        warning.textContent = "CW";
+        warning.title = item.content_warning;
+        foot.append(warning);
+      }
       if (item.state.saved) {
         const saved = document.createElement("span");
         saved.className = "feed-item-saved";
@@ -530,8 +577,9 @@
   };
 
   const loadItems = async ({ reset = false, append = false } = {}) => {
-    if (state.loading) return;
+    const token = ++state.loadToken;
     if (reset) {
+      state.openToken += 1;
       state.items = [];
       state.cursor = null;
       state.activeIndex = -1;
@@ -541,6 +589,10 @@
     if (list) list.setAttribute("aria-busy", "true");
     const empty = $("feed-empty");
     if (reset && empty) empty.hidden = true;
+    if (reset) {
+      const more = $("feed-load-more");
+      if (more) more.hidden = true;
+    }
 
     const params = new URLSearchParams();
     params.set("channel", state.channel);
@@ -553,6 +605,7 @@
 
     try {
       const payload = await api("GET", `/api/v1/items?${params.toString()}`);
+      if (token !== state.loadToken) return;
       if (append) {
         state.items = state.items.concat(payload.items || []);
       } else {
@@ -566,19 +619,100 @@
       updateCounts();
       if (reset && list && !prefersReducedMotion) list.scrollTop = 0;
     } catch (error) {
+      if (token !== state.loadToken) return;
       showError(error);
       if (reset) {
         state.items = [];
         renderList();
       }
     } finally {
-      state.loading = false;
-      if (list) list.setAttribute("aria-busy", "false");
+      if (token === state.loadToken) {
+        state.loading = false;
+        if (list) list.setAttribute("aria-busy", "false");
+      }
+    }
+  };
+
+  const updateSourceCount = (sourceId) => {
+    const source = state.sources.find((entry) => entry.id === sourceId);
+    const row = document.querySelector(`.feed-source-row[data-source="${sourceId}"]`);
+    const count = row?.querySelector(".feed-source-count");
+    if (source && count) count.textContent = fmtNumber(source.unread_count);
+  };
+
+  const adjustUnreadCounts = (item, delta) => {
+    if (!item || !delta) return;
+    state.counts.unread = Math.max(0, (state.counts.unread || 0) + delta);
+    const active = channelMeta();
+    if (active && active.id !== "saved") {
+      active.unread_count = Math.max(0, (active.unread_count || 0) + delta);
+    }
+    const source = state.sources.find((entry) => entry.id === item.source_id);
+    if (source) {
+      source.unread_count = Math.max(0, (source.unread_count || 0) + delta);
+      updateSourceCount(source.id);
+    }
+    if (state.status?.storage) {
+      state.status.storage.unread = Math.max(
+        0,
+        (state.status.storage.unread || 0) + delta
+      );
+    }
+  };
+
+  const adjustSavedCount = (delta) => {
+    if (!delta) return;
+    const savedChannel = channelMeta("saved");
+    if (savedChannel) {
+      savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) + delta);
+      savedChannel.unread_count = savedChannel.total_count;
+    }
+    if (state.status?.storage) {
+      state.status.storage.saved = Math.max(
+        0,
+        (state.status.storage.saved || 0) + delta
+      );
+    }
+  };
+
+  const adjustRemovedCounts = (item) => {
+    if (!item) return;
+    state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
+    if (!item.state?.read) {
+      state.counts.unread = Math.max(0, (state.counts.unread || 0) - 1);
+    }
+    const active = channelMeta();
+    if (active) {
+      active.total_count = Math.max(0, (active.total_count || 0) - 1);
+      if (active.id === "saved") {
+        active.unread_count = active.total_count;
+      } else if (!item.state?.read) {
+        active.unread_count = Math.max(0, (active.unread_count || 0) - 1);
+      }
+    }
+    if (item.state?.saved && active?.id !== "saved") {
+      const savedChannel = channelMeta("saved");
+      if (savedChannel) {
+        savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) - 1);
+        savedChannel.unread_count = savedChannel.total_count;
+      }
+    }
+    const source = state.sources.find((entry) => entry.id === item.source_id);
+    if (source && !item.state?.read) {
+      source.unread_count = Math.max(0, (source.unread_count || 0) - 1);
+      updateSourceCount(source.id);
+    }
+    if (state.status?.storage && !item.state?.read) {
+      state.status.storage.unread = Math.max(
+        0,
+        (state.status.storage.unread || 0) - 1
+      );
     }
   };
 
   const updateItemInPlace = (id, patch) => {
-    const item = state.items.find((entry) => entry.id === id);
+    const item = state.items.find((entry) => entry.id === id) || state.selected;
+    const before = item?.state ? { ...item.state } : null;
     if (item) {
       item.state = { ...item.state, ...patch };
     }
@@ -586,8 +720,15 @@
       state.selected.state = { ...state.selected.state, ...patch };
       renderReaderActions(state.selected);
     }
+    if (before && patch.read !== undefined && patch.read !== before.read) {
+      adjustUnreadCounts(item, patch.read ? -1 : 1);
+    }
+    if (before && patch.saved !== undefined && patch.saved !== before.saved) {
+      adjustSavedCount(patch.saved ? 1 : -1);
+    }
     renderList();
     updateHeader();
+    updateCounts();
     window.clearTimeout(state.statusTimer);
     state.statusTimer = window.setTimeout(loadStatus, 250);
   };
@@ -613,19 +754,34 @@
           kind: next ? "save" : "unsave",
           surface: "reader",
         }).catch(() => {});
+        if (state.selected?.id === id) {
+          window.setTimeout(() => loadWhy(id), 500);
+        }
+        if (state.channel === "saved" && !next) {
+          state.items = state.items.filter((entry) => entry.id !== id);
+          state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
+          if (!item?.state?.read) {
+            state.counts.unread = Math.max(0, (state.counts.unread || 0) - 1);
+          }
+          if (state.selected?.id === id) closeReader();
+          renderList();
+          updateCounts();
+        }
         showToast(next ? "Saved" : "Removed from saved");
       }
     });
   };
   const hideItem = async (id) => {
+    const item = state.items.find((entry) => entry.id === id) || state.selected;
     const result = await setState(id, { hidden: true });
     if (result) {
       api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
         kind: "hide",
         surface: "reader",
       }).catch(() => {});
-      state.items = state.items.filter((item) => item.id !== id);
+      state.items = state.items.filter((entry) => entry.id !== id);
       if (state.selected?.id === id) closeReader();
+      adjustRemovedCounts(item);
       renderList();
       updateCounts();
       showToast("Hidden");
@@ -633,9 +789,12 @@
   };
 
   const openItem = async (id) => {
+    const token = ++state.openToken;
+    window.clearTimeout(state.readTimer);
     try {
       if (state.selected?.id && state.selected.id !== id) flushDwell();
       const detail = await api("GET", `/api/v1/items/${encodeURIComponent(id)}`);
+      if (token !== state.openToken) return;
       state.selected = detail;
       state.openedAt = Date.now();
       renderReader(detail);
@@ -661,7 +820,7 @@
       }
       closeRail();
     } catch (error) {
-      showToast(errorMessage(error), "bad");
+      if (token === state.openToken) showToast(errorMessage(error), "bad");
     }
   };
 
@@ -752,13 +911,27 @@
   const decorateReaderHtml = (host, html) => {
     host.innerHTML = html;
     host.querySelectorAll("a").forEach((link) => {
+      const href = safeLink(link.getAttribute("href"));
+      if (!href) {
+        link.removeAttribute("href");
+        return;
+      }
+      link.href = href;
       link.target = "_blank";
       link.rel = "noopener noreferrer nofollow";
     });
     host.querySelectorAll("img").forEach((image) => {
+      const src = safeLink(image.getAttribute("src"));
+      if (!src) {
+        image.remove();
+        return;
+      }
+      image.src = src;
+      image.removeAttribute("srcset");
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
     });
+    host.querySelectorAll("source").forEach((source) => source.removeAttribute("srcset"));
     if (!state.meta?.features?.remote_images) {
       host.querySelectorAll("img, picture, source, video, audio").forEach((node) => node.remove());
     }
@@ -792,9 +965,11 @@
     }
     const note = document.createElement("p");
     note.className = "small muted feed-reader-note";
-    note.textContent = `Reader mode fetched from ${article.host}. That site saw your IP; remote images still follow the module setting.`;
-    content.prepend(note);
+    note.textContent = `Reader mode fetched from ${article.host}. That site saw your IP; remote images still follow the module setting.${
+      article.truncated ? " The page was truncated at the 2 MB reader limit." : ""
+    }`;
     wrapReaderWarning(content, state.selected?.content_warning);
+    content.prepend(note);
     const mediaHost = $("feed-reader-media");
     if (mediaHost) mediaHost.hidden = true;
     const button = $("feed-reader-mode");
@@ -819,7 +994,9 @@
       );
       if (state.selected?.id === id) renderReaderMode(article);
     } catch (error) {
-      showToast(errorMessage(error), "bad");
+      if (state.selected?.id === id) {
+        showToast(errorMessage(error), "bad");
+      }
       if (button) button.textContent = "Reader mode";
     } finally {
       if (button) button.disabled = false;
@@ -838,15 +1015,16 @@
     setText("feed-reader-meta", meta.join(" · "));
     renderReaderActions(detail);
 
+    const external = safeLink(detail.url);
     const open = $("feed-reader-open");
     if (open) {
-      open.href = detail.url || "#";
-      open.hidden = !detail.url;
+      open.href = external || "#";
+      open.hidden = !external;
     }
     state.readerMode = false;
     const mode = $("feed-reader-mode");
     if (mode) {
-      mode.hidden = !detail.url;
+      mode.hidden = !external;
       mode.textContent = "Reader mode";
       mode.dataset.on = "false";
       mode.disabled = false;
@@ -920,13 +1098,15 @@
       also.hidden = entries.length === 0;
       alsoList.replaceChildren(
         ...entries.map((entry) => {
+          const href = safeLink(entry.url);
+          if (!href) return null;
           const link = document.createElement("a");
-          link.href = entry.url || "#";
+          link.href = href;
           link.target = "_blank";
           link.rel = "noopener noreferrer nofollow";
           link.textContent = `${entry.source_name} · ${entry.title}`;
           return link;
-        })
+        }).filter(Boolean)
       );
     }
   };
@@ -945,6 +1125,7 @@
   };
 
   const closeReader = () => {
+    state.openToken += 1;
     flushDwell();
     window.clearTimeout(state.readTimer);
     const reader = $("feed-reader");
@@ -997,7 +1178,7 @@
           api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/refresh`)
         )
       );
-      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
       await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
       showToast("Refresh queued");
     } catch (error) {
@@ -1392,6 +1573,7 @@
           try {
             await api("DELETE", `/api/v1/sources/${encodeURIComponent(source.id)}`);
             if (state.source === source.id) state.source = null;
+            if (state.selected) closeReader();
             await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
             showToast("Source deleted");
           } catch (error) {
@@ -1441,10 +1623,25 @@
     languages: splitList("feed-channel-languages"),
     media_only: Boolean($("feed-channel-media")?.checked),
     max_age_hours: Number($("feed-channel-max-age")?.value) || null,
+    explicit_sources: !Boolean($("feed-channel-all-sources")?.checked),
   });
 
   const channelSourceIds = () =>
-    [...document.querySelectorAll("[data-channel-source]:checked")].map((input) => input.value);
+    $("feed-channel-all-sources")?.checked
+      ? []
+      : [...document.querySelectorAll("[data-channel-source]:checked")].map(
+          (input) => input.value
+        );
+
+  const applyChannelSourceScope = () => {
+    const all = Boolean($("feed-channel-all-sources")?.checked);
+    const container = $("feed-channel-sources");
+    if (!container) return;
+    container.dataset.disabled = String(all);
+    container.querySelectorAll("[data-channel-source]").forEach((input) => {
+      input.disabled = all;
+    });
+  };
 
   const renderChannelSourcePicker = (selected = []) => {
     const container = $("feed-channel-sources");
@@ -1500,8 +1697,16 @@
     if (name) name.value = channel?.name || "";
     const sort = $("feed-channel-sort");
     if (sort) {
-      sort.value = ["new", "recommended", "top"].includes(channel?.sort)
-        ? channel.sort
+      const recommended = sort.querySelector('option[value="recommended"]');
+      if (recommended) {
+        recommended.disabled = state.meta?.features?.recommendations === false;
+      }
+      const requested =
+        state.meta?.features?.recommendations === false && channel?.sort === "recommended"
+          ? "new"
+          : channel?.sort;
+      sort.value = ["new", "recommended", "top"].includes(requested)
+        ? requested
         : "new";
     }
     const maxAge = $("feed-channel-max-age");
@@ -1520,7 +1725,10 @@
     fillList("feed-channel-include-domains", channel?.filter?.include_domains);
     fillList("feed-channel-exclude-domains", channel?.filter?.exclude_domains);
     fillList("feed-channel-languages", channel?.filter?.languages);
+    const allSources = $("feed-channel-all-sources");
+    if (allSources) allSources.checked = !channel?.filter?.explicit_sources;
     renderChannelSourcePicker(channel?.source_ids || []);
+    applyChannelSourceScope();
     const remove = $("feed-channel-delete");
     if (remove) remove.hidden = !channel;
     const status = $("feed-channel-status");
@@ -1568,6 +1776,7 @@
         saved = await api("POST", "/api/v1/channels", body);
       }
       closeModal("feed-channel-modal");
+      if (state.selected) closeReader();
       state.channel = saved?.id || state.channel;
       state.source = null;
       await Promise.all([loadChannels(), loadStatus()]);
@@ -1589,6 +1798,7 @@
     try {
       await api("DELETE", `/api/v1/channels/${encodeURIComponent(id)}`);
       if (state.channel === id) {
+        if (state.selected) closeReader();
         state.channel = "for-you";
         state.source = null;
         await loadItems({ reset: true });
@@ -1649,6 +1859,8 @@
         ];
         if (channel.source_ids?.length) {
           pieces.push(`${channel.source_ids.length} source${channel.source_ids.length === 1 ? "" : "s"}`);
+        } else if (channel.filter?.explicit_sources) {
+          pieces.push("no sources selected");
         } else {
           pieces.push("all sources");
         }
@@ -1742,10 +1954,19 @@
   };
 
   const pruneNow = async () => {
+    const retention = state.status?.config?.retention_days;
+    if (
+      !window.confirm(
+        `Remove items older than ${retention ?? "the configured"} days? Saved items are kept.`
+      )
+    ) {
+      return;
+    }
     const status = $("feed-maintenance-status");
     try {
       const result = await api("POST", "/api/v1/maintenance/prune");
       if (status) status.textContent = `Removed ${result?.removed ?? 0} expired items.`;
+      if (state.selected) closeReader();
       await Promise.all([
         loadSources(),
         loadChannels(),
@@ -1840,6 +2061,10 @@
     $("feed-channel-form")?.addEventListener("submit", saveChannel);
     $("feed-channel-form")?.addEventListener("input", updateChannelPreview);
     $("feed-channel-form")?.addEventListener("change", updateChannelPreview);
+    $("feed-channel-all-sources")?.addEventListener("change", () => {
+      applyChannelSourceScope();
+      updateChannelPreview();
+    });
     $("feed-channel-delete")?.addEventListener("click", () => {
       if (state.editChannelId) deleteChannel(state.editChannelId);
     });
@@ -1848,6 +2073,10 @@
     $("feed-manage")?.addEventListener("click", openManage);
     $("feed-empty-add")?.addEventListener("click", () => openSourceModal());
     $("feed-empty-manage")?.addEventListener("click", openManage);
+    $("feed-empty-edit-channel")?.addEventListener("click", () => {
+      const channel = channelMeta();
+      if (channel) openChannelModal(channel);
+    });
     $("feed-manage-add")?.addEventListener("click", () => {
       closeModal("feed-manage-modal");
       openSourceModal();
@@ -1871,6 +2100,7 @@
       window.clearTimeout(state.searchTimer);
       state.searchTimer = window.setTimeout(() => {
         state.search = search.value.trim();
+        if (state.selected) closeReader();
         updateHeader();
         loadItems({ reset: true });
       }, 280);
@@ -1879,6 +2109,7 @@
       if (event.key === "Escape") {
         search.value = "";
         state.search = "";
+        if (state.selected) closeReader();
         updateHeader();
         loadItems({ reset: true });
       }
@@ -1897,18 +2128,22 @@
     });
     $("feed-reader-more")?.addEventListener("click", () => {
       if (!state.selected) return;
-      api("POST", `/api/v1/items/${encodeURIComponent(state.selected.id)}/interactions`, {
+      const id = state.selected.id;
+      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
         kind: "more_like",
         surface: "reader",
       }).catch(() => {});
+      window.setTimeout(() => loadWhy(id), 500);
       showToast("More like this");
     });
     $("feed-reader-less")?.addEventListener("click", () => {
       if (!state.selected) return;
-      api("POST", `/api/v1/items/${encodeURIComponent(state.selected.id)}/interactions`, {
+      const id = state.selected.id;
+      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
         kind: "less_like",
         surface: "reader",
       }).catch(() => {});
+      window.setTimeout(() => loadWhy(id), 500);
       showToast("Fewer like this");
     });
     $("feed-reader-mode")?.addEventListener("click", () => {

@@ -53,21 +53,35 @@ fn strip_comments(input: &str) -> String {
 }
 
 fn strip_blocks(input: &str, names: &[&str]) -> String {
-    let mut out = input.to_string();
+    let lower = input.to_ascii_lowercase();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
     for name in names {
         let open = format!("<{name}");
         let close = format!("</{name}>");
-        loop {
-            let lower = out.to_ascii_lowercase();
-            let Some(start) = lower.find(&open) else {
+        let mut cursor = 0usize;
+        while let Some(relative_start) = lower[cursor..].find(&open) {
+            let start = cursor + relative_start;
+            let Some(relative_end) = lower[start..].find(&close) else {
                 break;
             };
-            let Some(end_offset) = lower[start..].find(&close) else {
-                break;
-            };
-            out.replace_range(start..start + end_offset + close.len(), "");
+            let end = start + relative_end + close.len();
+            ranges.push((start, end));
+            cursor = end;
         }
     }
+    if ranges.is_empty() {
+        return input.to_string();
+    }
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        if start > cursor {
+            out.push_str(&input[cursor..start]);
+        }
+        cursor = cursor.max(end);
+    }
+    out.push_str(&input[cursor..]);
     out
 }
 

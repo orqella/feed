@@ -26,6 +26,25 @@ pub fn new_id() -> String {
     Uuid::now_v7().to_string()
 }
 
+const BUMP_CONTENT_GENERATION: &str =
+    "INSERT INTO meta (key, value) VALUES ('content_generation', '1')
+     ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)";
+
+async fn bump_content_generation_tx(tx: &mut sqlx::Transaction<'_, Sqlite>) -> sqlx::Result<()> {
+    sqlx::query(BUMP_CONTENT_GENERATION)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub async fn content_generation(pool: &SqlitePool) -> sqlx::Result<i64> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'content_generation'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
 pub async fn list_sources(pool: &SqlitePool) -> sqlx::Result<Vec<SourceRow>> {
     let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources ORDER BY lower(name), created_at");
     sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
@@ -231,15 +250,24 @@ pub async fn update_source(
     if result.rows_affected() == 0 {
         return Ok(None);
     }
+    sqlx::query(BUMP_CONTENT_GENERATION).execute(pool).await?;
     get_source(pool, id).await
 }
 
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM sources WHERE id = ?")
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+    let deleted = {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let result = sqlx::query("DELETE FROM sources WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if result.rows_affected() > 0 {
+            bump_content_generation_tx(&mut tx).await?;
+        }
+        tx.commit().await?;
+        result.rows_affected() > 0
+    };
+    Ok(deleted)
 }
 
 const CHANNEL_COLUMNS: &str =
@@ -393,6 +421,33 @@ pub async fn reorder_channels(pool: &SqlitePool, ids: &[String]) -> sqlx::Result
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Older channels were saved before `explicit_sources` existed. If they still
+/// have source membership, record that so deleting all their sources does not
+/// silently turn them into "all sources".
+pub async fn backfill_channel_explicit_sources(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let mut updated = 0usize;
+    for row in list_channels(pool).await? {
+        let source_ids = channel_source_ids(pool, &row.id).await?;
+        if source_ids.is_empty() {
+            continue;
+        }
+        let mut filter = row.filter();
+        if filter.explicit_sources {
+            continue;
+        }
+        filter.explicit_sources = true;
+        let filter_json = serde_json::to_string(&filter).unwrap_or_else(|_| "{}".to_string());
+        sqlx::query("UPDATE channels SET filter_json = ?, updated_at = ? WHERE id = ?")
+            .bind(filter_json)
+            .bind(now_rfc3339())
+            .bind(&row.id)
+            .execute(pool)
+            .await?;
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 pub async fn due_sources(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<SourceRow>> {
@@ -677,6 +732,7 @@ pub async fn upsert_items(
         }
     }
 
+    bump_content_generation_tx(&mut tx).await?;
     tx.commit().await?;
     Ok(UpsertOutcome {
         seen: seen_count,
@@ -725,6 +781,7 @@ pub struct CandidateRow {
     pub media_json: String,
     pub score: Option<f64>,
     pub comments_count: Option<i64>,
+    pub content_warning: Option<String>,
     pub read_at: Option<String>,
     pub saved_at: Option<String>,
     pub hidden_at: Option<String>,
@@ -762,6 +819,7 @@ impl CandidateRow {
             tags: self.tags(),
             score: self.score,
             comments: self.comments_count,
+            content_warning: self.content_warning.clone(),
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -837,6 +895,7 @@ struct ItemSummaryRow {
     media_json: String,
     score: Option<f64>,
     comments_count: Option<i64>,
+    content_warning: Option<String>,
     read_at: Option<String>,
     saved_at: Option<String>,
     hidden_at: Option<String>,
@@ -862,6 +921,7 @@ impl ItemSummaryRow {
             tags: serde_json::from_str(&self.tags_json).unwrap_or_default(),
             score: self.score,
             comments: self.comments_count,
+            content_warning: self.content_warning.clone(),
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -890,9 +950,9 @@ pub async fn list_items(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
-                i.media_json, i.score, i.comments_count, st.read_at, st.saved_at, st.hidden_at,
-                COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
-                i.dedupe_key
+                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
+                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
@@ -972,8 +1032,8 @@ pub async fn candidate_rows(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
-                i.media_json, i.score, i.comments_count, st.read_at, st.saved_at,
-                st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
+                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
          JOIN sources s ON s.id = i.source_id
@@ -1011,6 +1071,31 @@ pub async fn interest_weights(pool: &SqlitePool) -> sqlx::Result<Vec<InterestWei
     )
     .fetch_all(pool)
     .await
+}
+
+pub async fn interest_weights_for(
+    pool: &SqlitePool,
+    features: &[String],
+) -> sqlx::Result<Vec<InterestWeightRow>> {
+    if features.is_empty() {
+        return sqlx::query_as::<_, InterestWeightRow>(
+            "SELECT feature, weight, updated_at FROM interest_weights WHERE feature = 'bias'",
+        )
+        .fetch_all(pool)
+        .await;
+    }
+    let placeholders = std::iter::repeat_n("?", features.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT feature, weight, updated_at FROM interest_weights
+         WHERE feature = 'bias' OR feature IN ({placeholders})"
+    );
+    let mut query = sqlx::query_as::<_, InterestWeightRow>(sqlx::AssertSqlSafe(sql));
+    for feature in features {
+        query = query.bind(feature);
+    }
+    query.fetch_all(pool).await
 }
 
 pub async fn interaction_count(pool: &SqlitePool) -> sqlx::Result<i64> {
@@ -1117,6 +1202,15 @@ pub async fn eval_interactions(pool: &SqlitePool) -> sqlx::Result<Vec<EvalIntera
     .await
 }
 
+fn like_pattern(value: &str) -> String {
+    let escaped = value
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 fn push_string_values(builder: &mut QueryBuilder<Sqlite>, values: &[String], lowercase: bool) {
     builder.push("(");
     for (index, value) in values.iter().enumerate() {
@@ -1164,20 +1258,22 @@ fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilt
             if index > 0 {
                 builder.push(" OR ");
             }
-            let needle = format!("%{}%", keyword.to_lowercase());
+            let needle = like_pattern(keyword);
             builder.push("lower(i.title) LIKE ");
             builder.push_bind(needle.clone());
-            builder.push(" OR lower(COALESCE(i.content_text, '')) LIKE ");
+            builder.push(" ESCAPE '\\' OR lower(COALESCE(i.content_text, '')) LIKE ");
             builder.push_bind(needle);
+            builder.push(" ESCAPE '\\'");
         }
         builder.push(")");
     }
     for keyword in &filter.exclude_keywords {
-        let needle = format!("%{}%", keyword.to_lowercase());
+        let needle = like_pattern(keyword);
         builder.push(" AND lower(i.title) NOT LIKE ");
         builder.push_bind(needle.clone());
-        builder.push(" AND lower(COALESCE(i.content_text, '')) NOT LIKE ");
+        builder.push(" ESCAPE '\\' AND lower(COALESCE(i.content_text, '')) NOT LIKE ");
         builder.push_bind(needle);
+        builder.push(" ESCAPE '\\'");
     }
 
     if !filter.include_authors.is_empty() {
@@ -1278,6 +1374,12 @@ fn apply_filters(
     if !query.channel_sources.is_empty() {
         builder.push(" AND i.source_id IN ");
         push_string_values(builder, &query.channel_sources, false);
+    } else if query
+        .filter
+        .as_ref()
+        .is_some_and(|filter| filter.explicit_sources)
+    {
+        builder.push(" AND 0");
     }
 
     if let Some(filter) = query.filter.as_ref() {
@@ -1295,12 +1397,12 @@ fn apply_filters(
             builder.push_bind(fts_query(search));
             builder.push(")");
         } else {
-            let needle = format!("%{}%", search.to_lowercase());
+            let needle = like_pattern(search);
             builder.push(" AND (lower(i.title) LIKE ");
             builder.push_bind(needle.clone());
-            builder.push(" OR lower(COALESCE(i.content_text, '')) LIKE ");
+            builder.push(" ESCAPE '\\' OR lower(COALESCE(i.content_text, '')) LIKE ");
             builder.push_bind(needle);
-            builder.push(")");
+            builder.push(" ESCAPE '\\')");
         }
     }
 
@@ -1462,6 +1564,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         tags: serde_json::from_str(&row.tags_json).unwrap_or_default(),
         score: row.score,
         comments: row.comments_count,
+        content_warning: row.content_warning.clone(),
         state: ItemStateView {
             read: row.read_at.is_some(),
             saved: row.saved_at.is_some(),
@@ -1501,7 +1604,6 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         summary,
         content_html: row.content_html,
         content_text: row.content_text,
-        content_warning: row.content_warning,
         media,
         also_on,
     }))
@@ -1519,11 +1621,13 @@ pub async fn set_item_state(
     item_id: &str,
     patch: StatePatch,
 ) -> sqlx::Result<Option<ItemStateView>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM items WHERE id = ?")
         .bind(item_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?;
     if exists.is_none() {
+        tx.rollback().await?;
         return Ok(None);
     }
 
@@ -1531,7 +1635,7 @@ pub async fn set_item_state(
         "SELECT read_at, saved_at, hidden_at, seen_count, dwell_ms FROM item_state WHERE item_id = ?",
     )
     .bind(item_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let (read_at, saved_at, hidden_at, seen_count, dwell_ms) = match current {
         Some(row) => (
@@ -1574,8 +1678,10 @@ pub async fn set_item_state(
     .bind(seen_count)
     .bind(dwell_ms)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    bump_content_generation_tx(&mut tx).await?;
+    tx.commit().await?;
 
     Ok(Some(ItemStateView {
         read: read_at.is_some(),
@@ -1632,7 +1738,7 @@ pub async fn record_impressions(
     _surface: Option<&str>,
 ) -> sqlx::Result<()> {
     let now = now_rfc3339();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     for id in ids.iter().take(100) {
         sqlx::query(
             "INSERT INTO item_state (item_id, seen_count, last_shown_at, updated_at)
@@ -1660,22 +1766,22 @@ pub async fn prune(
     let raw_cutoff = (Utc::now() - chrono::Duration::days(7))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-    let mut tx = pool.begin().await?;
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT i.id FROM items i
-         LEFT JOIN item_state st ON st.item_id = i.id
-         WHERE st.saved_at IS NULL
-           AND COALESCE(i.published_at, i.fetched_at) < ?",
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let removed = sqlx::query(
+        "DELETE FROM items
+         WHERE id IN (
+           SELECT i.id FROM items i
+           LEFT JOIN item_state st ON st.item_id = i.id
+           WHERE st.saved_at IS NULL
+             AND COALESCE(i.published_at, i.fetched_at) < ?
+         )",
     )
     .bind(&cutoff)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    for id in &ids {
-        sqlx::query("DELETE FROM items WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    .execute(&mut *tx)
+    .await?
+    .rows_affected() as usize;
+    if removed > 0 {
+        bump_content_generation_tx(&mut tx).await?;
     }
     if fts_enabled {
         sqlx::query("DELETE FROM items_fts WHERE item_id NOT IN (SELECT id FROM items)")
@@ -1703,7 +1809,7 @@ pub async fn prune(
     tx.commit().await?;
 
     let _ = sqlx::query("PRAGMA optimize").execute(pool).await;
-    Ok(ids.len())
+    Ok(removed)
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -2243,7 +2349,10 @@ mod tests {
             .await
             .unwrap()
             .expect("detail");
-        assert_eq!(detail.content_warning.as_deref(), Some("Spoilers ahead"));
+        assert_eq!(
+            detail.summary.content_warning.as_deref(),
+            Some("Spoilers ahead")
+        );
 
         mark_fetch_failure(
             &pool,
@@ -2260,5 +2369,130 @@ mod tests {
             .expect("source view");
         assert_eq!(view.last_error_kind.as_deref(), Some("auth"));
         assert!(view.needs_attention);
+    }
+    #[tokio::test]
+    async fn deleting_all_channel_sources_does_not_show_everything() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Only".to_string(),
+                config: serde_json::json!({"url": "https://only.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[channel_item(
+                "one",
+                "https://only.example/post",
+                "Only post",
+                &["rust"],
+                "en",
+                Vec::new(),
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+        let channel = create_channel(
+            &pool,
+            NewChannel {
+                name: "Only channel".to_string(),
+                filter: ChannelFilter {
+                    explicit_sources: true,
+                    ..ChannelFilter::default()
+                },
+                sort: "new".to_string(),
+                position: None,
+                enabled: true,
+                source_ids: vec![source.id.clone()],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(delete_source(&pool, &source.id).await.unwrap());
+        assert!(
+            channel_source_ids(&pool, &channel.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 10,
+            filter: Some(channel.filter()),
+            channel_sources: Vec::new(),
+            ..ItemQuery::default()
+        };
+        let page = list_items(&pool, &query, false).await.unwrap();
+        assert_eq!(page.items.len(), 0);
+    }
+    #[tokio::test]
+    async fn content_generation_changes_on_item_and_state_writes() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Generation".to_string(),
+                config: serde_json::json!({"url": "https://generation.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let before = content_generation(&pool).await.unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[channel_item(
+                "one",
+                "https://generation.example/post",
+                "Generation post",
+                &["rust"],
+                "en",
+                Vec::new(),
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+        let after_item = content_generation(&pool).await.unwrap();
+        assert!(after_item > before);
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        set_item_state(
+            &pool,
+            &page.items[0].id,
+            StatePatch {
+                read: Some(true),
+                ..StatePatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(content_generation(&pool).await.unwrap() > after_item);
     }
 }

@@ -136,7 +136,7 @@ impl Ingestor {
         let result = self.refresh_locked(&source, manual, backfill).await;
         self.locks.lock().await.remove(&source.id);
         if let Err(error) = &result {
-            if matches!(error, IngestError::Database(_)) {
+            if !backfill && matches!(error, IngestError::Database(_)) {
                 let next_fetch_at =
                     self.backoff_at(&source, &AdapterError::Transient(error.to_string()));
                 let _ = repo::mark_fetch_failure(
@@ -161,7 +161,7 @@ impl Ingestor {
     async fn refresh_locked(
         &self,
         source: &SourceRow,
-        _manual: bool,
+        manual: bool,
         backfill: bool,
     ) -> Result<RefreshOutcome, IngestError> {
         let adapter = self
@@ -173,13 +173,17 @@ impl Ingestor {
         // interval, but still leave a polite gap between upstream requests.
         let minimum = if backfill {
             Duration::from_secs(3)
+        } else if manual {
+            Duration::from_secs(5)
         } else {
             Duration::from_secs(adapter.min_interval_seconds().max(1))
         };
-        // Backfill has its own host bucket: a user clicking "Older" should
-        // not wait out the scheduled source interval that is already set.
+        // Backfill and manual refresh have their own host buckets: a user
+        // click should not wait out the scheduled source interval.
         let limiter_host = if backfill {
             format!("{}#backfill", validated.host)
+        } else if manual {
+            format!("{}#manual", validated.host)
         } else {
             validated.host.clone()
         };
@@ -230,7 +234,13 @@ impl Ingestor {
                     self.settings.fts_enabled,
                 )
                 .await?;
-                let next_fetch_at = self.next_fetch_at(source, adapter.min_interval_seconds());
+                let next_fetch_at = if backfill {
+                    source.next_fetch_at.clone().unwrap_or_else(|| {
+                        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    })
+                } else {
+                    self.next_fetch_at(source, adapter.min_interval_seconds())
+                };
                 let cursor_json = fetch
                     .next_cursor
                     .as_ref()
@@ -303,15 +313,17 @@ impl Ingestor {
                 })
             }
             Err(error) => {
-                let next_fetch_at = self.backoff_at(source, &error);
-                repo::mark_fetch_failure(
-                    &self.pool,
-                    &source.id,
-                    &next_fetch_at,
-                    &error.to_string(),
-                    adapter_error_kind(&error),
-                )
-                .await?;
+                if !backfill {
+                    let next_fetch_at = self.backoff_at(source, &error);
+                    repo::mark_fetch_failure(
+                        &self.pool,
+                        &source.id,
+                        &next_fetch_at,
+                        &error.to_string(),
+                        adapter_error_kind(&error),
+                    )
+                    .await?;
+                }
                 repo::finish_fetch_run(
                     &self.pool,
                     run_id,

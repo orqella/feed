@@ -22,6 +22,7 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         .map(|value| collapse_whitespace(&value))
         .filter(|value| !value.is_empty());
     item.author_url = item.author_url.filter(|value| is_http_url(value));
+    item.url = item.url.filter(|value| is_http_url(value));
     item.language = item
         .language
         .map(|value| value.trim().to_string())
@@ -368,7 +369,12 @@ fn is_tracking_param(key: &str) -> bool {
 
 fn is_http_url(value: &str) -> bool {
     Url::parse(value)
-        .map(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .map(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
         .unwrap_or(false)
 }
 
@@ -533,5 +539,32 @@ mod tests {
             paper.canonical_url.as_deref(),
             Some("https://huggingface.co/papers/2601.00001")
         );
+    }
+    #[test]
+    fn prepare_drops_non_http_links() {
+        let prepared = prepare(
+            crate::model::NormalizedItem {
+                external_id: "bad-url".to_string(),
+                url: Some("javascript:alert(1)".to_string()),
+                dedupe_url: None,
+                title: "Bad URL".to_string(),
+                author: None,
+                author_url: Some("javascript:alert(2)".to_string()),
+                published_at: None,
+                summary_html: None,
+                content_warning: None,
+                content_html: None,
+                content_text: Some("Body".to_string()),
+                language: None,
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: None,
+            },
+            "rss",
+        );
+        assert!(prepared.item.url.is_none());
+        assert!(prepared.item.author_url.is_none());
     }
 }

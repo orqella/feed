@@ -33,7 +33,7 @@ Add one artifact per platform to `module.toml`:
 ```toml
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/orqella-feed/releases/download/v0.7.0/feed-server-linux-x86_64"
+url = "https://github.com/orqella/orqella-feed/releases/download/v0.7.1/feed-server-linux-x86_64"
 sha256 = "..."
 ```
 
@@ -56,6 +56,11 @@ orqella module export feed dist/feed.orqella
 Publish the five binaries and checksums under the matching git tag, then add
 the module index entry. A consumer trusts the publisher key once in Settings;
 future updates are verified against it.
+
+Note: `orqella module export` currently normalizes executable file modes while
+packaging. If `orqella module verify` rejects a locally exported package after
+a successful `module sign`, verify the release artifact copies or report the
+export/verify mode mismatch upstream; the signed source tree remains valid.
 
 ## Clean-machine test
 
@@ -83,7 +88,8 @@ confirm:
 
 ## Backup and restore
 
-Create a backup from **Sources → Maintenance → Create backup**, or:
+Create a backup from **Sources → Maintenance → Create backup** (the 20 newest
+are kept), or:
 
 ```bash
 sqlite3 data/feed.db "VACUUM INTO 'data/backups/manual.db'"

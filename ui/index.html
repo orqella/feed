@@ -90,10 +90,11 @@
         <div class="row feed-empty-actions">
           <button class="button" type="button" id="feed-empty-add">Add source</button>
           <button class="button ghost" type="button" id="feed-empty-manage">Import OPML</button>
+          <button class="button" type="button" id="feed-empty-edit-channel" hidden>Edit channel</button>
         </div>
       </div>
 
-      <div class="feed-list" id="feed-list" aria-live="polite" aria-busy="false"></div>
+      <div class="feed-list" id="feed-list" tabindex="-1" aria-live="polite" aria-busy="false"></div>
 
       <div class="feed-load">
         <button class="button ghost" type="button" id="feed-load-more" hidden>Load more</button>
@@ -249,7 +250,7 @@
           account, analytics, or recommendation service is contacted.
         </p>
         <p class="small muted">
-          Backups are written under <span class="mono">data/backups/</span> with
+          Backups are written under <span class="mono">data/backups/</span> (the 20 newest are kept) with
           SQLite <span class="mono">VACUUM INTO</span>. To restore, stop the
           module, replace <span class="mono">data/feed.db</span> with the backup,
           and start it again. Saved/read state and learned weights travel with
@@ -299,7 +300,11 @@
             <span>Enabled</span>
           </label>
           <div class="field">
-            <span>Sources <small class="muted">(none selected = every source)</small></span>
+            <span>Sources</span>
+            <label class="feed-check">
+              <input type="checkbox" id="feed-channel-all-sources" checked>
+              <span>All enabled sources</span>
+            </label>
             <div class="feed-check-list" id="feed-channel-sources"></div>
           </div>
           <div class="feed-form-grid">

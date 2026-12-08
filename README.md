@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.7.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.7.1.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub ingest into a local SQLite store. The page has a list/reader, source
 > management, OPML import/export, search, save/read/hide state, a resizable
@@ -80,8 +80,10 @@ A channel is a saved view, not a folder. The built-ins are:
 - **All** — every enabled source, chronological
 - **Saved** — items you saved, independent of source health
 
-User channels add source membership and any combination of labels, include or
-exclude tags/keywords, authors, domains, languages, media-only, and max age.
+User channels add source membership (or explicitly all enabled sources) and any
+combination of labels, include or exclude tags/keywords, authors, domains,
+languages, media-only, and max age. Deleting every selected source leaves the
+channel empty rather than silently expanding it to every source.
 The editor shows a live preview count before saving. Channel unread counts are
 cached for 30 seconds. The same item can appear in several channels; read,
 saved, and hidden state is global.
@@ -124,7 +126,8 @@ There is no PDF/browser automation and no storage of the fetched article.
 ### Backup and restore
 
 **Sources → Maintenance → Create backup** runs SQLite `VACUUM INTO` and writes a
-consistent file under `data/backups/`. The module can also prune expired items
+consistent file under `data/backups/` (the 20 newest are kept). The module can
+also prune expired items
 from the same panel; retention is controlled by the module config. To restore,
 stop the module, replace `data/feed.db` with the backup, and start it again.
 Sources, reading state, channels, interactions, and learned weights all travel

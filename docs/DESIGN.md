@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.7.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.7.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -129,6 +129,7 @@ holds everything else:
 ```json
 {
   "labels": ["ai"],
+  "explicit_sources": true,
   "include_tags": ["rust", "systems"],
   "exclude_tags": ["crypto"],
   "include_keywords": ["compiler"],
@@ -144,9 +145,11 @@ holds everything else:
 ```
 
 The `sort` lives on the channel row (`new` or `top`), not in the filter JSON.
-If `channel_sources` has no rows, the channel applies to all enabled sources.
-Channels are cheap rows; the list query applies the filters in SQL and orders
-the result. M4 step 1 is chronological/top; the learned ranker is the next
+If `channel_sources` has no rows and `explicit_sources` is false, the channel
+applies to all enabled sources. If it has no rows and `explicit_sources` is
+true, the channel matches nothing; this prevents deleting the last selected
+source from silently turning a channel into "everything". Channels are cheap
+rows; the list query applies the filters in SQL and orders the result. M4 step 1 is chronological/top; the learned ranker is the next
 slice. Built-in channels are virtual:
 
 - **All** — every enabled source, chronological or recommended.
@@ -741,6 +744,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/items/:id/interactions` | Record open/dwell/save/hide/more/less |
 | POST | `/api/v1/impressions` | Batch seen counts for a rendered page |
 | GET | `/api/v1/items/:id/why` | Feature contributions for the current rank |
+| POST | `/api/v1/items/:id/reader` | Opt-in safe article extraction |
 | GET | `/api/v1/search` | FTS search with the same filters |
 | GET | `/api/v1/sources` | List sources with health |
 | POST | `/api/v1/sources` | Create a source from kind + config |
@@ -759,6 +763,7 @@ Responses are JSON; errors use:
 | GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
 | POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
 | POST | `/api/v1/maintenance/prune` | Run retention now |
+| POST | `/api/v1/maintenance/backup` | Create a `VACUUM INTO` backup |
 | GET | `/api/v1/export?format=json\|opml` | Consistent data export |
 | POST | `/api/v1/import` | OPML or JSON import |
 
@@ -901,9 +906,12 @@ same API and shows the top three unread For You items plus counts.
 ### 10.4 Channels
 
 - Built-ins cannot be edited or deleted.
-- A channel editor exposes source membership, labels, include/exclude tags and
-  keywords, authors, domains, languages, media-only, max age, and sort.
-- A live preview count ("42 unread") is computed before saving.
+- A channel editor exposes an **All enabled sources** toggle, source
+  membership, labels, include/exclude tags and keywords, authors, domains,
+  languages, media-only, max age, and sort.
+- A live preview count ("42 unread") is computed before saving. With the
+  all-sources toggle off and no sources checked, the preview is zero and the
+  saved channel stays empty.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.
@@ -1024,8 +1032,9 @@ security goal.
 
 ### 12.4 Backup and restore
 
-- `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`;
-  the UI exposes it in **Sources → Maintenance**.
+- `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`
+  and keeps the 20 newest backups; the UI exposes it in **Sources →
+  Maintenance**.
 - `GET /api/v1/export?format=json` exports source definitions; OPML remains the
   RSS subscription format. JSON import restores all source kinds.
 - Orqella backups include `data/`; the DB is in WAL mode, so a live raw copy

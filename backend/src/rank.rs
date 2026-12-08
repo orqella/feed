@@ -132,7 +132,11 @@ impl LearnedModel {
                     0.5_f64.powf(days / WEIGHT_HALF_LIFE_DAYS)
                 })
                 .unwrap_or(1.0);
-            let weight = (row.weight * decay).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+            let weight = if row.weight.is_finite() {
+                (row.weight * decay).clamp(-MAX_WEIGHT, MAX_WEIGHT)
+            } else {
+                0.0
+            };
             if row.feature == "bias" {
                 model.bias = weight;
             } else {
@@ -143,7 +147,13 @@ impl LearnedModel {
     }
 
     pub fn blend(&self) -> f64 {
-        if self.weights.is_empty() && self.bias.abs() < 0.0001 {
+        let signal = self
+            .weights
+            .values()
+            .map(|weight| weight.abs())
+            .sum::<f64>()
+            + self.bias.abs();
+        if signal < 0.01 {
             0.0
         } else {
             (self.learned_events as f64 / LEARNING_TARGET).clamp(0.0, 1.0)
@@ -175,10 +185,14 @@ impl LearnedModel {
         }
     }
 
-    pub fn exported_weights(&self) -> Vec<(String, f64)> {
-        self.weights
+    pub fn exported_weights_for(&self, features: &[String]) -> Vec<(String, f64)> {
+        features
             .iter()
-            .map(|(feature, weight)| (feature.clone(), *weight))
+            .filter_map(|feature| {
+                self.weights
+                    .get(feature)
+                    .map(|weight| (feature.clone(), *weight))
+            })
             .collect()
     }
 }
@@ -592,6 +606,7 @@ mod tests {
             media_json: "[]".to_string(),
             score: Some(score),
             comments_count: Some(1),
+            content_warning: None,
             read_at: None,
             saved_at: None,
             hidden_at: None,

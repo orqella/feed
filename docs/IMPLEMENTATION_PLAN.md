@@ -154,8 +154,8 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **57 tests pass
-  as of the M5 polish cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **60 tests pass
+  as of the M5 robustness pass.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -288,8 +288,9 @@ This is the first version worth using daily.
   behavior.
 - Top 20 is diversified when enough distinct sources exist; exploration is
   labeled.
-- Ranking v1 stays under the 100 ms target for 5k candidates; the replay
-  harness reports chronological/engagement/learned metrics.
+- Ranking v1 is sub-millisecond warm and ~70–120 ms cold at 50k items for 5k
+  candidates; the replay harness reports chronological/engagement/learned
+  metrics.
 - Unit tests cover features, penalties, affinity, diversity, exploration, and
   learned updates.
 
@@ -311,7 +312,7 @@ This is the first version worth using daily.
   extraction, and a clear privacy note.
 - [ ] On-demand comments for HN/Lemmy/Mastodon (read-only) — deferred.
 - [x] OPML import/export UI; JSON export/import.
-- [x] Backup/restore doc and `VACUUM INTO` export.
+- [x] Backup/restore doc and `VACUUM INTO` export (20 newest backups kept).
 - [x] Retention visibility and prune-now UI (the interval itself stays in
   module settings).
 - [x] Accessibility pass: focus, modal tab trap, labels, reduced motion, skip
@@ -319,9 +320,9 @@ This is the first version worth using daily.
 - [x] Mobile pass at 360–430 px: reader sheet, full-screen modals, larger
   action targets.
 - [x] Error copy pass; no raw upstream HTML or token in errors.
-- [x] Performance check at 50k items: ranked For You cold ~68 ms after channel
-  counts, warm <1 ms; All list cold ~140–180 ms. The ranked candidate path stays
-  capped at 5k.
+- [x] Performance check at 50k items: ranked For You cold ~70–120 ms (after
+  channel counts), warm <1 ms; All list cold ~140–180 ms. Rank/count caches
+  invalidate on item/source/state changes.
 
 ### Documentation
 

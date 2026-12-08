@@ -23,7 +23,11 @@ mkdir -p dist
 cp "$binary" "dist/$artifact"
 (
   cd dist
-  sha256sum "$artifact" > "$artifact.sha256"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$artifact" > "$artifact.sha256"
+  else
+    shasum -a 256 "$artifact" > "$artifact.sha256"
+  fi
 )
 digest="$(awk '{print $1}' "dist/$artifact.sha256")"
 base="${RELEASE_BASE_URL:-https://github.com/orqella/orqella-feed/releases/download/v$version}"

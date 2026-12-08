@@ -2,6 +2,18 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.7.1
+
+- Fix stale For You/list counts after refresh, read, save, or hide
+- Invalidate rank/count caches when items, sources, or reading state change
+- Preserve explicit channel source scope when its last source is deleted
+- All-sources toggle and empty-channel recovery in the editor
+- Serialize learned-model updates, write only changed weights, and use safe
+  transaction modes for state, impressions, and pruning
+- Drop non-HTTP/userinfo links and guard reader/also-on URLs
+- Content-warning badges in the list, source-name import cleanup, backup
+  retention, and reader-mode/count/pagination race fixes
+
 ## 0.7.0
 
 - Opt-in reader mode with SSRF-safe article fetch and a 2 MB cap

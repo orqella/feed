@@ -117,6 +117,7 @@ pub struct ItemSummary {
     pub tags: Vec<String>,
     pub score: Option<f64>,
     pub comments: Option<i64>,
+    pub content_warning: Option<String>,
     pub state: ItemStateView,
 }
 
@@ -126,7 +127,6 @@ pub struct ItemDetail {
     pub summary: ItemSummary,
     pub content_html: Option<String>,
     pub content_text: Option<String>,
-    pub content_warning: Option<String>,
     pub media: Vec<Media>,
     pub also_on: Vec<AlsoOn>,
 }
@@ -180,6 +180,11 @@ pub struct SourceView {
 pub struct ChannelFilter {
     #[serde(default)]
     pub labels: Vec<String>,
+    /// True when the channel was saved with an explicit source selection.
+    /// This lets an emptied source list mean "no items" instead of "all
+    /// enabled sources" after the selected sources are deleted.
+    #[serde(default)]
+    pub explicit_sources: bool,
     #[serde(default)]
     pub include_tags: Vec<String>,
     #[serde(default)]
