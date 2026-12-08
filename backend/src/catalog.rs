@@ -540,26 +540,90 @@ pub fn presets() -> Vec<SourcePresetGroup> {
     vec![
         SourcePresetGroup {
             kind: "json",
-            presets: vec![SourcePreset {
-                label: "Safebooru newest",
-                name: "Safebooru · Newest",
-                config: json!({
-                    "url": "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Asafe",
-                    "mapping": {
-                        "id": "id",
-                        "title_template": "Safebooru #{id}",
-                        "url_template": "https://safebooru.org/index.php?page=post&s=view&id={id}",
-                        "published": "change",
-                        "author": "owner",
-                        "media": "preview_url",
-                        "tags": "tags",
-                        "tags_separator": " ",
-                        "score": "score",
-                        "comments": "comment_count"
-                    }
-                }),
-                interval_seconds: Some(1_800),
-            }],
+            presets: vec![
+                SourcePreset {
+                    label: "Danbooru general",
+                    name: "Danbooru · General",
+                    config: json!({
+                        "url": "https://danbooru.donmai.us/posts.json?limit=40&tags=rating%3Ageneral",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Danbooru #{id}",
+                            "url_template": "https://danbooru.donmai.us/posts/{id}",
+                            "published": "created_at",
+                            "media": "preview_file_url",
+                            "media_width": "image_width",
+                            "media_height": "image_height",
+                            "tags": "tag_string",
+                            "tags_separator": " ",
+                            "score": "score"
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Konachan safe",
+                    name: "Konachan · Safe",
+                    config: json!({
+                        "url": "https://konachan.net/post.json?limit=40&tags=rating%3Asafe",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Konachan #{id}",
+                            "url_template": "https://konachan.net/post/show/{id}",
+                            "published": "created_at",
+                            "author": "author",
+                            "media": "preview_url",
+                            "media_width": "preview_width",
+                            "media_height": "preview_height",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score"
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Sakugabooru safe",
+                    name: "Sakugabooru · Safe",
+                    config: json!({
+                        "url": "https://www.sakugabooru.com/post.json?limit=40&tags=rating%3Asafe",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Sakugabooru #{id}",
+                            "url_template": "https://www.sakugabooru.com/post/show/{id}",
+                            "published": "created_at",
+                            "author": "author",
+                            "media": "preview_url",
+                            "media_width": "preview_width",
+                            "media_height": "preview_height",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score"
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Safebooru newest",
+                    name: "Safebooru · Newest",
+                    config: json!({
+                        "url": "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Asafe",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Safebooru #{id}",
+                            "url_template": "https://safebooru.org/index.php?page=post&s=view&id={id}",
+                            "published": "change",
+                            "author": "owner",
+                            "media": "preview_url",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score",
+                            "comments": "comment_count"
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+            ],
         },
         SourcePresetGroup {
             kind: "arxiv",

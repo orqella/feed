@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.10
+
+- Add public image-board presets for Danbooru, Konachan.net, and
+  Sakugabooru. Their images are served directly; no credential or hotlink
+  workaround is needed.
+
 ## 0.8.9
 
 - Remove the Gelbooru image hotlink workaround. Gelbooru remains usable for

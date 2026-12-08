@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.8.9;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.8.10;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
@@ -735,3 +735,22 @@ Each adapter should link to its source's terms in the add-source form and in
 
 For public JSON endpoints without OAuth, use the declarative `json` source
 kind described in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
+
+
+## Image-board APIs
+
+Public boards that serve images directly and allow normal API use:
+
+- **Danbooru:** public `/posts.json`; use `rating:general` for a safe feed.
+  Reads are globally limited to about 10 requests/second, so keep automation
+  around one request/second or slower. Images are served from `cdn.donmai.us`.
+- **Konachan.net:** public Moebooru `/post.json`; the `.net` host is the safe
+  board. Images are served directly. Use `rating:safe`.
+- **Sakugabooru:** public Moebooru `/post.json`; animation clips with preview
+  images served directly. Use `rating:safe`.
+- **Safebooru.org:** public Gelbooru-style DAPI; images are served directly.
+  Use `rating:safe` or `rating:general`.
+
+Gelbooru requires an API key/user ID and its image CDN deliberately blocks
+non-Gelbooru referrers. Do not forge a `Referer` to bypass that protection;
+use Gelbooru metadata/links only, or use one of the direct-image boards above.
