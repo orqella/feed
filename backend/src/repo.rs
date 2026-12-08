@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, \
+const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, hidden, \
     interval_seconds, next_fetch_at, etag, last_modified, cursor_json, \
     backfill_cursor_json, last_fetch_at, last_success_at, last_error, last_error_kind, \
     consecutive_failures, created_at";
@@ -159,6 +159,7 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
         config,
         labels,
         enabled,
+        hidden: source.hidden != 0,
         interval_seconds: source.interval_seconds,
         next_fetch_at: source.next_fetch_at,
         last_fetch_at: source.last_fetch_at,
@@ -179,6 +180,7 @@ pub struct NewSource {
     pub config: Value,
     pub labels: Vec<String>,
     pub enabled: bool,
+    pub hidden: bool,
     pub interval_seconds: i64,
 }
 
@@ -189,9 +191,9 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     let labels_json = serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(
         "INSERT INTO sources
-         (id, kind, name, config_json, labels_json, enabled, interval_seconds, next_fetch_at,
-          created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, kind, name, config_json, labels_json, enabled, hidden, interval_seconds,
+          next_fetch_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&source.kind)
@@ -199,6 +201,7 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     .bind(config_json)
     .bind(labels_json)
     .bind(if source.enabled { 1i64 } else { 0i64 })
+    .bind(if source.hidden { 1i64 } else { 0i64 })
     .bind(source.interval_seconds)
     .bind(&now)
     .bind(&now)
@@ -223,9 +226,9 @@ pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx:
             serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
         sqlx::query(
             "INSERT INTO sources
-             (id, kind, name, config_json, labels_json, enabled, interval_seconds, next_fetch_at,
-              created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, kind, name, config_json, labels_json, enabled, hidden, interval_seconds,
+              next_fetch_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&source.kind)
@@ -233,6 +236,7 @@ pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx:
         .bind(config_json)
         .bind(labels_json)
         .bind(if source.enabled { 1i64 } else { 0i64 })
+        .bind(if source.hidden { 1i64 } else { 0i64 })
         .bind(source.interval_seconds)
         .bind(&now)
         .bind(&now)
@@ -253,6 +257,7 @@ pub struct SourceUpdate {
     pub config: Value,
     pub labels: Vec<String>,
     pub enabled: bool,
+    pub hidden: bool,
     pub interval_seconds: i64,
     pub reset_fetch_state: bool,
 }
@@ -268,7 +273,7 @@ pub async fn update_source(
     let result = if update.reset_fetch_state {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             interval_seconds = ?, next_fetch_at = ?, etag = NULL, last_modified = NULL,
+             hidden = ?, interval_seconds = ?, next_fetch_at = ?, etag = NULL, last_modified = NULL,
              cursor_json = NULL, backfill_cursor_json = NULL, last_error = NULL,
              last_error_kind = NULL, consecutive_failures = 0, updated_at = ?
              WHERE id = ?",
@@ -277,6 +282,7 @@ pub async fn update_source(
         .bind(config_json)
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })
+        .bind(if update.hidden { 1i64 } else { 0i64 })
         .bind(update.interval_seconds)
         .bind(&now)
         .bind(&now)
@@ -286,12 +292,13 @@ pub async fn update_source(
     } else {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             interval_seconds = ?, updated_at = ? WHERE id = ?",
+             hidden = ?, interval_seconds = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&update.name)
         .bind(config_json)
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })
+        .bind(if update.hidden { 1i64 } else { 0i64 })
         .bind(update.interval_seconds)
         .bind(&now)
         .bind(id)
@@ -1430,6 +1437,7 @@ fn apply_filters(
     } else {
         builder.push(" AND s.enabled = 1");
     }
+    builder.push(" AND s.hidden = 0");
     builder.push(" AND st.hidden_at IS NULL");
 
     match query.state.as_str() {
@@ -1936,7 +1944,7 @@ pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Ve
          FROM items i
          JOIN sources s ON s.id = i.source_id
          JOIN item_state st ON st.item_id = i.id
-         WHERE st.hidden_at IS NOT NULL
+         WHERE st.hidden_at IS NOT NULL AND s.hidden = 0
          ORDER BY st.hidden_at DESC, i.id DESC
          LIMIT ?",
     )
@@ -2208,6 +2216,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://example.com/one"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2221,6 +2230,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://example.com/two"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2343,6 +2353,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://alpha.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2356,6 +2367,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://beta.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2573,6 +2585,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://example.com/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2642,6 +2655,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://only.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2708,6 +2722,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://generation.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2767,6 +2782,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://domains.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2840,6 +2856,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hiding_a_source_hides_all_of_its_items() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Hidden source".to_string(),
+                config: serde_json::json!({"url": "https://hidden.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[channel_item(
+                "hidden-source-item",
+                "https://hidden.example/item",
+                "Hidden source item",
+                &[],
+                "en",
+                Vec::new(),
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 10,
+            ..ItemQuery::default()
+        };
+        assert_eq!(
+            list_items(&pool, &query, false).await.unwrap().items.len(),
+            1
+        );
+        update_source(
+            &pool,
+            &source.id,
+            SourceUpdate {
+                name: source.name.clone(),
+                config: source.config(),
+                labels: source.labels(),
+                enabled: true,
+                hidden: true,
+                interval_seconds: source.interval_seconds,
+                reset_fetch_state: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("hidden source");
+        assert!(
+            list_items(&pool, &query, false)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            source_view(&pool, &source.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .hidden
+        );
+        assert!(list_hidden_items(&pool, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn legacy_nsfw_warnings_become_sensitive_media() {
         let pool = test_pool().await;
         let source = create_source(
@@ -2850,6 +2942,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://legacy.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )
@@ -2896,6 +2989,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://bulk.example/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )

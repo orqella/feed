@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.8.4.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.8.5.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub, and declarative custom JSON APIs ingest into a local SQLite store.
 > The page has a list/reader, source management, OPML/JSON import/export,
@@ -89,7 +89,11 @@ A channel is a saved view, not a folder. The built-ins are:
 
 Right-click a source on desktop or long-press it on mobile to refresh just
 that source. Hidden items are removed from every channel and can be restored
-from **Sources → Hidden items**. **Mark all read** applies the active channel,
+from **Sources → Hidden items**. A source can also be hidden as a whole from
+its editor; its sidebar row is hidden by default and all of its items stay
+excluded everywhere. Use **Show hidden sources** in the Hidden items section
+to reveal the rows. **Duplicate** on a source row opens the add form prefilled
+from that source. **Mark all read** applies the active channel,
 source, or search filter. The auto-read delay is configurable (default 5s;
 0 disables it).
 

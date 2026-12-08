@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.4. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.5. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -104,8 +104,12 @@ Examples:
 | `github` | one repository plus releases, tags, or commits |
 
 Sources have a user-editable name, labels (for channel rules), an interval, an
-enabled flag, and health state. A source can be paused without deleting its
-items.
+enabled flag, a hidden flag, and health state. A source can be paused without
+deleting its items. A hidden source keeps polling but its items are excluded
+from every channel, search, and count; its sidebar row is hidden unless
+**Show hidden sources** is enabled. The source editor exposes the hidden
+toggle, and the source manager can duplicate a source into a prefilled add
+form.
 
 ### 3.2 Items
 
@@ -950,6 +954,14 @@ You items plus counts.
   channel/count, and is listed in **Sources → Hidden items** (latest 100) for
   restore. The hide toast offers Undo for a few seconds. Hiding records a
   negative interaction; restoring records `unhide`.
+- A whole source can be hidden from its editor. Hidden sources leave the
+  sidebar by default, but keep fetching. All of their items are excluded from
+  every channel, search, hidden-items restore list, and count. **Show hidden
+  sources** in the hidden-items section reveals their sidebar rows (marked
+  `hidden`); their items stay excluded until the source is unhidden.
+- **Duplicate** on a source row opens the add-source form with the same kind,
+  config, labels, interval, and enabled state; the name gets a `copy` suffix
+  and the new source starts unhidden.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.

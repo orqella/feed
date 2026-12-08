@@ -209,6 +209,27 @@ button {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--red) 20%, transparent);
 }
 
+.feed-source-row[data-hidden="true"] {
+  opacity: 0.62;
+}
+
+.feed-source-row[data-hidden="true"] .feed-source-dot {
+  background: var(--muted);
+}
+
+.feed-source-hidden {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font: 0.58rem var(--font-mono);
+  text-transform: uppercase;
+}
+
+.feed-hidden-source-toggle {
+  margin-top: 8px;
+}
+
 .feed-source-menu {
   position: fixed;
   z-index: 90;
@@ -908,6 +929,10 @@ body.feed-resizing {
 
 .feed-manage-source[data-error="true"] {
   background: color-mix(in oklab, var(--red) 5%, transparent);
+}
+
+.feed-manage-source[data-hidden="true"] {
+  opacity: 0.7;
 }
 
 .feed-hidden-list {

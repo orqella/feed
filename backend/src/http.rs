@@ -352,6 +352,8 @@ struct CreateSourceRequest {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
+    hidden: Option<bool>,
+    #[serde(default)]
     interval_seconds: Option<u64>,
 }
 
@@ -385,6 +387,7 @@ async fn create_source(
             config: validated.config,
             labels,
             enabled: body.enabled.unwrap_or(true),
+            hidden: body.hidden.unwrap_or(false),
             interval_seconds: interval as i64,
         },
     )
@@ -408,6 +411,8 @@ struct PatchSourceRequest {
     labels: Option<Vec<String>>,
     #[serde(default)]
     enabled: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
     #[serde(default)]
     interval_seconds: Option<u64>,
 }
@@ -450,6 +455,7 @@ async fn update_source(
             config: validated.config,
             labels,
             enabled: body.enabled.unwrap_or(existing.enabled()),
+            hidden: body.hidden.unwrap_or(existing.hidden != 0),
             interval_seconds: interval as i64,
             reset_fetch_state,
         },
@@ -1993,6 +1999,7 @@ async fn import(
                     config: validated.config,
                     labels: feed.labels,
                     enabled: true,
+                    hidden: false,
                     interval_seconds: adapter.default_interval_seconds() as i64,
                 });
             }
@@ -2091,6 +2098,10 @@ async fn import(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let hidden = entry
+                    .get("hidden")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let interval = entry
                     .get("interval_seconds")
                     .and_then(Value::as_u64)
@@ -2102,6 +2113,7 @@ async fn import(
                     config: validated.config,
                     labels,
                     enabled,
+                    hidden,
                     interval_seconds: interval as i64,
                 });
             }
@@ -2642,6 +2654,7 @@ mod tests {
                 config: serde_json::json!({"url": "https://example.com/feed"}),
                 labels: Vec::new(),
                 enabled: true,
+                hidden: false,
                 interval_seconds: 1800,
             },
         )

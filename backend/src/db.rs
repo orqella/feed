@@ -123,21 +123,25 @@ pub async fn snapshot(pool: &SqlitePool, db_path: &Path) -> Result<StatusSnapsho
     .await?;
     let items = scalar(
         pool,
-        "SELECT COUNT(DISTINCT COALESCE(dedupe_key, id)) FROM items",
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN sources src ON src.id = i.source_id
+         WHERE src.hidden = 0",
     )
     .await?;
     let unread = scalar(
         pool,
         "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN sources src ON src.id = i.source_id
          JOIN item_state s ON s.item_id = i.id
-         WHERE s.read_at IS NULL AND s.hidden_at IS NULL",
+         WHERE src.hidden = 0 AND s.read_at IS NULL AND s.hidden_at IS NULL",
     )
     .await?;
     let saved = scalar(
         pool,
         "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN sources src ON src.id = i.source_id
          JOIN item_state s ON s.item_id = i.id
-         WHERE s.saved_at IS NOT NULL",
+         WHERE src.hidden = 0 AND s.saved_at IS NOT NULL",
     )
     .await?;
 

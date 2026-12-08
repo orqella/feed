@@ -41,6 +41,7 @@
     confirmResolver: null,
     sourceMenuId: null,
     sourceMenuReturnFocus: null,
+    showHiddenSources: false,
   };
 
   const api = (method, path, body) =>
@@ -375,6 +376,11 @@
   const loadSources = async () => {
     const payload = await api("GET", "/api/v1/sources");
     state.sources = Array.isArray(payload?.sources) ? payload.sources : [];
+    const current = state.sources.find((source) => source.id === state.source);
+    if (current?.hidden && !state.showHiddenSources) {
+      state.source = null;
+      state.channel = "all";
+    }
     renderSources();
     renderManageSources();
     renderManageChannels();
@@ -501,7 +507,18 @@
       list.replaceChildren(empty);
       return;
     }
-    const nodes = state.sources.map((source) => {
+    const visibleSources = state.sources.filter(
+      (source) => !source.hidden || state.showHiddenSources
+    );
+    if (!visibleSources.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted feed-rail-empty";
+      empty.textContent =
+        "All sources are hidden. Open Sources → Hidden items to show them.";
+      list.replaceChildren(empty);
+      return;
+    }
+    const nodes = visibleSources.map((source) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "feed-source-row";
@@ -509,6 +526,7 @@
       button.dataset.kind = source.kind;
       button.dataset.error = String(Boolean(source.last_error));
       button.dataset.attention = String(Boolean(source.needs_attention));
+      button.dataset.hidden = String(Boolean(source.hidden));
       button.dataset.active = String(source.id === state.source);
 
       const dot = document.createElement("span");
@@ -518,13 +536,19 @@
       const name = document.createElement("span");
       name.className = "feed-source-name";
       name.textContent = source.name;
-      name.title = source.last_error || source.name;
+      name.title = source.last_error || (source.hidden ? `${source.name} (hidden)` : source.name);
 
       const count = document.createElement("span");
       count.className = "feed-source-count";
       count.textContent = fmtNumber(source.unread_count);
 
       button.append(dot, name);
+      if (source.hidden) {
+        const hidden = document.createElement("span");
+        hidden.className = "feed-source-hidden";
+        hidden.textContent = "hidden";
+        button.append(hidden);
+      }
       if (source.needs_attention) {
         const attention = document.createElement("span");
         attention.className = "feed-attention";
@@ -612,12 +636,22 @@
 
     if (!state.items.length) {
       empty.hidden = false;
+      const selectedSource = state.source
+        ? state.sources.find((source) => source.id === state.source)
+        : null;
       if (!state.sources.length) {
         setText("feed-empty-eyebrow", "Get started");
         setText("feed-empty-title", "Add your first source");
         setText(
           "feed-empty-text",
           "Feed reads public APIs and RSS feeds, keeps everything in one local SQLite file, and never asks for an account."
+        );
+      } else if (selectedSource?.hidden) {
+        setText("feed-empty-eyebrow", "Hidden source");
+        setText("feed-empty-title", selectedSource.name);
+        setText(
+          "feed-empty-text",
+          "This source is hidden, so its items are excluded everywhere. Unhide it from Sources → Edit source, or use Show hidden sources in the Hidden items section."
         );
       } else if (
         channelMeta()?.filter?.explicit_sources &&
@@ -641,10 +675,11 @@
       const needsChannelSetup =
         channelMeta()?.filter?.explicit_sources &&
         !channelMeta()?.source_ids?.length;
+      const hiddenSource = Boolean(selectedSource?.hidden);
       const editChannel = $("feed-empty-edit-channel");
       if (editChannel) editChannel.hidden = !needsChannelSetup;
       const addSource = $("feed-empty-add");
-      if (addSource) addSource.hidden = Boolean(needsChannelSetup);
+      if (addSource) addSource.hidden = Boolean(needsChannelSetup || hiddenSource);
       const manage = $("feed-empty-manage");
       if (manage) manage.hidden = Boolean(needsChannelSetup);
       list.hidden = true;
@@ -1662,14 +1697,20 @@
     });
   };
 
-  const openSourceModal = (source = null) => {
+  const openSourceModal = (source = null, { duplicate = false } = {}) => {
     rememberModalFocus();
-    state.editSourceId = source?.id || null;
+    state.editSourceId = duplicate ? null : source?.id || null;
     state.currentKind = source?.kind || null;
     const modal = $("feed-source-modal");
     if (!modal) return;
-    setText("feed-source-modal-eyebrow", source ? "Edit source" : "New source");
-    setText("feed-source-modal-title", source ? source.name : "Add source");
+    setText(
+      "feed-source-modal-eyebrow",
+      duplicate ? "Duplicate source" : source ? "Edit source" : "New source"
+    );
+    setText(
+      "feed-source-modal-title",
+      duplicate ? `Copy of ${source.name}` : source ? source.name : "Add source"
+    );
     const select = $("feed-source-kind");
     if (select) {
       populateKindSelect();
@@ -1686,7 +1727,13 @@
       state.currentKind = select.value;
       buildSourceFields(state.currentKind, source?.config || {});
       const name = $("feed-source-name");
-      if (name) name.value = source?.name || "";
+      if (name) {
+        name.value = source
+          ? duplicate
+            ? `${source.name} copy`
+            : source.name
+          : "";
+      }
       const interval = $("feed-source-interval");
       if (interval) {
         const kind = kindMeta(state.currentKind);
@@ -1697,6 +1744,8 @@
       if (labels) labels.value = (source?.labels || []).join(", ");
       const enabled = $("feed-source-enabled");
       if (enabled) enabled.checked = source ? Boolean(source.enabled) : true;
+      const hidden = $("feed-source-hidden");
+      if (hidden) hidden.checked = duplicate ? false : Boolean(source?.hidden);
     }
     const status = $("feed-source-status");
     if (status) {
@@ -1751,11 +1800,13 @@
       .map((value) => value.trim())
       .filter(Boolean);
     const enabled = Boolean($("feed-source-enabled")?.checked);
+    const hidden = Boolean($("feed-source-hidden")?.checked);
     const body = {
       kind,
       config,
       labels,
       enabled,
+      hidden,
       interval_seconds: Math.max(60, Math.round((intervalMinutes || 15) * 60)),
     };
     if (name) body.name = name;
@@ -1828,6 +1879,7 @@
         row.className = "feed-manage-source";
         row.dataset.error = String(Boolean(source.last_error));
         row.dataset.attention = String(Boolean(source.needs_attention));
+        row.dataset.hidden = String(Boolean(source.hidden));
 
         const info = document.createElement("div");
         const name = document.createElement("div");
@@ -1848,6 +1900,7 @@
           `${fmtNumber(source.unread_count)} unread / ${fmtNumber(source.item_count)} items`,
         ];
         if (!source.enabled) pieces.push("paused");
+        if (source.hidden) pieces.push("hidden");
         if (source.needs_attention) pieces.push("needs attention");
         if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
         if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
@@ -1897,6 +1950,16 @@
         edit.addEventListener("click", () => {
           closeModal("feed-manage-modal");
           openSourceModal(source);
+        });
+
+        const duplicate = document.createElement("button");
+        duplicate.type = "button";
+        duplicate.className = "button ghost";
+        duplicate.textContent = "Duplicate";
+        duplicate.title = "Create a new source from this configuration";
+        duplicate.addEventListener("click", () => {
+          closeModal("feed-manage-modal");
+          openSourceModal(source, { duplicate: true });
         });
 
         const refresh = document.createElement("button");
@@ -1961,7 +2024,7 @@
           }
         });
 
-        actions.append(edit, refresh, toggle, remove);
+        actions.append(edit, duplicate, refresh, toggle, remove);
         row.append(info, actions);
         return row;
       })
@@ -2047,6 +2110,8 @@
 
   const openManage = () => {
     rememberModalFocus();
+    const hiddenToggle = $("feed-show-hidden-sources");
+    if (hiddenToggle) hiddenToggle.checked = state.showHiddenSources;
     renderManageSources();
     renderManageChannels();
     renderRankStatus();
@@ -2461,6 +2526,29 @@
   };
 
   const READER_WIDTH_KEY = "feed.reader_width";
+  const SHOW_HIDDEN_SOURCES_KEY = "feed.show_hidden_sources";
+
+  const saveShowHiddenSources = () => {
+    window.orqella
+      .call("storage.set", {
+        key: SHOW_HIDDEN_SOURCES_KEY,
+        value: state.showHiddenSources,
+      })
+      .catch(() => {});
+  };
+
+  const loadShowHiddenSources = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", {
+        key: SHOW_HIDDEN_SOURCES_KEY,
+      });
+      state.showHiddenSources = value === true;
+    } catch {
+      state.showHiddenSources = false;
+    }
+    const toggle = $("feed-show-hidden-sources");
+    if (toggle) toggle.checked = state.showHiddenSources;
+  };
 
   const clampReaderWidth = (width) => {
     const available = window.innerWidth - 238 - 260;
@@ -2563,6 +2651,20 @@
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
     $("feed-mark-all-read")?.addEventListener("click", markAllRead);
     $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
+    $("feed-show-hidden-sources")?.addEventListener("change", (event) => {
+      state.showHiddenSources = Boolean(event.target.checked);
+      saveShowHiddenSources();
+      renderSources();
+      if (!state.showHiddenSources) {
+        const current = state.sources.find((source) => source.id === state.source);
+        if (current?.hidden) {
+          state.source = null;
+          state.channel = "all";
+          updateHeader();
+          loadItems({ reset: true });
+        }
+      }
+    });
     $("feed-rank-reset")?.addEventListener("click", resetRank);
     $("feed-source-menu")?.addEventListener("focusout", (event) => {
       const menu = $("feed-source-menu");
@@ -2814,7 +2916,11 @@
     wireEvents();
     try {
       await loadMeta();
-      await Promise.all([loadMediaPrefix(), loadReaderWidth()]);
+      await Promise.all([
+        loadMediaPrefix(),
+        loadReaderWidth(),
+        loadShowHiddenSources(),
+      ]);
       await Promise.all([loadSources(), loadStatus()]);
       await loadChannels();
       await loadRankStatus();

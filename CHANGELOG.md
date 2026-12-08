@@ -2,6 +2,15 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.5
+
+- Add source-level hiding. Hidden sources leave the sidebar and all of their
+  items are excluded from every channel, search, and count.
+- Add **Show hidden sources** to the hidden-items section and a **Hidden
+  source** toggle in the source editor.
+- Add **Duplicate** to a source row; the add form opens prefilled from that
+  source.
+
 ## 0.8.4
 
 - Clarify hidden-item behavior in the manager and docs.
