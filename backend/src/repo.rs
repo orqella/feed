@@ -37,6 +37,25 @@ async fn bump_content_generation_tx(tx: &mut sqlx::Transaction<'_, Sqlite>) -> s
     Ok(())
 }
 
+pub async fn auto_refresh_enabled(pool: &SqlitePool) -> sqlx::Result<bool> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'auto_refresh_enabled'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.as_deref() != Some("0"))
+}
+
+pub async fn set_auto_refresh(pool: &SqlitePool, enabled: bool) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('auto_refresh_enabled', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(if enabled { "1" } else { "0" })
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn content_generation(pool: &SqlitePool) -> sqlx::Result<i64> {
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM meta WHERE key = 'content_generation'")
@@ -3555,6 +3574,16 @@ mod tests {
             detail.media[0].preview_url.as_deref(),
             Some("https://cdn.example/thumb.jpg")
         );
+    }
+
+    #[tokio::test]
+    async fn auto_refresh_defaults_on_and_round_trips() {
+        let pool = test_pool().await;
+        assert!(auto_refresh_enabled(&pool).await.unwrap());
+        set_auto_refresh(&pool, false).await.unwrap();
+        assert!(!auto_refresh_enabled(&pool).await.unwrap());
+        set_auto_refresh(&pool, true).await.unwrap();
+        assert!(auto_refresh_enabled(&pool).await.unwrap());
     }
 
     #[tokio::test]

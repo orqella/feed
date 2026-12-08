@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.10.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.11.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -595,7 +595,9 @@ known items and stops.
 | GitHub | 60 min | Atom feeds; conditional GET |
 
 Adapters can declare a higher minimum; the scheduler never goes below it. The
-UI shows the effective interval and the next run. Independently of that
+UI shows the effective interval and the next run. The rail's **Auto: on/off**
+switch persists in `meta`; scheduled refreshes stop while it is off, but
+manual refresh and backfill continue to work. Independently of that
 per-source interval, the scheduler spaces requests to the same host by 750 ms
 (2 s for manual refresh and backfill) and groups common `www`/mobile prefixes
 into one bucket. Fifty YouTube channels therefore refresh as a polite series
@@ -804,6 +806,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
 | GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
 | POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
+| POST | `/api/v1/scheduler/auto` | Pause or resume scheduled source refresh |
 | POST | `/api/v1/maintenance/prune` | Run retention and size pruning now |
 | POST | `/api/v1/maintenance/backup` | Create a `VACUUM INTO` backup |
 | GET | `/api/v1/export?format=json\|opml` | Consistent source data export |
@@ -917,17 +920,31 @@ items plus source, item, and saved counts.
 
 - Click/Enter opens the reader and marks read after the configured delay
   (default 5s; 0 disables automatic marking). `m` toggles read immediately.
-- `j`/`k` move, `o`/Enter open, `s` save, `m` toggle read, `h` hide,
-  `r` refresh, `/` search, `Esc` close.
+- `j`/`k` move, `o`/Enter open, `s` save, `h` hide, `r` refresh, `/` search,
+  `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
-  key on it to refresh just that source.
+  key on it to refresh it or add it to a channel.
+- Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
+  this, Why this?, Reader mode/Feed view, and Open original. The same menu
+  opens from the reader pane. These actions are no longer duplicated in the
+  reader header.
+- Right-click or long-press a custom channel for **Add sources…** and
+  **Configure…**. The empty-state action for a custom channel opens its source
+  picker rather than the new-source form.
+- The reader header is title plus close. Source name, author/time/engagement
+  metadata, and tags sit in a collapsed **Source & tags** disclosure at the
+  bottom, keeping the body area primary.
+- The Sources **+** button opens **New source / New folder**; the full folder
+  manager remains in Settings. The rail foot has an **Auto: on/off** toggle
+  for scheduled refreshes; manual refresh is unaffected.
 - Save, hide, "more like this", and "less like this" update local state
   immediately and post the interaction in the background. Failures are shown
   in a toast; the optimistic state remains until the next load. Hiding offers
   a short Undo action before the item leaves the list for good.
 - Impressions are batched (one request per rendered page, max 100 ids).
-- The reader shows the original link, source, author, published time, tags,
-  score/comments (if available), and a "Why this?" disclosure.
+- The reader title is followed directly by the body. Source, author, published
+  time, score/comments, and tags are available in a collapsed footer; "Why
+  this?" renders on demand from the item menu.
 - The "Why this?" endpoint returns the deterministic feature contributions and
   reasons; the UI shows the top contributions on demand.
 - More/less-like controls post interactions that feed the affinity snapshot
@@ -967,6 +984,8 @@ items plus source, item, and saved counts.
 
 ### 10.3 Source management
 
+- Add source or folder: the Sources header **+** opens a two-item menu. Both
+  actions open their modal directly; Settings keeps the full folder manager.
 - Add source: a modal with a kind picker, presets, and the fields from
   `/api/v1/meta`. The form validates locally for required fields, then calls
   `sources/test` before saving. The **Custom JSON API** kind exposes a JSON
@@ -984,7 +1003,10 @@ items plus source, item, and saved counts.
 
 ### 10.4 Channels
 
-- Built-ins cannot be edited or deleted.
+- Built-ins cannot be edited or deleted. Custom channels have a context menu
+  with **Add sources…** (focuses the source picker) and **Configure…** (opens
+  the editor). An empty custom channel shows **Add sources** and **Configure
+  channel**; feeding a built-in empty view still offers **Add source**.
 - A channel editor exposes an **All enabled sources** toggle, source
   membership, labels, include/exclude tags and keywords, authors, domains,
   languages, media-only, max age, and sort.

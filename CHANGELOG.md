@@ -2,6 +2,21 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.11.0
+
+- Put every reader action into a right-click/long-press menu on feed items:
+  Save/Unsave, Hide, More/Less like this, Why this?, Reader mode/Feed view,
+  and Open original. The reader header is now just the title and close button;
+  source, metadata, and tags live in a collapsed **Source & tags** area at the
+  bottom.
+- Move source and folder creation under the Sources **+** menu. Create
+  **New source** or **New folder** without opening Settings first.
+- Add a right-click/long-press menu to custom channels with **Add sources…**
+  and **Configure…**. The empty custom-channel action now opens the channel's
+  source picker instead of the new-source form.
+- Add an **Auto: on/off** control in the rail. Turning it off pauses scheduled
+  refreshes only; manual source refresh and backfill still work.
+
 ## 0.10.0
 
 - Add a **Database size limit (MB)** setting. If the physical DB plus WAL grows

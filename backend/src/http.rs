@@ -144,6 +144,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/config/inspect", post(inspect_config))
         .route("/api/v1/config/import", post(import_config))
         .route("/api/v1/config/exports/{id}", get(download_config))
+        .route("/api/v1/scheduler/auto", post(set_auto_refresh))
         .route("/api/v1/maintenance/prune", post(prune))
         .route("/api/v1/maintenance/backup", post(backup))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
@@ -421,6 +422,7 @@ async fn validate_source_folder(
 #[derive(Serialize)]
 struct SchedulerStatus {
     running: bool,
+    auto_refresh: bool,
     due_sources: i64,
 }
 
@@ -497,6 +499,9 @@ async fn status(
         storage,
         scheduler: SchedulerStatus {
             running: true,
+            auto_refresh: repo::auto_refresh_enabled(&state.pool)
+                .await
+                .unwrap_or(true),
             due_sources,
         },
     }))
@@ -2641,6 +2646,21 @@ async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, A
         path: path.display().to_string(),
         bytes,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct AutoRefreshRequest {
+    enabled: bool,
+}
+
+async fn set_auto_refresh(
+    State(state): State<AppState>,
+    Json(body): Json<AutoRefreshRequest>,
+) -> Result<Json<Value>, ApiError> {
+    repo::set_auto_refresh(&state.pool, body.enabled)
+        .await
+        .map_err(|error| ApiError::internal("auto_refresh_failed", error))?;
+    Ok(Json(json!({ "enabled": body.enabled })))
 }
 
 async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {

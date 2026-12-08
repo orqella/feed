@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.10.0;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.11.0;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules

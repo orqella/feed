@@ -42,6 +42,8 @@
     confirmResolver: null,
     sourceMenuId: null,
     sourceMenuReturnFocus: null,
+    channelMenuId: null,
+    channelMenuReturnFocus: null,
     showHiddenSources: false,
     blurSensitiveThumbnails: true,
     sourcesExpanded: false,
@@ -310,9 +312,22 @@
     return `${path}${path.includes("?") ? "&" : "?"}include_hidden_sources=true`;
   };
 
+  const updateAutoRefreshButton = () => {
+    const button = $("feed-auto-refresh");
+    if (!button) return;
+    const enabled = state.status?.scheduler?.auto_refresh !== false;
+    button.textContent = enabled ? "Auto: on" : "Auto: off";
+    button.dataset.off = String(!enabled);
+    button.setAttribute("aria-pressed", String(enabled));
+    button.title = enabled
+      ? "Automatic source refresh is on. Click to pause it."
+      : "Automatic source refresh is paused. Manual refresh still works.";
+  };
+
   const loadStatus = async () => {
     try {
       state.status = await api("GET", withVisibility("/api/v1/status"));
+      updateAutoRefreshButton();
       updateCounts();
       if ($("feed-manage-modal") && !$("feed-manage-modal").hidden) {
         updateMaintenanceDescription();
@@ -486,7 +501,66 @@
         count.dataset.count = channel.id;
         count.textContent = fmtNumber(channelTotal(channel));
         button.append(count);
-        button.addEventListener("click", () => switchChannel(channel.id));
+        let longPressed = false;
+        if (!channel.builtin) {
+          button.setAttribute("aria-haspopup", "menu");
+          let pressTimer = null;
+          let pressOrigin = null;
+          const cancelPress = () => {
+            window.clearTimeout(pressTimer);
+            pressTimer = null;
+            pressOrigin = null;
+          };
+          button.addEventListener("contextmenu", (event) => {
+            event.preventDefault();
+            openChannelMenu(channel, event.clientX, event.clientY, button);
+          });
+          button.addEventListener("pointerdown", (event) => {
+            if (event.pointerType !== "touch") return;
+            cancelPress();
+            longPressed = false;
+            pressOrigin = { x: event.clientX, y: event.clientY };
+            pressTimer = window.setTimeout(() => {
+              longPressed = true;
+              openChannelMenu(channel, event.clientX, event.clientY, button);
+              try {
+                navigator.vibrate?.(10);
+              } catch {
+                // Vibration is optional in sandboxed frames.
+              }
+              cancelPress();
+            }, 550);
+          });
+          button.addEventListener("pointermove", (event) => {
+            if (!pressOrigin) return;
+            if (
+              Math.abs(event.clientX - pressOrigin.x) > 10 ||
+              Math.abs(event.clientY - pressOrigin.y) > 10
+            ) {
+              cancelPress();
+            }
+          });
+          button.addEventListener("pointerup", cancelPress);
+          button.addEventListener("pointercancel", cancelPress);
+          button.addEventListener("keydown", (event) => {
+            if (
+              event.key === "ContextMenu" ||
+              (event.shiftKey && event.key === "F10")
+            ) {
+              event.preventDefault();
+              const rect = button.getBoundingClientRect();
+              openChannelMenu(channel, rect.left, rect.bottom + 4, button);
+            }
+          });
+        }
+        button.addEventListener("click", (event) => {
+          if (longPressed) {
+            longPressed = false;
+            event.preventDefault();
+            return;
+          }
+          switchChannel(channel.id);
+        });
         return button;
       })
     );
@@ -502,6 +576,39 @@
       state.sourceMenuReturnFocus.focus();
     }
     state.sourceMenuReturnFocus = null;
+  };
+
+  const fitPopup = (menu) => {
+    if (!menu || menu.hidden) return;
+    const rect = menu.getBoundingClientRect();
+    const left = Number.parseFloat(menu.style.left) || 8;
+    const top = Number.parseFloat(menu.style.top) || 8;
+    menu.style.left = `${Math.max(8, Math.min(left, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - rect.height - 8))}px`;
+  };
+
+  const closeAddMenu = ({ restoreFocus = false } = {}) => {
+    const menu = $("feed-add-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    $("feed-add-source")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) $("feed-add-source")?.focus();
+  };
+
+  const openAddMenu = () => {
+    closeItemMenu({ restoreFocus: false });
+    closeChannelMenu({ restoreFocus: false });
+    closeSourceMenu({ restoreFocus: false });
+    const menu = $("feed-add-menu");
+    const button = $("feed-add-source");
+    if (!menu || !button) return;
+    const rect = button.getBoundingClientRect();
+    menu.hidden = false;
+    menu.style.left = `${rect.left}px`;
+    menu.style.top = `${rect.bottom + 6}px`;
+    fitPopup(menu);
+    button.setAttribute("aria-expanded", "true");
+    $("feed-add-menu-source")?.focus();
   };
 
   const fitSourceMenu = () => {
@@ -565,7 +672,82 @@
     );
   };
 
+  const closeChannelMenu = ({ restoreFocus = true } = {}) => {
+    const menu = $("feed-channel-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    state.channelMenuId = null;
+    if (restoreFocus && state.channelMenuReturnFocus?.isConnected) {
+      state.channelMenuReturnFocus.focus();
+    }
+    state.channelMenuReturnFocus = null;
+  };
+
+  const openChannelMenu = (channel, x, y, returnFocus = document.activeElement) => {
+    closeAddMenu();
+    closeSourceMenu({ restoreFocus: false });
+    closeItemMenu({ restoreFocus: false });
+    const menu = $("feed-channel-menu");
+    if (!menu) return;
+    state.channelMenuId = channel.id;
+    state.channelMenuReturnFocus = returnFocus;
+    setText("feed-channel-menu-name", channel.name);
+    const add = $("feed-channel-menu-add");
+    if (add) add.hidden = !channel.filter?.explicit_sources;
+    menu.hidden = false;
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    fitPopup(menu);
+    (add?.hidden ? $("feed-channel-menu-configure") : add)?.focus();
+  };
+
+  const itemById = (id) =>
+    state.items.find((entry) => entry.id === id) ||
+    (state.selected?.id === id ? state.selected : null);
+
+  const closeItemMenu = ({ restoreFocus = true } = {}) => {
+    const menu = $("feed-item-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    state.itemMenuId = null;
+    if (restoreFocus && state.itemMenuReturnFocus?.isConnected) {
+      state.itemMenuReturnFocus.focus();
+    }
+    state.itemMenuReturnFocus = null;
+  };
+
+  const openItemMenu = (item, x, y, returnFocus = document.activeElement) => {
+    closeAddMenu();
+    closeSourceMenu({ restoreFocus: false });
+    closeChannelMenu({ restoreFocus: false });
+    const menu = $("feed-item-menu");
+    if (!menu || !item) return;
+    state.itemMenuId = item.id;
+    state.itemMenuReturnFocus = returnFocus;
+    setText("feed-item-menu-name", item.title);
+    const save = $("feed-item-menu-save");
+    if (save) save.textContent = item.state?.saved ? "Unsave" : "Save";
+    const reader = $("feed-item-menu-reader");
+    if (reader) {
+      reader.textContent =
+        state.selected?.id === item.id && state.readerMode ? "Feed view" : "Reader mode";
+      reader.disabled = !safeLink(item.url);
+    }
+    const why = $("feed-item-menu-why");
+    if (why) why.hidden = !channelIsRanked();
+    const open = $("feed-item-menu-open");
+    if (open) open.disabled = !safeLink(item.url);
+    menu.hidden = false;
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    fitPopup(menu);
+    save?.focus();
+  };
+
   const openSourceMenu = (source, x, y, returnFocus = document.activeElement) => {
+    closeAddMenu();
+    closeChannelMenu({ restoreFocus: false });
+    closeItemMenu({ restoreFocus: false });
     const menu = $("feed-source-menu");
     const name = $("feed-source-menu-name");
     if (!menu) return;
@@ -892,16 +1074,25 @@
         setText("feed-empty-title", "Nothing here yet");
         setText("feed-empty-text", "New items will appear as sources refresh. You can also check the All channel or Saved.");
       }
+      const activeChannel = channelMeta();
+      const customChannel = Boolean(activeChannel && !activeChannel.builtin);
       const needsChannelSetup =
-        channelMeta()?.filter?.explicit_sources &&
-        !channelMeta()?.source_ids?.length;
+        activeChannel?.filter?.explicit_sources && !activeChannel?.source_ids?.length;
       const hiddenSource = Boolean(selectedSource?.hidden);
       const editChannel = $("feed-empty-edit-channel");
-      if (editChannel) editChannel.hidden = !needsChannelSetup;
+      if (editChannel) {
+        editChannel.hidden = !customChannel;
+        editChannel.textContent = "Configure channel";
+      }
       const addSource = $("feed-empty-add");
-      if (addSource) addSource.hidden = Boolean(needsChannelSetup || hiddenSource);
+      if (addSource) {
+        addSource.hidden =
+          hiddenSource ||
+          Boolean(customChannel && !activeChannel?.filter?.explicit_sources);
+        addSource.textContent = customChannel ? "Add sources" : "Add source";
+      }
       const manage = $("feed-empty-manage");
-      if (manage) manage.hidden = Boolean(needsChannelSetup);
+      if (manage) manage.hidden = customChannel;
       list.hidden = true;
       $("feed-load-more").hidden = true;
       setText("feed-list-note", "");
@@ -1021,7 +1212,64 @@
         button.append(body);
       }
 
-      button.addEventListener("click", () => openItem(item.id));
+      let itemLongPressed = false;
+      let itemPressTimer = null;
+      let itemPressOrigin = null;
+      const cancelItemPress = () => {
+        window.clearTimeout(itemPressTimer);
+        itemPressTimer = null;
+        itemPressOrigin = null;
+      };
+      button.setAttribute("aria-haspopup", "menu");
+      button.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        openItemMenu(item, event.clientX, event.clientY, button);
+      });
+      button.addEventListener("pointerdown", (event) => {
+        if (event.pointerType !== "touch") return;
+        cancelItemPress();
+        itemLongPressed = false;
+        itemPressOrigin = { x: event.clientX, y: event.clientY };
+        itemPressTimer = window.setTimeout(() => {
+          itemLongPressed = true;
+          openItemMenu(item, event.clientX, event.clientY, button);
+          try {
+            navigator.vibrate?.(10);
+          } catch {
+            // Vibration is optional in sandboxed frames.
+          }
+          cancelItemPress();
+        }, 550);
+      });
+      button.addEventListener("pointermove", (event) => {
+        if (!itemPressOrigin) return;
+        if (
+          Math.abs(event.clientX - itemPressOrigin.x) > 10 ||
+          Math.abs(event.clientY - itemPressOrigin.y) > 10
+        ) {
+          cancelItemPress();
+        }
+      });
+      button.addEventListener("pointerup", cancelItemPress);
+      button.addEventListener("pointercancel", cancelItemPress);
+      button.addEventListener("keydown", (event) => {
+        if (
+          event.key === "ContextMenu" ||
+          (event.shiftKey && event.key === "F10")
+        ) {
+          event.preventDefault();
+          const rect = button.getBoundingClientRect();
+          openItemMenu(item, rect.left, rect.bottom + 4, button);
+        }
+      });
+      button.addEventListener("click", (event) => {
+        if (itemLongPressed) {
+          itemLongPressed = false;
+          event.preventDefault();
+          return;
+        }
+        openItem(item.id);
+      });
       return button;
     });
 
@@ -1148,7 +1396,6 @@
     }
     if (state.selected?.id === id) {
       state.selected.state = { ...state.selected.state, ...patch };
-      renderReaderActions(state.selected);
     }
     if (before && patch.saved !== undefined && patch.saved !== before.saved) {
       adjustSavedCount(patch.saved ? 1 : -1);
@@ -1239,6 +1486,7 @@
       state.selected = detail;
       state.openedAt = Date.now();
       renderReader(detail);
+      renderWhy(null);
       loadWhy(detail.id);
       const reader = $("feed-reader");
       if (reader) {
@@ -1273,8 +1521,6 @@
     box.replaceChildren();
     if (!why) {
       box.hidden = true;
-      const button = $("feed-reader-why");
-      if (button) button.hidden = true;
       return;
     }
     const eyebrow = document.createElement("p");
@@ -1317,21 +1563,20 @@
     }
     box.append(features);
     box.hidden = true;
-    const button = $("feed-reader-why");
-    if (button) {
-      button.hidden = false;
-      button.textContent = "Why this?";
-      button.setAttribute("aria-expanded", "false");
+  };
+
+  const revealWhy = () => {
+    const box = $("feed-reader-why-box");
+    if (box && box.childElementCount) {
+      box.hidden = false;
+      box.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   };
 
-  const loadWhy = async (id) => {
-    if (!channelIsRanked()) {
-      renderWhy(null);
-      return;
-    }
+  const fetchWhy = async (id) => {
+    if (!channelIsRanked()) return null;
     try {
-      const why = await api(
+      return await api(
         "GET",
         withVisibility(
           `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(
@@ -1339,18 +1584,14 @@
           )}`
         )
       );
-      if (state.selected?.id === id) renderWhy(why);
     } catch {
-      if (state.selected?.id === id) renderWhy(null);
+      return null;
     }
   };
 
-  const renderReaderActions = (detail) => {
-    const save = $("feed-reader-save");
-    if (save) {
-      save.textContent = detail.state?.saved ? "Unsave" : "Save";
-      save.dataset.on = String(Boolean(detail.state?.saved));
-    }
+  const loadWhy = async (id) => {
+    const why = await fetchWhy(id);
+    if (state.selected?.id === id) renderWhy(why);
   };
 
   const decorateReaderHtml = (host, html, baseHref = null) => {
@@ -1421,21 +1662,11 @@
     content.prepend(note);
     const mediaHost = $("feed-reader-media");
     if (mediaHost) mediaHost.hidden = true;
-    const button = $("feed-reader-mode");
-    if (button) {
-      button.textContent = "Feed view";
-      button.dataset.on = "true";
-    }
   };
 
   const loadReaderMode = async () => {
     if (!state.selected) return;
     const id = state.selected.id;
-    const button = $("feed-reader-mode");
-    if (button) {
-      button.disabled = true;
-      button.textContent = "Fetching…";
-    }
     try {
       const article = await api(
         "POST",
@@ -1446,13 +1677,12 @@
       if (state.selected?.id === id) {
         showToast(errorMessage(error), "bad");
       }
-      if (button) button.textContent = "Reader mode";
-    } finally {
-      if (button) button.disabled = false;
     }
   };
 
   const renderReader = (detail) => {
+    const info = $("feed-reader-info");
+    if (info) info.open = false;
     setText("feed-reader-source", detail.source_name);
     setText("feed-reader-title", detail.title);
     const meta = [];
@@ -1462,22 +1692,7 @@
     if (Number(detail.score) > 0) meta.push(`${fmtNumber(detail.score)} points`);
     if (Number(detail.comments) > 0) meta.push(`${fmtNumber(detail.comments)} comments`);
     setText("feed-reader-meta", meta.join(" · "));
-    renderReaderActions(detail);
-
-    const external = safeLink(detail.url);
-    const open = $("feed-reader-open");
-    if (open) {
-      open.href = external || "#";
-      open.hidden = !external;
-    }
     state.readerMode = false;
-    const mode = $("feed-reader-mode");
-    if (mode) {
-      mode.hidden = !external;
-      mode.textContent = "Reader mode";
-      mode.dataset.on = "false";
-      mode.disabled = false;
-    }
 
     const tags = $("feed-reader-tags");
     if (tags) {
@@ -2519,7 +2734,7 @@
     }, 260);
   };
 
-  const openChannelModal = (channel = null) => {
+  const openChannelModal = (channel = null, { focusSources = false } = {}) => {
     rememberModalFocus();
     state.editChannelId = channel?.id || null;
     setText("feed-channel-modal-eyebrow", channel ? "Edit channel" : "New channel");
@@ -2572,7 +2787,16 @@
     const modal = $("feed-channel-modal");
     if (modal) modal.hidden = false;
     updateChannelPreview();
-    $("feed-channel-name")?.focus();
+    if (focusSources) {
+      const sources = $("feed-channel-sources");
+      sources?.scrollIntoView({ block: "nearest" });
+      const first = sources?.querySelector(
+        "input[type=checkbox]:not(:checked):not(:disabled)"
+      );
+      (first || $("feed-channel-name"))?.focus();
+    } else {
+      $("feed-channel-name")?.focus();
+    }
   };
 
   const saveChannel = async (event) => {
@@ -3514,8 +3738,36 @@
     $("feed-channel-delete")?.addEventListener("click", () => {
       if (state.editChannelId) deleteChannel(state.editChannelId);
     });
+    $("feed-channel-menu-add")?.addEventListener("click", () => {
+      const channel = channelMeta(state.channelMenuId);
+      closeChannelMenu({ restoreFocus: false });
+      if (channel) openChannelModal(channel, { focusSources: true });
+    });
+    $("feed-channel-menu-configure")?.addEventListener("click", () => {
+      const channel = channelMeta(state.channelMenuId);
+      closeChannelMenu({ restoreFocus: false });
+      if (channel) openChannelModal(channel);
+    });
+    $("feed-channel-menu")?.addEventListener("focusout", (event) => {
+      const menu = $("feed-channel-menu");
+      if (menu && !menu.contains(event.relatedTarget)) {
+        closeChannelMenu({ restoreFocus: false });
+      }
+    });
 
-    $("feed-add-source")?.addEventListener("click", () => openSourceModal());
+    $("feed-add-source")?.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if ($("feed-add-menu")?.hidden === false) closeAddMenu({ restoreFocus: true });
+      else openAddMenu();
+    });
+    $("feed-add-menu-source")?.addEventListener("click", () => {
+      closeAddMenu();
+      openSourceModal();
+    });
+    $("feed-add-menu-folder")?.addEventListener("click", () => {
+      closeAddMenu();
+      openFolderModal();
+    });
     $("feed-manage-add-folder")?.addEventListener("click", () => {
       closeModal("feed-manage-modal");
       openFolderModal();
@@ -3525,7 +3777,14 @@
       if (state.editFolderId) deleteFolder(state.editFolderId);
     });
     $("feed-manage")?.addEventListener("click", openManage);
-    $("feed-empty-add")?.addEventListener("click", () => openSourceModal());
+    $("feed-empty-add")?.addEventListener("click", () => {
+      const channel = channelMeta();
+      if (channel && !channel.builtin) {
+        openChannelModal(channel, { focusSources: true });
+      } else {
+        openSourceModal();
+      }
+    });
     $("feed-empty-manage")?.addEventListener("click", openManage);
     $("feed-empty-edit-channel")?.addEventListener("click", () => {
       const channel = channelMeta();
@@ -3536,6 +3795,24 @@
       openSourceModal();
     });
     $("feed-refresh")?.addEventListener("click", refreshAll);
+    $("feed-auto-refresh")?.addEventListener("click", async () => {
+      const current = state.status?.scheduler?.auto_refresh !== false;
+      try {
+        const result = await api("POST", "/api/v1/scheduler/auto", {
+          enabled: !current,
+        });
+        if (state.status?.scheduler) {
+          state.status.scheduler.auto_refresh = Boolean(result?.enabled);
+        }
+        updateAutoRefreshButton();
+        showToast(
+          result?.enabled ? "Automatic refresh resumed" : "Automatic refresh paused"
+        );
+        loadStatus();
+      } catch (error) {
+        showToast(errorMessage(error), "bad");
+      }
+    });
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
     $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
     $("feed-show-hidden-sources")?.addEventListener("change", async (event) => {
@@ -3592,8 +3869,30 @@
       if (menu && !menu.hidden && !menu.contains(event.target)) {
         closeSourceMenu();
       }
+      const addMenu = $("feed-add-menu");
+      if (
+        addMenu &&
+        !addMenu.hidden &&
+        !addMenu.contains(event.target) &&
+        event.target !== $("feed-add-source")
+      ) {
+        closeAddMenu();
+      }
+      const channelMenu = $("feed-channel-menu");
+      if (channelMenu && !channelMenu.hidden && !channelMenu.contains(event.target)) {
+        closeChannelMenu({ restoreFocus: false });
+      }
+      const itemMenu = $("feed-item-menu");
+      if (itemMenu && !itemMenu.hidden && !itemMenu.contains(event.target)) {
+        closeItemMenu({ restoreFocus: false });
+      }
     });
-    window.addEventListener("resize", () => closeSourceMenu({ restoreFocus: false }));
+    window.addEventListener("resize", () => {
+      closeSourceMenu({ restoreFocus: false });
+      closeChannelMenu({ restoreFocus: false });
+      closeItemMenu({ restoreFocus: false });
+      closeAddMenu();
+    });
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
       await Promise.all([
@@ -3627,48 +3926,82 @@
 
     $("feed-load-more")?.addEventListener("click", () => loadItems({ append: true }));
     $("feed-reader-close")?.addEventListener("click", closeReader);
-    $("feed-reader-save")?.addEventListener("click", () => {
-      if (state.selected) toggleSaved(state.selected.id);
-    });
-    $("feed-reader-hide")?.addEventListener("click", () => {
-      if (state.selected) hideItem(state.selected.id);
-    });
-    $("feed-reader-more")?.addEventListener("click", () => {
+    $("feed-reader")?.addEventListener("contextmenu", (event) => {
       if (!state.selected) return;
-      const id = state.selected.id;
-      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
-        kind: "more_like",
-        surface: "reader",
-      }).catch(() => {});
-      window.setTimeout(() => loadWhy(id), 500);
+      if (event.target instanceof Element && event.target.closest("a")) return;
+      event.preventDefault();
+      openItemMenu(state.selected, event.clientX, event.clientY, $("feed-reader"));
+    });
+    $("feed-item-menu-save")?.addEventListener("click", () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (item) toggleSaved(item.id);
+    });
+    $("feed-item-menu-hide")?.addEventListener("click", async () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (item) await hideItem(item.id);
+    });
+    $("feed-item-menu-more")?.addEventListener("click", () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (!item) return;
+      recordInteraction(item.id, "more_like", "menu");
       showToast("More like this");
-    });
-    $("feed-reader-less")?.addEventListener("click", () => {
-      if (!state.selected) return;
-      const id = state.selected.id;
-      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
-        kind: "less_like",
-        surface: "reader",
-      }).catch(() => {});
-      window.setTimeout(() => loadWhy(id), 500);
-      showToast("Fewer like this");
-    });
-    $("feed-reader-mode")?.addEventListener("click", () => {
-      if (!state.selected) return;
-      if (state.readerMode) {
-        renderReader(state.selected);
-      } else {
-        loadReaderMode();
+      if (state.selected?.id === item.id) {
+        window.setTimeout(() => loadWhy(item.id), 500);
       }
     });
-    $("feed-reader-why")?.addEventListener("click", () => {
-      const box = $("feed-reader-why-box");
-      if (!box) return;
-      box.hidden = !box.hidden;
-      const button = $("feed-reader-why");
-      if (button) {
-        button.textContent = box.hidden ? "Why this?" : "Hide why";
-        button.setAttribute("aria-expanded", String(!box.hidden));
+    $("feed-item-menu-less")?.addEventListener("click", () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (!item) return;
+      recordInteraction(item.id, "less_like", "menu");
+      showToast("Fewer like this");
+      if (state.selected?.id === item.id) {
+        window.setTimeout(() => loadWhy(item.id), 500);
+      }
+    });
+    $("feed-item-menu-why")?.addEventListener("click", async () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (!item) return;
+      await openItem(item.id);
+      if (state.selected?.id !== item.id) return;
+      const why = await fetchWhy(item.id);
+      renderWhy(why);
+      revealWhy();
+    });
+    $("feed-item-menu-reader")?.addEventListener("click", async () => {
+      const item = itemById(state.itemMenuId);
+      closeItemMenu({ restoreFocus: false });
+      if (!item) return;
+      if (state.selected?.id !== item.id) await openItem(item.id);
+      if (state.selected?.id !== item.id) return;
+      if (state.readerMode) renderReader(state.selected);
+      else await loadReaderMode();
+    });
+    $("feed-item-menu-open")?.addEventListener("click", () => {
+      const item = itemById(state.itemMenuId);
+      const detail = state.selected?.id === item?.id ? state.selected : item;
+      const href = safeLink(detail?.url || item?.url);
+      closeItemMenu({ restoreFocus: false });
+      if (!href) {
+        showToast("No external URL for this item", "bad");
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      document.body.append(link);
+      link.click();
+      link.remove();
+    });
+    $("feed-item-menu")?.addEventListener("focusout", (event) => {
+      const menu = $("feed-item-menu");
+      if (menu && !menu.contains(event.relatedTarget)) {
+        closeItemMenu({ restoreFocus: false });
       }
     });
 
@@ -3828,6 +4161,24 @@
       );
 
       if (event.key === "Escape") {
+        const addMenu = $("feed-add-menu");
+        if (addMenu && !addMenu.hidden) {
+          event.preventDefault();
+          closeAddMenu({ restoreFocus: true });
+          return;
+        }
+        const itemMenu = $("feed-item-menu");
+        if (itemMenu && !itemMenu.hidden) {
+          event.preventDefault();
+          closeItemMenu();
+          return;
+        }
+        const channelMenu = $("feed-channel-menu");
+        if (channelMenu && !channelMenu.hidden) {
+          event.preventDefault();
+          closeChannelMenu();
+          return;
+        }
         const menu = $("feed-source-menu");
         if (menu && !menu.hidden) {
           event.preventDefault();

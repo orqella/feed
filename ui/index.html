@@ -46,7 +46,7 @@
             <span class="eyebrow">Sources</span>
             <span class="feed-rail-count" id="feed-sources-count">0</span>
           </button>
-          <button class="icon-button" type="button" id="feed-add-source" aria-label="Add source">+</button>
+          <button class="icon-button" type="button" id="feed-add-source" aria-label="Add source or folder" aria-haspopup="menu" aria-expanded="false">+</button>
         </div>
         <div class="feed-source-list" id="feed-source-list" hidden>
           <p class="small muted feed-rail-empty">No sources yet.</p>
@@ -60,6 +60,7 @@
         </label>
         <div class="row feed-rail-actions">
           <button class="button ghost" type="button" id="feed-refresh">Refresh</button>
+          <button class="button ghost feed-auto-refresh" type="button" id="feed-auto-refresh" aria-pressed="true" title="Automatic source refresh is on">Auto: on</button>
           <button class="button ghost" type="button" id="feed-manage">Sources</button>
         </div>
       </div>
@@ -112,22 +113,10 @@
       <article class="feed-reader-inner">
         <header class="feed-reader-head">
           <div class="row spread feed-reader-top">
-            <span class="chip" id="feed-reader-source">Source</span>
+            <p class="eyebrow">Reader</p>
             <button class="icon-button" type="button" id="feed-reader-close" aria-label="Close reader">×</button>
           </div>
           <h2 id="feed-reader-title">—</h2>
-          <p class="small muted feed-reader-meta" id="feed-reader-meta"></p>
-          <div class="row feed-reader-actions">
-            <button class="button ghost" type="button" id="feed-reader-save">Save</button>
-            <button class="button ghost" type="button" id="feed-reader-hide">Hide</button>
-            <button class="button ghost" type="button" id="feed-reader-more">More like this</button>
-            <button class="button ghost" type="button" id="feed-reader-less">Less like this</button>
-            <button class="button ghost" type="button" id="feed-reader-why" aria-controls="feed-reader-why-box" aria-expanded="false" hidden>Why this?</button>
-            <button class="button ghost" type="button" id="feed-reader-mode" title="Fetches the original page; that site will see your IP.">Reader mode</button>
-            <a class="button ghost" id="feed-reader-open" href="#" target="_blank" rel="noopener noreferrer">Open original</a>
-          </div>
-          <div class="feed-tags" id="feed-reader-tags"></div>
-          <div class="feed-why" id="feed-reader-why-box" hidden></div>
         </header>
         <div class="feed-reader-content" id="feed-reader-content"></div>
         <div class="feed-reader-media" id="feed-reader-media" hidden></div>
@@ -135,6 +124,15 @@
           <p class="eyebrow">Also on</p>
           <div id="feed-reader-also-list"></div>
         </div>
+        <details class="feed-reader-info" id="feed-reader-info">
+          <summary>Source &amp; tags</summary>
+          <div class="feed-reader-info-body">
+            <span class="chip" id="feed-reader-source">Source</span>
+            <p class="small muted feed-reader-meta" id="feed-reader-meta"></p>
+            <div class="feed-tags" id="feed-reader-tags"></div>
+          </div>
+        </details>
+        <div class="feed-why" id="feed-reader-why-box" hidden></div>
       </article>
     </aside>
   </div>
@@ -559,6 +557,28 @@
         <button class="button" type="button" id="feed-config-import-run" disabled>Import selected</button>
       </div>
     </section>
+  </div>
+
+  <div class="feed-source-menu feed-item-menu" id="feed-item-menu" role="menu" hidden>
+    <p class="feed-source-menu-name" id="feed-item-menu-name"></p>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-save">Save</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-hide">Hide</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-more">More like this</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-less">Less like this</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-why">Why this?</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-reader">Reader mode</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-open">Open original</button>
+  </div>
+
+  <div class="feed-source-menu" id="feed-channel-menu" role="menu" hidden>
+    <p class="feed-source-menu-name" id="feed-channel-menu-name"></p>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-channel-menu-add">Add sources…</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-channel-menu-configure">Configure…</button>
+  </div>
+
+  <div class="feed-source-menu feed-add-menu" id="feed-add-menu" role="menu" hidden>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-add-menu-source">New source</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-add-menu-folder">New folder</button>
   </div>
 
   <div class="feed-source-menu" id="feed-source-menu" role="menu" hidden>

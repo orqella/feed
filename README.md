@@ -32,6 +32,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
   limit prunes the oldest unsaved items when needed.
+- **Keeps actions at the item.** Right-click or long-press an item for save,
+  hide, feedback, reader mode, ranking explanation, or the original page. The
+  reader puts source and tags in a small collapsed footer so the body gets the
+  space.
 - **Separates views from organization.** Channels combine source membership
   with labels, tags, keywords, authors, domains, languages, media-only filters,
   and maximum age. Nested source folders keep the rail navigable without
@@ -151,6 +155,8 @@ sidecar is stopped.
 
 - **Sources → Maintenance → Create backup** runs SQLite `VACUUM INTO` under
   `data/backups/`; the 20 newest backups are kept.
+- The rail's **Auto: on/off** control pauses or resumes scheduled refreshes;
+  manual refresh and backfill remain available.
 - Prune removes items past the configured retention period. A database size
   limit (MB) additionally removes the oldest unsaved items when the file grows
   too large. Saved items are never removed; if saved items alone exceed the

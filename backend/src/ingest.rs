@@ -451,6 +451,9 @@ impl Ingestor {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         loop {
             ticker.tick().await;
+            if !repo::auto_refresh_enabled(&self.pool).await.unwrap_or(true) {
+                continue;
+            }
             let due = match repo::due_sources(&self.pool, 20).await {
                 Ok(due) => due,
                 Err(error) => {

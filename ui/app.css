@@ -368,6 +368,15 @@ button {
   outline: none;
 }
 
+.feed-source-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.feed-source-menu-item:disabled:hover {
+  background: transparent;
+}
+
 .feed-source-menu-toggle {
   display: flex;
   align-items: center;
@@ -486,6 +495,12 @@ button {
   flex: 1;
   padding: 6px 8px;
   font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.feed-auto-refresh[data-off="true"] {
+  border-color: color-mix(in oklab, var(--amber) 45%, var(--line));
+  color: var(--amber);
 }
 
 /* List */
@@ -739,6 +754,39 @@ body.feed-resizing {
   max-width: 720px;
   margin: 0 auto;
   padding: 20px 24px 48px;
+}
+
+.feed-reader-info {
+  margin-top: 19px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.feed-reader-info summary {
+  cursor: pointer;
+  color: var(--muted);
+  font: 0.68rem var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.feed-reader-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 9px;
+}
+
+.feed-reader-info-body .feed-reader-meta {
+  margin: 0;
+}
+
+.feed-item-menu {
+  min-width: 210px;
+}
+
+.feed-add-menu {
+  min-width: 170px;
 }
 
 .feed-reader-head {
