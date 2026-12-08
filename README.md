@@ -57,7 +57,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Releases and changelogs | Public Atom release, tag, and commit feeds |
 | Channel and video feeds | Public channel and creator feeds |
 | Game and app news | Public app-news endpoints |
-| Image and model galleries | Public gallery APIs with SFW filtering and content-aware thumbnails |
+| Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
 The built-in adapters are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, duplicated into a
@@ -128,7 +128,7 @@ sidecar is stopped.
   says that the source host sees the request.
 - Remote images and thumbnails are opt-in. When enabled, the sidecar fetches
   them through the same safe client and serves them through Orqella's
-  module-scoped media route. Known sensitive media is blurred until clicked.
+  module-scoped media route. 
 - `data/feed.db` is not encrypted. Use full-disk encryption if reading history
   matters. The sidecar reads only its module directory and network access.
 
