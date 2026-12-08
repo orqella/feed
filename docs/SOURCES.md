@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.8.11;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.8.12;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
@@ -754,3 +754,15 @@ Public boards that serve images directly and allow normal API use:
 Gelbooru requires an API key/user ID and its image CDN deliberately blocks
 non-Gelbooru referrers. Do not forge a `Referer` to bypass that protection;
 use Gelbooru metadata/links only, or use one of the direct-image boards above.
+
+
+### Explicit image-board presets
+
+The Add source form also offers opt-in adult presets for Danbooru,
+Konachan.com, Yande.re, and Xbooru. They use the same public APIs and direct
+image hosts as their safe counterparts. These are adult-only sources: follow
+the board's terms and local law, do not use tags involving minors or illegal
+content, and keep the default 30-minute interval. Sensitive thumbnails and
+reader media are blurred until clicked. Gelbooru remains unsupported because
+its image CDN blocks non-Gelbooru referrers and defeating that protection is
+not appropriate.

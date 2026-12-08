@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.12
+
+- Add opt-in adult presets for Danbooru, Konachan.com, Yande.re, and Xbooru.
+  All four serve API images directly; no hotlink workaround is used.
+
 ## 0.8.11
 
 - Make **Show hidden sources and their items** an actual content override:

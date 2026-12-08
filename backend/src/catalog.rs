@@ -604,6 +604,96 @@ pub fn presets() -> Vec<SourcePresetGroup> {
                     interval_seconds: Some(1_800),
                 },
                 SourcePreset {
+                    label: "Danbooru explicit",
+                    name: "Danbooru · Explicit",
+                    config: json!({
+                        "url": "https://danbooru.donmai.us/posts.json?limit=40&tags=rating%3Aexplicit",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Danbooru #{id}",
+                            "url_template": "https://danbooru.donmai.us/posts/{id}",
+                            "published": "created_at",
+                            "media": "preview_file_url",
+                            "media_width": "image_width",
+                            "media_height": "image_height",
+                            "tags": "tag_string",
+                            "tags_separator": " ",
+                            "score": "score",
+                            "sensitive_media": "rating",
+                            "sensitive_media_values": ["questionable", "explicit", "sensitive"]
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Konachan explicit",
+                    name: "Konachan · Explicit",
+                    config: json!({
+                        "url": "https://konachan.com/post.json?limit=40&tags=rating%3Aexplicit",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Konachan #{id}",
+                            "url_template": "https://konachan.com/post/show/{id}",
+                            "published": "created_at",
+                            "author": "author",
+                            "media": "preview_url",
+                            "media_width": "preview_width",
+                            "media_height": "preview_height",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score",
+                            "sensitive_media": "rating",
+                            "sensitive_media_values": ["questionable", "explicit", "sensitive"]
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Yande.re explicit",
+                    name: "Yande.re · Explicit",
+                    config: json!({
+                        "url": "https://yande.re/post.json?limit=40&tags=rating%3Aexplicit",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Yande.re #{id}",
+                            "url_template": "https://yande.re/post/show/{id}",
+                            "published": "created_at",
+                            "author": "author",
+                            "media": "preview_url",
+                            "media_width": "preview_width",
+                            "media_height": "preview_height",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score",
+                            "sensitive_media": "rating",
+                            "sensitive_media_values": ["questionable", "explicit", "sensitive"]
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Xbooru explicit",
+                    name: "Xbooru · Explicit",
+                    config: json!({
+                        "url": "https://xbooru.com/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Aexplicit",
+                        "mapping": {
+                            "id": "id",
+                            "title_template": "Xbooru #{id}",
+                            "url_template": "https://xbooru.com/index.php?page=post&s=view&id={id}",
+                            "published": "change",
+                            "author": "owner",
+                            "media": "preview_url",
+                            "tags": "tags",
+                            "tags_separator": " ",
+                            "score": "score",
+                            "comments": "comment_count",
+                            "sensitive_media": "rating",
+                            "sensitive_media_values": ["questionable", "explicit", "sensitive"]
+                        }
+                    }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
                     label: "Safebooru newest",
                     name: "Safebooru · Newest",
                     config: json!({
