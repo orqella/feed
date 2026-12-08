@@ -72,8 +72,8 @@ person, and never asks for an account or sends behavioral data anywhere.
 
 The built-in adapters are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, placed in a nested
-folder, duplicated into a new prefilled source, or refreshed individually from
-its context menu. Requests to the same site are spaced automatically across
+folder, moved between folders, duplicated into a new prefilled source, or
+refreshed individually from its context menu. Requests to the same site are spaced automatically across
 sources, so adding many channels from one service does not create a burst.
 Hidden sources, hidden custom channels, and hidden-source content can be
 revealed temporarily with **Show hidden sources, channels, and their items**;

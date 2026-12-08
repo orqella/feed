@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.11.2
+
+- Add **Move to folder** to the source context menu. It lists nested folders
+  with indentation and a **Top level** choice, expands the destination path,
+  and updates the source immediately.
+
 ## 0.11.1
 
 - Prevent mobile long-press from selecting button and feed-item text or

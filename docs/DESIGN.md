@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.11.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.11.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -923,7 +923,8 @@ items plus source, item, and saved counts.
 - `j`/`k` move, `o`/Enter open, `s` save, `h` hide, `r` refresh, `/` search,
   `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
-  key on it to refresh it or add it to a channel.
+  key on it to refresh it, add it to a channel, or move it to a nested folder
+  (including Top level).
 - Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
   this, Why this?, Reader mode/Feed view, and Open original. The same menu
   opens from the reader pane. These actions are no longer duplicated in the
@@ -1048,6 +1049,9 @@ items plus source, item, and saved counts.
   a channel's sources when the channel is chosen. The JSON download uses the
   `downloads` permission; the dialog also offers the JSON for copying if the
   permission is unavailable.
+- The source context menu also offers **Move to folder**. It shows the nested
+  folder tree with the current folder marked, expands the destination path,
+  and moves the source immediately.
 - The source context menu offers **Add to channel**. It lists custom channels,
   disables ones that already include the source (or already cover all
   sources), and updates the chosen channel's membership without opening the

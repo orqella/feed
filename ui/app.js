@@ -621,13 +621,123 @@
     menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - rect.height - 8))}px`;
   };
 
-  const setSourceSubmenu = (open) => {
-    const submenu = $("feed-source-menu-channels");
-    const toggle = $("feed-source-menu-add");
+  const closeSourceSubmenus = () => {
+    for (const [submenuId, toggleId] of [
+      ["feed-source-menu-channels", "feed-source-menu-add"],
+      ["feed-source-menu-folders", "feed-source-menu-move"],
+    ]) {
+      const submenu = $(submenuId);
+      const toggle = $(toggleId);
+      if (submenu) submenu.hidden = true;
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+    }
+  };
+
+  const setSourceSubmenu = (kind, open) => {
+    const submenuId =
+      kind === "folders" ? "feed-source-menu-folders" : "feed-source-menu-channels";
+    const toggleId =
+      kind === "folders" ? "feed-source-menu-move" : "feed-source-menu-add";
+    const otherSubmenuId =
+      kind === "folders" ? "feed-source-menu-channels" : "feed-source-menu-folders";
+    const otherToggleId =
+      kind === "folders" ? "feed-source-menu-add" : "feed-source-menu-move";
+    const submenu = $(submenuId);
+    const toggle = $(toggleId);
     if (!submenu || !toggle) return;
+    if (open) {
+      const otherSubmenu = $(otherSubmenuId);
+      const otherToggle = $(otherToggleId);
+      if (otherSubmenu) otherSubmenu.hidden = true;
+      if (otherToggle) otherToggle.setAttribute("aria-expanded", "false");
+    }
     submenu.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
     if (open) fitSourceMenu();
+  };
+
+  const expandFolderAncestors = (folderId) => {
+    let current = state.folders.find((folder) => folder.id === folderId);
+    let changed = false;
+    const seen = new Set();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (state.collapsedFolders.delete(current.id)) changed = true;
+      current = current.parent_id
+        ? state.folders.find((folder) => folder.id === current.parent_id)
+        : null;
+    }
+    if (changed) saveCollapsedFolders();
+  };
+
+  const moveSourceToFolder = async (source, folder = null) => {
+    closeSourceMenu({ restoreFocus: false });
+    try {
+      await api("PATCH", `/api/v1/sources/${encodeURIComponent(source.id)}`, {
+        folder_id: folder?.id || "",
+      });
+      if (folder) expandFolderAncestors(folder.id);
+      await loadSources();
+      showToast(
+        folder
+          ? `Moved ${source.name} to ${folder.name}`
+          : `Moved ${source.name} to the top level`
+      );
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const renderSourceMenuFolders = (source) => {
+    const container = $("feed-source-menu-folders");
+    if (!container) return;
+    const root = document.createElement("button");
+    root.type = "button";
+    root.className = "feed-source-menu-item feed-source-submenu-item";
+    root.setAttribute("role", "menuitem");
+    const rootLabel = document.createElement("span");
+    rootLabel.textContent = "Top level";
+    root.append(rootLabel);
+    const atRoot =
+      !source.folder_id || !state.folders.some((folder) => folder.id === source.folder_id);
+    root.disabled = atRoot;
+    if (atRoot) {
+      const note = document.createElement("span");
+      note.className = "feed-source-submenu-note";
+      note.textContent = "current";
+      root.append(note);
+    } else {
+      root.addEventListener("click", () => moveSourceToFolder(source));
+    }
+    const rows = folderOptionRows().map((folder) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "feed-source-menu-item feed-source-submenu-item";
+      button.setAttribute("role", "menuitem");
+      const label = document.createElement("span");
+      label.textContent = folder.label;
+      button.append(label);
+      if (folder.id === source.folder_id) {
+        button.disabled = true;
+        const note = document.createElement("span");
+        note.className = "feed-source-submenu-note";
+        note.textContent = "current";
+        button.append(note);
+      } else {
+        button.addEventListener("click", () =>
+          moveSourceToFolder(source, { id: folder.id, name: folder.name })
+        );
+      }
+      return button;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-source-submenu-empty";
+      empty.textContent = "No folders yet. Use Sources + to create one.";
+      container.replaceChildren(root, empty);
+      return;
+    }
+    container.replaceChildren(root, ...rows);
   };
 
   const renderSourceMenuChannels = (source) => {
@@ -755,7 +865,8 @@
     state.sourceMenuReturnFocus = returnFocus;
     if (name) name.textContent = source.name;
     renderSourceMenuChannels(source);
-    setSourceSubmenu(false);
+    renderSourceMenuFolders(source);
+    closeSourceSubmenus();
     menu.hidden = false;
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
@@ -2078,6 +2189,7 @@
           if (!excluded.has(folder.id)) {
             rows.push({
               id: folder.id,
+              name: folder.name,
               label: `${"\u00a0".repeat(depth * 2)}${folder.name}`,
             });
           }
@@ -3854,10 +3966,16 @@
       else closeSourceMenu();
     });
     $("feed-source-menu-add")?.addEventListener("pointerenter", () => {
-      setSourceSubmenu(true);
+      setSourceSubmenu("channels", true);
     });
     $("feed-source-menu-add")?.addEventListener("click", () => {
-      setSourceSubmenu(true);
+      setSourceSubmenu("channels", true);
+    });
+    $("feed-source-menu-move")?.addEventListener("pointerenter", () => {
+      setSourceSubmenu("folders", true);
+    });
+    $("feed-source-menu-move")?.addEventListener("click", () => {
+      setSourceSubmenu("folders", true);
     });
     $("feed-sources-toggle")?.addEventListener("click", () => {
       state.sourcesExpanded = !state.sourcesExpanded;
