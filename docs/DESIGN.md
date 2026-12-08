@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.15. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.16. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -107,8 +107,8 @@ Sources have a user-editable name, labels (for channel rules), an interval, an
 enabled flag, a hidden flag, and health state. A source can be paused without
 deleting its items. A hidden source keeps polling. By default its sidebar row and all of its items
 are excluded from every channel, search, and count. Enabling **Show hidden
-sources and their items** reveals the row and includes those items everywhere
-until the toggle is turned off. The source editor exposes the hidden toggle,
+sources, channels, and their items** reveals the row and includes those items
+everywhere until the toggle is turned off. The source editor exposes the hidden toggle,
 and the source manager can duplicate a source into a prefilled add form.
 
 ### 3.2 Items
@@ -162,7 +162,11 @@ slice. Built-in channels are virtual:
 - **Saved** — items with `saved_at`, independent of source health.
 
 A channel is not a folder. The same item can appear in several channels, and
-read/saved state is global.
+read/saved state is global. A custom channel also has a hidden flag. A hidden
+channel leaves the rail by default but keeps its rules, membership, and
+position; the visibility toggle reveals it marked `hidden`. Because a channel
+is a saved view rather than an item container, hiding one does not remove
+items from All or other channels.
 
 ### 3.4 First run
 
@@ -321,6 +325,7 @@ CREATE TABLE channels (
   sort        TEXT NOT NULL DEFAULT 'recommended',
   position    INTEGER NOT NULL DEFAULT 0,
   enabled     INTEGER NOT NULL DEFAULT 1,
+  hidden      INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -769,7 +774,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
 | POST | `/api/v1/sources/:id/backfill` | Fetch one older upstream page |
 | POST | `/api/v1/sources/test` | Validate a config without saving |
-| GET | `/api/v1/channels` | Built-ins + user channels with counts |
+| GET | `/api/v1/channels` | Built-ins + user channels with counts and hidden flags |
 | POST | `/api/v1/channels` | Create a channel |
 | PATCH | `/api/v1/channels/:id` | Edit a channel |
 | DELETE | `/api/v1/channels/:id` | Delete a channel |
@@ -792,7 +797,8 @@ Responses are JSON; errors use:
   when the recommendations setting is on.
 - `state` — `unread`, `saved`, `all` (default `unread` for reader views).
 - `include_hidden_sources` — include items from sources marked hidden. The UI
-  sends this while **Show hidden sources and their items** is enabled.
+  sends this while **Show hidden sources, channels, and their items** is
+  enabled.
 - `q` — full-text query.
 - `cursor` — opaque base64 `(published_at, id)` cursor.
 - `limit` — capped at 100 (default 30).
@@ -965,11 +971,16 @@ You items plus counts.
   negative interaction; restoring records `unhide`.
 - A whole source can be hidden from its editor. Hidden sources leave the
   sidebar by default, but keep fetching. Their items are excluded from every
-  channel, search, and count. **Show hidden sources and their items** in the
-  hidden-items section reveals their sidebar rows (marked `hidden`) and
-  includes their content in all normal views and counts until the toggle is
-  turned off. Individually hidden items remain hidden. The hidden-items
-  restore list only contains individually hidden items.
+  channel, search, and count. **Show hidden sources, channels, and their
+  items** in the hidden-items section reveals their sidebar rows (marked
+  `hidden`) and includes their content in all normal views and counts until
+  the toggle is turned off. Individually hidden items remain hidden. The
+  hidden-items restore list only contains individually hidden items.
+- A custom channel can be hidden from its editor. It leaves the rail by
+  default but keeps its filters, source membership, and position. The same
+  visibility toggle reveals it marked `hidden`; the manager always lists it
+  so it can be edited or unhidden. Hiding a channel does not hide any items,
+  because channels are saved views rather than item containers.
 - **Duplicate** on a source row opens the add-source form with the same kind,
   config, labels, interval, and enabled state; the name gets a `copy` suffix
   and the new source starts unhidden.

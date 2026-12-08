@@ -1337,6 +1337,10 @@ body.feed-resizing {
   opacity: 0.55;
 }
 
+.feed-channel[data-hidden="true"] {
+  opacity: 0.62;
+}
+
 .feed-channel[data-attention="true"] .feed-channel-count {
   color: var(--red);
 }
@@ -1412,6 +1416,10 @@ body.feed-resizing {
   flex-direction: column;
   gap: 6px;
   margin-top: 10px;
+}
+
+.feed-manage-channel[data-hidden="true"] {
+  opacity: 0.7;
 }
 
 .feed-manage-channel {

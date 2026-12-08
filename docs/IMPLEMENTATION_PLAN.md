@@ -440,6 +440,6 @@ If the goal is a usable private reader quickly:
 - [x] SSRF-safe image proxy with bounded SQLite media cache.
 - [x] NSFW/content-warning thumbnail blur and Civitai warning.
 - [x] Today channel, mark-all-read, hidden-items manager, configurable
-  auto-read delay.
+  auto-read delay, hidden custom channels.
 - [x] Declarative custom JSON API source kind and mapping docs.
 - [x] Separate dev-database script; live data untouched by smoke tests.

@@ -330,7 +330,7 @@ pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
 }
 
 const CHANNEL_COLUMNS: &str =
-    "id, name, filter_json, sort, position, enabled, created_at, updated_at";
+    "id, name, filter_json, sort, position, enabled, hidden, created_at, updated_at";
 
 pub async fn list_channels(pool: &SqlitePool) -> sqlx::Result<Vec<ChannelRow>> {
     let sql = format!(
@@ -364,6 +364,7 @@ pub struct NewChannel {
     pub sort: String,
     pub position: Option<i64>,
     pub enabled: bool,
+    pub hidden: bool,
     pub source_ids: Vec<String>,
 }
 
@@ -373,6 +374,7 @@ pub struct ChannelUpdate {
     pub sort: String,
     pub position: i64,
     pub enabled: bool,
+    pub hidden: bool,
     pub source_ids: Vec<String>,
 }
 
@@ -410,8 +412,8 @@ pub async fn create_channel(pool: &SqlitePool, channel: NewChannel) -> sqlx::Res
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "INSERT INTO channels
-         (id, name, filter_json, sort, position, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, name, filter_json, sort, position, enabled, hidden, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&channel.name)
@@ -419,6 +421,7 @@ pub async fn create_channel(pool: &SqlitePool, channel: NewChannel) -> sqlx::Res
     .bind(&channel.sort)
     .bind(position)
     .bind(if channel.enabled { 1i64 } else { 0i64 })
+    .bind(if channel.hidden { 1i64 } else { 0i64 })
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
@@ -440,13 +443,14 @@ pub async fn update_channel(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         "UPDATE channels SET name = ?, filter_json = ?, sort = ?, position = ?, enabled = ?,
-         updated_at = ? WHERE id = ?",
+         hidden = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&channel.name)
     .bind(filter_json)
     .bind(&channel.sort)
     .bind(channel.position)
     .bind(if channel.enabled { 1i64 } else { 0i64 })
+    .bind(if channel.hidden { 1i64 } else { 0i64 })
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -2548,12 +2552,14 @@ mod tests {
                 sort: "top".to_string(),
                 position: None,
                 enabled: true,
+                hidden: true,
                 source_ids: vec![alpha.id.clone()],
             },
         )
         .await
         .unwrap();
         assert_eq!(channel.name, "Rust");
+        assert!(channel.hidden());
         assert_eq!(
             channel_source_ids(&pool, &channel.id).await.unwrap(),
             vec![alpha.id.clone()]
@@ -2568,6 +2574,7 @@ mod tests {
                 sort: "new".to_string(),
                 position: channel.position,
                 enabled: true,
+                hidden: false,
                 source_ids: vec![alpha.id.clone(), beta.id.clone()],
             },
         )
@@ -2575,6 +2582,7 @@ mod tests {
         .unwrap()
         .expect("updated");
         assert_eq!(updated.name, "Rust and AI");
+        assert!(!updated.hidden());
         assert_eq!(
             channel_source_ids(&pool, &channel.id).await.unwrap().len(),
             2
@@ -2702,6 +2710,7 @@ mod tests {
                 sort: "new".to_string(),
                 position: None,
                 enabled: true,
+                hidden: false,
                 source_ids: vec![source.id.clone()],
             },
         )

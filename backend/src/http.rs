@@ -649,6 +649,7 @@ async fn channel_views(
             sort: sort.to_string(),
             position: 0,
             enabled: true,
+            hidden: false,
             source_ids: Vec::new(),
             unread_count: unread,
             total_count: counts.total,
@@ -672,6 +673,7 @@ async fn channel_views(
         let counts = cached_channel_counts(state, key, query).await?;
         let filter = row.filter();
         let enabled = row.enabled();
+        let hidden = row.hidden();
         views.push(ChannelView {
             id: row.id,
             name: row.name,
@@ -680,6 +682,7 @@ async fn channel_views(
             sort: row.sort,
             position: row.position,
             enabled,
+            hidden,
             source_ids,
             unread_count: counts.unread,
             total_count: counts.total,
@@ -818,6 +821,8 @@ struct CreateChannelRequest {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
+    hidden: Option<bool>,
+    #[serde(default)]
     position: Option<i64>,
 }
 
@@ -838,6 +843,7 @@ async fn create_channel(
             sort,
             position: body.position,
             enabled: body.enabled.unwrap_or(true),
+            hidden: body.hidden.unwrap_or(false),
             source_ids,
         },
     )
@@ -858,6 +864,7 @@ async fn create_channel(
     .await?;
     let filter = row.filter();
     let enabled = row.enabled();
+    let hidden = row.hidden();
     let view = ChannelView {
         id: row.id,
         name: row.name,
@@ -866,6 +873,7 @@ async fn create_channel(
         sort: row.sort,
         position: row.position,
         enabled,
+        hidden,
         source_ids,
         unread_count: counts.unread,
         total_count: counts.total,
@@ -887,6 +895,8 @@ struct PatchChannelRequest {
     source_ids: Option<Vec<String>>,
     #[serde(default)]
     enabled: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
     #[serde(default)]
     position: Option<i64>,
 }
@@ -925,6 +935,7 @@ async fn update_channel(
             sort,
             position: body.position.unwrap_or(existing.position),
             enabled: body.enabled.unwrap_or(existing.enabled()),
+            hidden: body.hidden.unwrap_or(existing.hidden()),
             source_ids,
         },
     )
@@ -946,6 +957,7 @@ async fn update_channel(
     .await?;
     let filter = row.filter();
     let enabled = row.enabled();
+    let hidden = row.hidden();
     Ok(Json(ChannelView {
         id: row.id,
         name: row.name,
@@ -954,6 +966,7 @@ async fn update_channel(
         sort: row.sort,
         position: row.position,
         enabled,
+        hidden,
         source_ids,
         unread_count: counts.unread,
         total_count: counts.total,
@@ -2558,6 +2571,7 @@ mod tests {
                 "max_age_hours": 24
             },
             "sort": "top",
+            "hidden": true,
             "source_ids": [source_id]
         });
         let response = app
@@ -2579,6 +2593,7 @@ mod tests {
         let channel_id = channel["id"].as_str().unwrap().to_string();
         assert_eq!(channel["name"], "Rust");
         assert_eq!(channel["sort"], "top");
+        assert_eq!(channel["hidden"], true);
 
         let (name, value) = token_header();
         let response = app
@@ -2632,7 +2647,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
 
         let (name, value) = token_header();
-        let patch_payload = serde_json::json!({ "name": "Rust and AI" });
+        let patch_payload = serde_json::json!({ "name": "Rust and AI", "hidden": false });
         let response = app
             .clone()
             .oneshot(
@@ -2650,6 +2665,7 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let channel: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(channel["name"], "Rust and AI");
+        assert_eq!(channel["hidden"], false);
 
         let (name, value) = token_header();
         let response = app

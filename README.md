@@ -62,8 +62,9 @@ person, and never asks for an account or sends behavioral data anywhere.
 The built-in adapters are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, duplicated into a
 new prefilled source, or refreshed individually from its context menu. Hidden
-sources and their content can be revealed temporarily with **Show hidden
-sources and their items**; individually hidden items stay hidden.
+sources, hidden custom channels, and hidden-source content can be revealed
+temporarily with **Show hidden sources, channels, and their items**;
+individually hidden items stay hidden.
 
 For the per-endpoint research notes, quotas, and caveats, see
 [`docs/SOURCES.md`](docs/SOURCES.md). For the JSON mapping format, see
@@ -74,7 +75,8 @@ For the per-endpoint research notes, quotas, and caveats, see
 A channel is a saved view, not a folder. The built-ins are **For You**,
 **Today**, **All**, and **Saved**. User channels add source membership and any
 combination of labels, include/exclude tags and keywords, authors, domains,
-languages, media-only, and maximum age.
+languages, media-only, and maximum age. A custom channel can be hidden from
+the rail without deleting its rules or membership.
 
 For You and channels with the **Recommended** sort use a local score:
 freshness, engagement, channel fit, source/kind/tag/author/domain affinity, and

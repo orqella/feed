@@ -310,6 +310,7 @@ pub struct ChannelRow {
     pub sort: String,
     pub position: i64,
     pub enabled: i64,
+    pub hidden: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -322,6 +323,10 @@ impl ChannelRow {
     pub fn enabled(&self) -> bool {
         self.enabled != 0
     }
+
+    pub fn hidden(&self) -> bool {
+        self.hidden != 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -333,6 +338,7 @@ pub struct ChannelView {
     pub sort: String,
     pub position: i64,
     pub enabled: bool,
+    pub hidden: bool,
     pub source_ids: Vec<String>,
     pub unread_count: i64,
     pub total_count: i64,

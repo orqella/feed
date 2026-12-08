@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.16
+
+- Make custom channels hideable. A hidden channel leaves the rail without
+  losing its filters, source membership, or position, and reappears with the
+  same visibility toggle as hidden sources. Hidden channels are marked
+  `hidden` when shown and stay editable in the channel manager.
+
 ## 0.8.15
 
 - Use small preview images in lists and fetch the larger image only when the

@@ -398,6 +398,11 @@
   const loadChannels = async () => {
     const payload = await api("GET", withVisibility("/api/v1/channels"));
     state.channels = Array.isArray(payload?.channels) ? payload.channels : [];
+    const current = state.channels.find((channel) => channel.id === state.channel);
+    if (current?.hidden && !state.showHiddenSources) {
+      state.channel = "for-you";
+      state.source = null;
+    }
     if (!state.channels.some((channel) => channel.id === state.channel)) {
       state.channel = "for-you";
     }
@@ -422,14 +427,16 @@
   const renderChannels = () => {
     const list = $("feed-channel-list");
     if (!list) return;
-    const channels = state.channels.length
-      ? state.channels
-      : [
-          { id: "for-you", name: "For You", builtin: true, unread_count: 0 },
-          { id: "today", name: "Today", builtin: true, unread_count: 0 },
-          { id: "all", name: "All", builtin: true, unread_count: 0 },
-          { id: "saved", name: "Saved", builtin: true, total_count: 0 },
-        ];
+    const channels = (
+      state.channels.length
+        ? state.channels
+        : [
+            { id: "for-you", name: "For You", builtin: true, unread_count: 0 },
+            { id: "today", name: "Today", builtin: true, unread_count: 0 },
+            { id: "all", name: "All", builtin: true, unread_count: 0 },
+            { id: "saved", name: "Saved", builtin: true, total_count: 0 },
+          ]
+    ).filter((channel) => !channel.hidden || state.showHiddenSources);
     list.replaceChildren(
       ...channels.map((channel) => {
         const button = document.createElement("button");
@@ -438,15 +445,23 @@
         button.dataset.channel = channel.id;
         button.dataset.builtin = String(Boolean(channel.builtin));
         button.dataset.enabled = String(channel.enabled !== false);
+        button.dataset.hidden = String(Boolean(channel.hidden));
         button.dataset.active = String(!state.source && channel.id === state.channel);
 
         const name = document.createElement("span");
         name.textContent = channel.name;
+        button.append(name);
+        if (channel.hidden) {
+          const hidden = document.createElement("span");
+          hidden.className = "feed-source-hidden";
+          hidden.textContent = "hidden";
+          button.append(hidden);
+        }
         const count = document.createElement("span");
         count.className = "feed-channel-count";
         count.dataset.count = channel.id;
         count.textContent = fmtNumber(channelUnread(channel) ?? 0);
-        button.append(name, count);
+        button.append(count);
         button.addEventListener("click", () => switchChannel(channel.id));
         return button;
       })
@@ -659,7 +674,7 @@
         setText("feed-empty-title", selectedSource.name);
         setText(
           "feed-empty-text",
-          "This source is hidden, so its items are excluded everywhere. Unhide it from Sources → Edit source, or enable Show hidden sources and their items in the Hidden items section."
+          "This source is hidden, so its items are excluded everywhere. Unhide it from Sources → Edit source, or enable Show hidden sources, channels, and their items in the Hidden items section."
         );
       } else if (
         channelMeta()?.filter?.explicit_sources &&
@@ -2257,6 +2272,8 @@
     if (maxAge) maxAge.value = channel?.filter?.max_age_hours ?? "";
     const enabled = $("feed-channel-enabled");
     if (enabled) enabled.checked = channel ? channel.enabled !== false : true;
+    const hidden = $("feed-channel-hidden");
+    if (hidden) hidden.checked = Boolean(channel?.hidden);
     const media = $("feed-channel-media");
     if (media) media.checked = Boolean(channel?.filter?.media_only);
     fillList("feed-channel-labels", channel?.filter?.labels);
@@ -2303,6 +2320,7 @@
       sort: $("feed-channel-sort")?.value || "new",
       source_ids: channelSourceIds(),
       enabled: Boolean($("feed-channel-enabled")?.checked),
+      hidden: Boolean($("feed-channel-hidden")?.checked),
     };
     try {
       if (status) {
@@ -2392,6 +2410,7 @@
       ...custom.map((channel, index) => {
         const row = document.createElement("div");
         row.className = "feed-manage-channel";
+        row.dataset.hidden = String(Boolean(channel.hidden));
         const info = document.createElement("div");
         const name = document.createElement("div");
         name.className = "feed-manage-channel-name";
@@ -2407,6 +2426,7 @@
           channel.enabled === false ? "paused" : "enabled",
           `${fmtNumber(channel.unread_count)} unread / ${fmtNumber(channel.total_count)} items`,
         ];
+        if (channel.hidden) pieces.push("hidden");
         if (channel.source_ids?.length) {
           pieces.push(`${channel.source_ids.length} source${channel.source_ids.length === 1 ? "" : "s"}`);
         } else if (channel.filter?.explicit_sources) {
