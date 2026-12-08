@@ -2,6 +2,18 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.9
+
+- Remove the Gelbooru image hotlink workaround. Gelbooru remains usable for
+  metadata and original-page links; image display stays with sources that
+  permit it.
+- Document authenticated/credentialed JSON sources and their storage caveat.
+
+## 0.8.8
+
+- Add a JSON-source `media_referer` option and pass it through the media proxy
+  for CDNs with hotlink protection, such as Gelbooru's image host.
+
 ## 0.8.7
 
 - Allow JSON sources to derive `sensitive_media` from string rating values

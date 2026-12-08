@@ -114,3 +114,18 @@ https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=ra
 
 No account or API key is required. Do not use `safebooru.donmai.us/posts.atom`:
 that host returns a Cloudflare challenge (`403`) to anonymous clients.
+
+
+## Authenticated endpoints and politeness
+
+The built-in source kinds are anonymous-first. A JSON source may include an
+API key or user ID in its URL when the service requires one. That value is
+stored in the source config in `feed.db` and will appear in database backups and
+JSON exports; there is no encrypted secret store for source configs. Use a
+dedicated key and rotate it if the database or an export is shared.
+
+Keep the source interval conservative. For Gelbooru, use the documented DAPI
+with your own API key/user ID, stay within their request limits, and do not
+bypass the image CDN's hotlink protection. Gelbooru can be used as a
+metadata/link source; image thumbnails are not fetched through a forged
+`Referer`.
