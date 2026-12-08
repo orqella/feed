@@ -276,10 +276,17 @@ struct ModuleConfigView {
     log_level: String,
 }
 
-async fn status(State(state): State<AppState>) -> Result<Json<StatusResponse>, ApiError> {
-    let storage = db::snapshot(&state.pool, &state.db_path)
-        .await
-        .map_err(|error| ApiError::internal("status_unavailable", error))?;
+async fn status(
+    State(state): State<AppState>,
+    Query(params): Query<VisibilityParams>,
+) -> Result<Json<StatusResponse>, ApiError> {
+    let storage = db::snapshot(
+        &state.pool,
+        &state.db_path,
+        params.include_hidden_sources.unwrap_or(false),
+    )
+    .await
+    .map_err(|error| ApiError::internal("status_unavailable", error))?;
 
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let due_sources = sqlx::query_scalar::<_, i64>(
@@ -571,13 +578,25 @@ struct ChannelsResponse {
     channels: Vec<ChannelView>,
 }
 
-async fn list_channels(State(state): State<AppState>) -> Result<Json<ChannelsResponse>, ApiError> {
+#[derive(Debug, Deserialize)]
+struct VisibilityParams {
+    #[serde(default)]
+    include_hidden_sources: Option<bool>,
+}
+
+async fn list_channels(
+    State(state): State<AppState>,
+    Query(params): Query<VisibilityParams>,
+) -> Result<Json<ChannelsResponse>, ApiError> {
     Ok(Json(ChannelsResponse {
-        channels: channel_views(&state).await?,
+        channels: channel_views(&state, params.include_hidden_sources.unwrap_or(false)).await?,
     }))
 }
 
-async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
+async fn channel_views(
+    state: &AppState,
+    include_hidden_sources: bool,
+) -> Result<Vec<ChannelView>, ApiError> {
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("channels_unavailable", error))?;
@@ -608,10 +627,15 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
             },
             limit: 30,
             filter,
+            include_hidden_sources,
             ..repo::ItemQuery::default()
         };
-        let counts =
-            cached_channel_counts(state, format!("builtin:{id}:{generation}"), query).await?;
+        let counts = cached_channel_counts(
+            state,
+            format!("builtin:{id}:{generation}:{include_hidden_sources}"),
+            query,
+        )
+        .await?;
         let unread = if id == "saved" {
             counts.total
         } else {
@@ -640,8 +664,11 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
         let source_ids = repo::channel_source_ids(&state.pool, &row.id)
             .await
             .map_err(|error| ApiError::internal("channels_unavailable", error))?;
-        let query = channel_query(&row, &source_ids, "all");
-        let key = format!("channel:{}:{}:{}", row.id, row.updated_at, generation);
+        let query = channel_query(&row, &source_ids, "all", include_hidden_sources);
+        let key = format!(
+            "channel:{}:{}:{}:{}",
+            row.id, row.updated_at, generation, include_hidden_sources
+        );
         let counts = cached_channel_counts(state, key, query).await?;
         let filter = row.filter();
         let enabled = row.enabled();
@@ -667,6 +694,7 @@ fn channel_query(
     row: &crate::model::ChannelRow,
     source_ids: &[String],
     state_name: &str,
+    include_hidden_sources: bool,
 ) -> repo::ItemQuery {
     repo::ItemQuery {
         channel: "all".to_string(),
@@ -682,6 +710,7 @@ fn channel_query(
         limit: 30,
         filter: Some(row.filter()),
         channel_sources: source_ids.to_vec(),
+        include_hidden_sources,
         ..repo::ItemQuery::default()
     }
 }
@@ -817,7 +846,7 @@ async fn create_channel(
     let source_ids = repo::channel_source_ids(&state.pool, &row.id)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-    let query = channel_query(&row, &source_ids, "all");
+    let query = channel_query(&row, &source_ids, "all", false);
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
@@ -905,7 +934,7 @@ async fn update_channel(
     let source_ids = repo::channel_source_ids(&state.pool, &row.id)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-    let query = channel_query(&row, &source_ids, "all");
+    let query = channel_query(&row, &source_ids, "all", false);
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
@@ -958,13 +987,14 @@ struct ReorderChannelsRequest {
 
 async fn reorder_channels(
     State(state): State<AppState>,
+    Query(params): Query<VisibilityParams>,
     Json(body): Json<ReorderChannelsRequest>,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
     repo::reorder_channels(&state.pool, &body.ids)
         .await
         .map_err(|error| ApiError::internal("channel_reorder_failed", error))?;
     Ok(Json(ChannelsResponse {
-        channels: channel_views(&state).await?,
+        channels: channel_views(&state, params.include_hidden_sources.unwrap_or(false)).await?,
     }))
 }
 
@@ -1069,6 +1099,7 @@ struct ChannelQueryInput {
     q: Option<String>,
     cursor: Option<String>,
     limit: i64,
+    include_hidden_sources: bool,
 }
 
 async fn resolve_channel_query(
@@ -1083,6 +1114,7 @@ async fn resolve_channel_query(
         q,
         cursor,
         limit,
+        include_hidden_sources,
     } = input;
     let mut channel = channel_id.clone();
 
@@ -1128,7 +1160,7 @@ async fn resolve_channel_query(
         }
     }
     if simple_counts && count_key.is_none() {
-        count_key = Some(format!("builtin:{channel_id}"));
+        count_key = Some(format!("builtin:{channel_id}:{}", include_hidden_sources));
     }
 
     let ranked = rankable && state.config.recommendations && sort == "recommended";
@@ -1147,6 +1179,7 @@ async fn resolve_channel_query(
             limit,
             filter,
             channel_sources,
+            include_hidden_sources,
         },
         ranked,
         explicit_sources,
@@ -1173,6 +1206,7 @@ fn rank_cache_key(
     learned_events: i64,
     interactions: i64,
     generation: i64,
+    include_hidden_sources: bool,
 ) -> String {
     let filter = query
         .filter
@@ -1180,7 +1214,7 @@ fn rank_cache_key(
         .and_then(|value| serde_json::to_string(value).ok())
         .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         query.channel,
         query.source.as_deref().unwrap_or_default(),
         query.state,
@@ -1191,6 +1225,7 @@ fn rank_cache_key(
         learned_events,
         interactions,
         generation,
+        include_hidden_sources,
         filter
     )
 }
@@ -1212,6 +1247,7 @@ async fn ranked_items_for_query(
             learned_events,
             interactions,
             generation,
+            query.include_hidden_sources,
         ),
         rank_generation
     );
@@ -1303,7 +1339,8 @@ async fn ranked_list_response(
                 spec.explicit_sources,
                 learned_events,
                 interactions,
-                generation
+                generation,
+                spec.query.include_hidden_sources
             )
         )
     });
@@ -1321,6 +1358,8 @@ async fn ranked_list_response(
 struct WhyParams {
     #[serde(default)]
     channel: Option<String>,
+    #[serde(default)]
+    include_hidden_sources: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -1358,6 +1397,7 @@ async fn get_item_why(
             q: None,
             cursor: None,
             limit: 1,
+            include_hidden_sources: params.include_hidden_sources.unwrap_or(false),
         },
     )
     .await?;
@@ -1434,6 +1474,8 @@ struct ItemsParams {
     cursor: Option<String>,
     #[serde(default)]
     limit: Option<i64>,
+    #[serde(default)]
+    include_hidden_sources: Option<bool>,
 }
 
 async fn list_items(
@@ -1459,6 +1501,7 @@ async fn list_items(
             q: params.q,
             cursor: params.cursor,
             limit: params.limit.unwrap_or(30),
+            include_hidden_sources: params.include_hidden_sources.unwrap_or(false),
         },
     )
     .await?;
@@ -1479,6 +1522,8 @@ struct MarkAllReadRequest {
     source: Option<String>,
     #[serde(default)]
     q: Option<String>,
+    #[serde(default)]
+    include_hidden_sources: Option<bool>,
 }
 
 async fn mark_all_read(
@@ -1496,6 +1541,7 @@ async fn mark_all_read(
             q: body.q,
             cursor: None,
             limit: 1,
+            include_hidden_sources: body.include_hidden_sources.unwrap_or(false),
         },
     )
     .await?;

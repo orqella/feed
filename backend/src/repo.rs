@@ -815,6 +815,9 @@ pub struct ItemQuery {
     pub filter: Option<ChannelFilter>,
     /// Source membership; empty means every enabled source.
     pub channel_sources: Vec<String>,
+    /// Include items from sources marked hidden. Used by the UI's
+    /// "Show hidden sources" override.
+    pub include_hidden_sources: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1437,7 +1440,9 @@ fn apply_filters(
     } else {
         builder.push(" AND s.enabled = 1");
     }
-    builder.push(" AND s.hidden = 0");
+    if !query.include_hidden_sources {
+        builder.push(" AND s.hidden = 0");
+    }
     builder.push(" AND st.hidden_at IS NULL");
 
     match query.state.as_str() {
@@ -2920,6 +2925,16 @@ mod tests {
                 .unwrap()
                 .items
                 .is_empty()
+        );
+        let mut include_hidden = query.clone();
+        include_hidden.include_hidden_sources = true;
+        assert_eq!(
+            list_items(&pool, &include_hidden, false)
+                .await
+                .unwrap()
+                .items
+                .len(),
+            1
         );
         assert!(
             source_view(&pool, &source.id)

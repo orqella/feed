@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.11
+
+- Make **Show hidden sources and their items** an actual content override:
+  hidden-source rows and items appear in channels, search, counts, ranking,
+  mark-all-read, and the overview while it is enabled.
+- Scope the item/rank/channel/status caches by hidden-source visibility.
+
 ## 0.8.10
 
 - Add public image-board presets for Danbooru, Konachan.net, and

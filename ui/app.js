@@ -296,9 +296,14 @@
     });
   };
 
+  const withVisibility = (path) => {
+    if (!state.showHiddenSources) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}include_hidden_sources=true`;
+  };
+
   const loadStatus = async () => {
     try {
-      state.status = await api("GET", "/api/v1/status");
+      state.status = await api("GET", withVisibility("/api/v1/status"));
       updateCounts();
     } catch {
       // The list view already renders a useful error; status is supplementary.
@@ -388,7 +393,7 @@
   };
 
   const loadChannels = async () => {
-    const payload = await api("GET", "/api/v1/channels");
+    const payload = await api("GET", withVisibility("/api/v1/channels"));
     state.channels = Array.isArray(payload?.channels) ? payload.channels : [];
     if (!state.channels.some((channel) => channel.id === state.channel)) {
       state.channel = "for-you";
@@ -646,12 +651,12 @@
           "feed-empty-text",
           "Feed reads public APIs and RSS feeds, keeps everything in one local SQLite file, and never asks for an account."
         );
-      } else if (selectedSource?.hidden) {
+      } else if (selectedSource?.hidden && !state.showHiddenSources) {
         setText("feed-empty-eyebrow", "Hidden source");
         setText("feed-empty-title", selectedSource.name);
         setText(
           "feed-empty-text",
-          "This source is hidden, so its items are excluded everywhere. Unhide it from Sources → Edit source, or use Show hidden sources in the Hidden items section."
+          "This source is hidden, so its items are excluded everywhere. Unhide it from Sources → Edit source, or enable Show hidden sources and their items in the Hidden items section."
         );
       } else if (
         channelMeta()?.filter?.explicit_sources &&
@@ -847,6 +852,7 @@
     params.set("limit", "30");
     if (state.source) params.set("source", state.source);
     if (state.search) params.set("q", state.search);
+    if (state.showHiddenSources) params.set("include_hidden_sources", "true");
     if (append && state.cursor) params.set("cursor", state.cursor);
 
     try {
@@ -1155,7 +1161,11 @@
     try {
       const why = await api(
         "GET",
-        `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(state.channel)}`
+        withVisibility(
+          `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(
+            state.channel
+          )}`
+        )
       );
       if (state.selected?.id === id) renderWhy(why);
     } catch {
@@ -1496,6 +1506,7 @@
         channel: state.channel,
         source: state.source || undefined,
         q: state.search || undefined,
+        include_hidden_sources: state.showHiddenSources,
       });
       if (state.selected) closeReader();
       await Promise.all([
@@ -2659,19 +2670,23 @@
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
     $("feed-mark-all-read")?.addEventListener("click", markAllRead);
     $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
-    $("feed-show-hidden-sources")?.addEventListener("change", (event) => {
+    $("feed-show-hidden-sources")?.addEventListener("change", async (event) => {
       state.showHiddenSources = Boolean(event.target.checked);
       saveShowHiddenSources();
-      renderSources();
       if (!state.showHiddenSources) {
         const current = state.sources.find((source) => source.id === state.source);
         if (current?.hidden) {
           state.source = null;
           state.channel = "all";
-          updateHeader();
-          loadItems({ reset: true });
         }
       }
+      renderSources();
+      updateHeader();
+      await Promise.all([
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
     });
     $("feed-rank-reset")?.addEventListener("click", resetRank);
     $("feed-source-menu")?.addEventListener("focusout", (event) => {

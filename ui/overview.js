@@ -77,11 +77,19 @@
     if (openButton) openButton.addEventListener("click", () => open());
 
     try {
+      const showHidden =
+        (await window.orqella
+          .call("storage.get", { key: "feed.show_hidden_sources" })
+          .catch(() => false)) === true;
+      const visibility = showHidden ? "&include_hidden_sources=true" : "";
       const [status, payload] = await Promise.all([
-        window.orqella.call("backend.request", { method: "GET", path: "/api/v1/status" }),
         window.orqella.call("backend.request", {
           method: "GET",
-          path: "/api/v1/items?channel=for-you&state=unread&sort=new&limit=3",
+          path: `/api/v1/status${showHidden ? "?include_hidden_sources=true" : ""}`,
+        }),
+        window.orqella.call("backend.request", {
+          method: "GET",
+          path: `/api/v1/items?channel=for-you&state=unread&sort=new&limit=3${visibility}`,
         }),
       ]);
       const storage = status.storage || {};

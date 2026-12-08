@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.10. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.11. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -105,11 +105,11 @@ Examples:
 
 Sources have a user-editable name, labels (for channel rules), an interval, an
 enabled flag, a hidden flag, and health state. A source can be paused without
-deleting its items. A hidden source keeps polling but its items are excluded
-from every channel, search, and count; its sidebar row is hidden unless
-**Show hidden sources** is enabled. The source editor exposes the hidden
-toggle, and the source manager can duplicate a source into a prefilled add
-form.
+deleting its items. A hidden source keeps polling. By default its sidebar row and all of its items
+are excluded from every channel, search, and count. Enabling **Show hidden
+sources and their items** reveals the row and includes those items everywhere
+until the toggle is turned off. The source editor exposes the hidden toggle,
+and the source manager can duplicate a source into a prefilled add form.
 
 ### 3.2 Items
 
@@ -791,6 +791,8 @@ Responses are JSON; errors use:
 - `sort` — `recommended`, `new`, `top`. For You defaults to `recommended`
   when the recommendations setting is on.
 - `state` — `unread`, `saved`, `all` (default `unread` for reader views).
+- `include_hidden_sources` — include items from sources marked hidden. The UI
+  sends this while **Show hidden sources and their items** is enabled.
 - `q` — full-text query.
 - `cursor` — opaque base64 `(published_at, id)` cursor.
 - `limit` — capped at 100 (default 30).
@@ -955,10 +957,12 @@ You items plus counts.
   restore. The hide toast offers Undo for a few seconds. Hiding records a
   negative interaction; restoring records `unhide`.
 - A whole source can be hidden from its editor. Hidden sources leave the
-  sidebar by default, but keep fetching. All of their items are excluded from
-  every channel, search, hidden-items restore list, and count. **Show hidden
-  sources** in the hidden-items section reveals their sidebar rows (marked
-  `hidden`); their items stay excluded until the source is unhidden.
+  sidebar by default, but keep fetching. Their items are excluded from every
+  channel, search, and count. **Show hidden sources and their items** in the
+  hidden-items section reveals their sidebar rows (marked `hidden`) and
+  includes their content in all normal views and counts until the toggle is
+  turned off. Individually hidden items remain hidden. The hidden-items
+  restore list only contains individually hidden items.
 - **Duplicate** on a source row opens the add-source form with the same kind,
   config, labels, interval, and enabled state; the name gets a `copy` suffix
   and the new source starts unhidden.

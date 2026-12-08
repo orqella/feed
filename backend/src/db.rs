@@ -114,36 +114,42 @@ pub struct StatusSnapshot {
     pub last_prune_at: Option<String>,
 }
 
-pub async fn snapshot(pool: &SqlitePool, db_path: &Path) -> Result<StatusSnapshot> {
+pub async fn snapshot(
+    pool: &SqlitePool,
+    db_path: &Path,
+    include_hidden_sources: bool,
+) -> Result<StatusSnapshot> {
     let sources = scalar(pool, "SELECT COUNT(*) FROM sources").await?;
     let source_errors = scalar(
         pool,
         "SELECT COUNT(*) FROM sources WHERE last_error IS NOT NULL",
     )
     .await?;
-    let items = scalar(
-        pool,
+    let hidden = if include_hidden_sources {
+        ""
+    } else {
+        " AND src.hidden = 0"
+    };
+    let items_sql = format!(
         "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
          JOIN sources src ON src.id = i.source_id
-         WHERE src.hidden = 0",
-    )
-    .await?;
-    let unread = scalar(
-        pool,
-        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
-         JOIN sources src ON src.id = i.source_id
-         JOIN item_state s ON s.item_id = i.id
-         WHERE src.hidden = 0 AND s.read_at IS NULL AND s.hidden_at IS NULL",
-    )
-    .await?;
-    let saved = scalar(
-        pool,
+         WHERE 1 = 1{hidden}"
+    );
+    let unread_sql = format!(
         "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
          JOIN sources src ON src.id = i.source_id
          JOIN item_state s ON s.item_id = i.id
-         WHERE src.hidden = 0 AND s.saved_at IS NOT NULL",
-    )
-    .await?;
+         WHERE s.read_at IS NULL AND s.hidden_at IS NULL{hidden}"
+    );
+    let saved_sql = format!(
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+         JOIN sources src ON src.id = i.source_id
+         JOIN item_state s ON s.item_id = i.id
+         WHERE s.saved_at IS NOT NULL{hidden}"
+    );
+    let items = scalar(pool, &items_sql).await?;
+    let unread = scalar(pool, &unread_sql).await?;
+    let saved = scalar(pool, &saved_sql).await?;
 
     let schema_version =
         sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
@@ -181,8 +187,10 @@ pub async fn snapshot(pool: &SqlitePool, db_path: &Path) -> Result<StatusSnapsho
     })
 }
 
-async fn scalar(pool: &SqlitePool, sql: &'static str) -> Result<i64> {
-    Ok(sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await?)
+async fn scalar(pool: &SqlitePool, sql: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?)
 }
 
 pub async fn fts_enabled(pool: &SqlitePool) -> bool {

@@ -61,7 +61,9 @@ person, and never asks for an account or sends behavioral data anywhere.
 
 The built-in adapters are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, duplicated into a
-new prefilled source, or refreshed individually from its context menu.
+new prefilled source, or refreshed individually from its context menu. Hidden
+sources and their content can be revealed temporarily with **Show hidden
+sources and their items**; individually hidden items stay hidden.
 
 For the per-endpoint research notes, quotas, and caveats, see
 [`docs/SOURCES.md`](docs/SOURCES.md). For the JSON mapping format, see
