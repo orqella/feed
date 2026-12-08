@@ -2,6 +2,14 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.3
+
+- Add JSON mapping templates (`title_template`, `url_template`) and a
+  configurable tag separator.
+- Add a **Safebooru** preset backed by the public `safebooru.org` DAPI JSON
+  endpoint. The `safebooru.donmai.us` Atom endpoint is Cloudflare-blocked
+  anonymously and is not usable.
+
 ## 0.8.2
 
 - Right-click a source on desktop, long-press it on mobile, or press

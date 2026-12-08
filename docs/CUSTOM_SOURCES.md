@@ -19,6 +19,8 @@ has a documented public JSON endpoint and no feed.
     "id": "id",
     "title": "title",
     "url": "url",
+    "title_template": "Post #{id}",
+    "url_template": "https://example.com/posts/{id}",
     "published": "published_at",
     "author": "user.name",
     "author_url": "user.profile_url",
@@ -26,6 +28,7 @@ has a documented public JSON endpoint and no feed.
     "content": "body",
     "content_format": "auto",
     "tags": "tags",
+    "tags_separator": " ",
     "language": "language",
     "media": "images",
     "media_url": "url",
@@ -63,11 +66,13 @@ array.
 | --- | --- |
 | `id` | Stable external id. Falls back to the item URL. Items with neither are skipped. |
 | `title` | Plain text; defaults to `(untitled)`. |
+| `title_template` | Optional template such as `Post #{id}`. Takes precedence over `title`. |
 | `url` | Absolute or relative; relative values resolve against the API URL. |
+| `url_template` | Optional URL template such as `https://example.com/posts/{id}`. Takes precedence over `url`. |
 | `published` | RFC 3339, RFC 2822, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, Unix seconds, or Unix milliseconds. |
 | `summary` | Treated as HTML and sanitized. |
 | `content` | Sanitized HTML or plain text. `content_format` can be `auto`, `html`, or `text`. |
-| `tags` | Array of strings, or a comma-separated string. |
+| `tags` | Array of strings, or a separated string. `tags_separator` defaults to a comma. |
 | `media` | Array of strings or objects. `media_url`, `media_alt`, `media_width`, and `media_height` pick fields from each object. |
 | `content_warning` | A textual warning; a string is used verbatim. |
 | `sensitive_media` | Boolean; blurs the list thumbnail without adding warning text. |
@@ -95,3 +100,15 @@ Add a Rust adapter only when the source needs something the generic adapter
 cannot express: signing, pagination that is not a next URL, a non-JSON format,
 or domain-specific normalization. The generic adapter is the preferred path for
 ordinary public JSON APIs.
+
+
+## Safebooru
+
+Use the **Safebooru newest** preset for `safebooru.org`. It calls:
+
+```
+https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Asafe
+```
+
+No account or API key is required. Do not use `safebooru.donmai.us/posts.atom`:
+that host returns a Cloudflare challenge (`403`) to anonymous clients.

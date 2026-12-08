@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.8.2.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.8.3.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub, and declarative custom JSON APIs ingest into a local SQLite store.
 > The page has a list/reader, source management, OPML/JSON import/export,

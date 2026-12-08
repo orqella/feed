@@ -539,6 +539,29 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
 pub fn presets() -> Vec<SourcePresetGroup> {
     vec![
         SourcePresetGroup {
+            kind: "json",
+            presets: vec![SourcePreset {
+                label: "Safebooru newest",
+                name: "Safebooru · Newest",
+                config: json!({
+                    "url": "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&tags=rating%3Asafe",
+                    "mapping": {
+                        "id": "id",
+                        "title_template": "Safebooru #{id}",
+                        "url_template": "https://safebooru.org/index.php?page=post&s=view&id={id}",
+                        "published": "change",
+                        "author": "owner",
+                        "media": "preview_url",
+                        "tags": "tags",
+                        "tags_separator": " ",
+                        "score": "score",
+                        "comments": "comment_count"
+                    }
+                }),
+                interval_seconds: Some(1_800),
+            }],
+        },
+        SourcePresetGroup {
             kind: "arxiv",
             presets: vec![
                 SourcePreset {

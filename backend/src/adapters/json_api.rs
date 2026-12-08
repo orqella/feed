@@ -21,7 +21,9 @@ struct Mapping {
     items: Option<String>,
     id: Option<String>,
     title: Option<String>,
+    title_template: Option<String>,
     url: Option<String>,
+    url_template: Option<String>,
     published: Option<String>,
     author: Option<String>,
     author_url: Option<String>,
@@ -29,6 +31,7 @@ struct Mapping {
     content: Option<String>,
     content_format: Option<String>,
     tags: Option<String>,
+    tags_separator: Option<String>,
     language: Option<String>,
     media: Option<String>,
     media_url: Option<String>,
@@ -48,7 +51,9 @@ impl Default for Mapping {
             items: None,
             id: Some("id".to_string()),
             title: Some("title".to_string()),
+            title_template: None,
             url: Some("url".to_string()),
+            url_template: None,
             published: Some("published_at".to_string()),
             author: Some("author".to_string()),
             author_url: Some("author_url".to_string()),
@@ -56,6 +61,7 @@ impl Default for Mapping {
             content: Some("content".to_string()),
             content_format: None,
             tags: Some("tags".to_string()),
+            tags_separator: None,
             language: Some("language".to_string()),
             media: Some("media".to_string()),
             media_url: Some("url".to_string()),
@@ -104,7 +110,9 @@ impl Mapping {
             ("items", &mapping.items),
             ("id", &mapping.id),
             ("title", &mapping.title),
+            ("title_template", &mapping.title_template),
             ("url", &mapping.url),
+            ("url_template", &mapping.url_template),
             ("published", &mapping.published),
             ("author", &mapping.author),
             ("author_url", &mapping.author_url),
@@ -130,6 +138,11 @@ impl Mapping {
                     "mapping.{name} must not be empty"
                 )));
             }
+        }
+        if mapping.tags_separator.as_deref().is_some_and(str::is_empty) {
+            return Err(AdapterError::InvalidConfig(
+                "mapping.tags_separator must not be empty".to_string(),
+            ));
         }
         Ok(mapping)
     }
@@ -268,10 +281,16 @@ impl Adapter for JsonApiAdapter {
 
 fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<NormalizedItem> {
     let url = mapping
-        .url
+        .url_template
         .as_deref()
-        .and_then(|path| path_value(item, path))
-        .and_then(value_string)
+        .and_then(|template| expand_template(template, item))
+        .or_else(|| {
+            mapping
+                .url
+                .as_deref()
+                .and_then(|path| path_value(item, path))
+                .and_then(value_string)
+        })
         .and_then(|raw| absolute_url(&raw, base_url));
     let id = mapping
         .id
@@ -280,10 +299,16 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .and_then(value_string)
         .or_else(|| url.clone())?;
     let title = mapping
-        .title
+        .title_template
         .as_deref()
-        .and_then(|path| path_value(item, path))
-        .and_then(value_string)
+        .and_then(|template| expand_template(template, item))
+        .or_else(|| {
+            mapping
+                .title
+                .as_deref()
+                .and_then(|path| path_value(item, path))
+                .and_then(value_string)
+        })
         .unwrap_or_else(|| "(untitled)".to_string());
     let published_at = mapping
         .published
@@ -323,7 +348,7 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .tags
         .as_deref()
         .and_then(|path| path_value(item, path))
-        .map(value_strings)
+        .map(|value| value_strings(value, mapping.tags_separator.as_deref().unwrap_or(",")))
         .unwrap_or_default();
     let language = mapping
         .language
@@ -453,6 +478,21 @@ fn path_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     Some(current)
 }
 
+fn expand_template(template: &str, item: &Value) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after.find('}')?;
+        let path = &after[..end];
+        out.push_str(path_value(item, path).and_then(value_string)?.as_str());
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    (!out.is_empty()).then_some(out)
+}
+
 fn value_string(value: &Value) -> Option<String> {
     match value {
         Value::String(value) => {
@@ -465,11 +505,11 @@ fn value_string(value: &Value) -> Option<String> {
     }
 }
 
-fn value_strings(value: &Value) -> Vec<String> {
+fn value_strings(value: &Value, separator: &str) -> Vec<String> {
     match value {
         Value::Array(items) => items.iter().filter_map(value_string).take(20).collect(),
         Value::String(value) => value
-            .split(',')
+            .split(separator)
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .take(20)
@@ -612,6 +652,38 @@ mod tests {
         let mapped = map_item(&items[0], &Mapping::default(), "https://example.com").unwrap();
         assert_eq!(mapped.external_id, "a");
         assert!(mapped.published_at.is_some());
+    }
+
+    #[test]
+    fn expands_templates_and_splits_space_separated_tags() {
+        let item = serde_json::json!({
+            "id": 7393160,
+            "owner": "hinata28",
+            "tags": "1girl arknights long_hair",
+            "change": 1796743658,
+            "preview_url": "https://safebooru.org/thumb.jpg"
+        });
+        let mapping = Mapping {
+            title_template: Some("Safebooru #{id}".to_string()),
+            url_template: Some(
+                "https://safebooru.org/index.php?page=post&s=view&id={id}".to_string(),
+            ),
+            url: None,
+            published: Some("change".to_string()),
+            tags: Some("tags".to_string()),
+            tags_separator: Some(" ".to_string()),
+            media: Some("preview_url".to_string()),
+            ..Mapping::default()
+        };
+        let mapped = map_item(&item, &mapping, "https://safebooru.org").unwrap();
+        assert_eq!(mapped.title, "Safebooru #7393160");
+        assert_eq!(
+            mapped.url.as_deref(),
+            Some("https://safebooru.org/index.php?page=post&s=view&id=7393160")
+        );
+        assert_eq!(mapped.tags, vec!["1girl", "arknights", "long_hair"]);
+        assert!(mapped.published_at.is_some());
+        assert_eq!(mapped.media[0].url, "https://safebooru.org/thumb.jpg");
     }
 
     #[test]
