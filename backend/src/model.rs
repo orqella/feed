@@ -68,6 +68,9 @@ pub struct NormalizedItem {
     pub summary_html: Option<String>,
     /// A content warning/spoiler label that should gate the body in the reader.
     pub content_warning: Option<String>,
+    /// Source-known sensitive/NSFW media. The UI blurs the thumbnail without
+    /// adding a textual warning.
+    pub sensitive_media: bool,
     pub content_html: Option<String>,
     pub content_text: Option<String>,
     pub language: Option<String>,
@@ -118,6 +121,7 @@ pub struct ItemSummary {
     pub score: Option<f64>,
     pub comments: Option<i64>,
     pub content_warning: Option<String>,
+    pub sensitive_media: bool,
     pub state: ItemStateView,
 }
 

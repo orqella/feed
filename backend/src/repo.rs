@@ -693,8 +693,9 @@ pub async fn upsert_items(
                 sqlx::query(
                     "UPDATE items SET url = ?, canonical_url = ?, dedupe_key = ?, title = ?,
                      author = ?, author_url = ?, published_at = ?, summary_html = ?,
-                     content_warning = ?, content_html = ?, content_text = ?, language = ?, tags_json = ?,
-                     media_json = ?, score = ?, comments_count = ?, raw_json = ?, updated_at = ?
+                     content_warning = ?, sensitive_media = ?, content_html = ?, content_text = ?,
+                     language = ?, tags_json = ?, media_json = ?, score = ?, comments_count = ?,
+                     raw_json = ?, updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(&item.url)
@@ -706,6 +707,7 @@ pub async fn upsert_items(
                 .bind(&published_at)
                 .bind(&item.summary_html)
                 .bind(&item.content_warning)
+                .bind(item.sensitive_media)
                 .bind(&item.content_html)
                 .bind(&item.content_text)
                 .bind(&item.language)
@@ -726,9 +728,9 @@ pub async fn upsert_items(
                     "INSERT INTO items
                      (id, source_id, external_id, url, canonical_url, dedupe_key, title, author,
                       author_url, published_at, fetched_at, summary_html, content_warning,
-                      content_html, content_text, language, tags_json, media_json, score,
-                      comments_count, raw_json, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      sensitive_media, content_html, content_text, language, tags_json, media_json,
+                      score, comments_count, raw_json, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&id)
                 .bind(source_id)
@@ -743,6 +745,7 @@ pub async fn upsert_items(
                 .bind(&fetched_at)
                 .bind(&item.summary_html)
                 .bind(&item.content_warning)
+                .bind(item.sensitive_media)
                 .bind(&item.content_html)
                 .bind(&item.content_text)
                 .bind(&item.language)
@@ -834,6 +837,7 @@ pub struct CandidateRow {
     pub score: Option<f64>,
     pub comments_count: Option<i64>,
     pub content_warning: Option<String>,
+    pub sensitive_media: i64,
     pub read_at: Option<String>,
     pub saved_at: Option<String>,
     pub hidden_at: Option<String>,
@@ -872,6 +876,7 @@ impl CandidateRow {
             score: self.score,
             comments: self.comments_count,
             content_warning: self.content_warning.clone(),
+            sensitive_media: self.sensitive_media != 0,
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -948,6 +953,7 @@ struct ItemSummaryRow {
     score: Option<f64>,
     comments_count: Option<i64>,
     content_warning: Option<String>,
+    sensitive_media: i64,
     read_at: Option<String>,
     saved_at: Option<String>,
     hidden_at: Option<String>,
@@ -974,6 +980,7 @@ impl ItemSummaryRow {
             score: self.score,
             comments: self.comments_count,
             content_warning: self.content_warning.clone(),
+            sensitive_media: self.sensitive_media != 0,
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -1002,7 +1009,8 @@ pub async fn list_items(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
-                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
@@ -1084,7 +1092,8 @@ pub async fn candidate_rows(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
-                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
@@ -1598,6 +1607,7 @@ struct ItemDetailRow {
     content_html: Option<String>,
     content_text: Option<String>,
     content_warning: Option<String>,
+    sensitive_media: i64,
     media_json: String,
     dedupe_key: Option<String>,
 }
@@ -1609,7 +1619,8 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json, i.score,
                 i.comments_count, st.read_at, st.saved_at, st.hidden_at,
                 COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
-                i.content_html, i.content_text, i.content_warning, i.media_json, i.dedupe_key
+                i.content_html, i.content_text, i.content_warning, i.sensitive_media, i.media_json,
+                i.dedupe_key
          FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
@@ -1639,6 +1650,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         score: row.score,
         comments: row.comments_count,
         content_warning: row.content_warning.clone(),
+        sensitive_media: row.sensitive_media != 0,
         state: ItemStateView {
             read: row.read_at.is_some(),
             saved: row.saved_at.is_some(),
@@ -1917,7 +1929,8 @@ pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Ve
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
-                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
@@ -2041,6 +2054,19 @@ fn truncate(value: &str, max: usize) -> String {
 
 /// Add a thumbnail for existing rows that have an image in their stored HTML
 /// but no media entry yet. Explicit adapter media is never overwritten.
+/// Older Civitai/Lemmy/PieFed/Mastodon versions put machine NSFW flags into
+/// `content_warning`. Move those to the separate sensitive-media flag so the
+/// UI blurs the thumbnail without showing warning text.
+pub async fn backfill_sensitive_media(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let result = sqlx::query(
+        "UPDATE items SET sensitive_media = 1, content_warning = NULL
+         WHERE content_warning IN ('NSFW model', 'NSFW media', 'NSFW', 'Sensitive media')",
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() as usize)
+}
+
 pub async fn backfill_item_media(pool: &SqlitePool) -> sqlx::Result<usize> {
     let rows = sqlx::query(
         "SELECT id, content_html, summary_html FROM items
@@ -2156,6 +2182,7 @@ mod tests {
                 published_at: None,
                 summary_html: Some("<p>Hello</p>".to_string()),
                 content_warning: None,
+                sensitive_media: false,
                 content_html: None,
                 content_text: Some("Hello".to_string()),
                 language: Some("en".to_string()),
@@ -2290,6 +2317,7 @@ mod tests {
                 published_at: None,
                 summary_html: None,
                 content_warning: None,
+                sensitive_media: false,
                 content_html: None,
                 content_text: Some(title.to_string()),
                 language: Some(language.to_string()),
@@ -2559,6 +2587,7 @@ mod tests {
             Vec::new(),
         );
         item.item.content_warning = Some("Spoilers ahead".to_string());
+        item.item.sensitive_media = true;
         upsert_items(&pool, &source.id, &[item], false)
             .await
             .unwrap();
@@ -2583,6 +2612,8 @@ mod tests {
             detail.summary.content_warning.as_deref(),
             Some("Spoilers ahead")
         );
+        assert!(page.items[0].sensitive_media);
+        assert!(detail.summary.sensitive_media);
 
         mark_fetch_failure(
             &pool,
@@ -2806,6 +2837,52 @@ mod tests {
         .await;
         assert_eq!(excluded.items.len(), 1);
         assert_eq!(excluded.items[0].title, "Evil");
+    }
+
+    #[tokio::test]
+    async fn legacy_nsfw_warnings_become_sensitive_media() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Legacy".to_string(),
+                config: serde_json::json!({"url": "https://legacy.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let mut item = channel_item(
+            "legacy",
+            "https://legacy.example/item",
+            "Legacy item",
+            &[],
+            "en",
+            Vec::new(),
+        );
+        item.item.content_warning = Some("NSFW model".to_string());
+        upsert_items(&pool, &source.id, &[item], false)
+            .await
+            .unwrap();
+        assert_eq!(backfill_sensitive_media(&pool).await.unwrap(), 1);
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(page.items[0].sensitive_media);
+        assert_eq!(page.items[0].content_warning, None);
     }
 
     #[tokio::test]

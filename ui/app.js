@@ -632,12 +632,22 @@
       const thumbnail = mediaUrl(item.thumbnail);
       if (showThumbnails && thumbnail) {
         const thumb = document.createElement("img");
-        thumb.className = hasWarning ? "feed-item-thumb is-cw" : "feed-item-thumb";
+        const blurred = Boolean(item.sensitive_media);
+        thumb.className = blurred
+          ? "feed-item-thumb is-blurred"
+          : "feed-item-thumb";
         thumb.src = thumbnail;
         thumb.alt = "";
         thumb.loading = index < 8 ? "eager" : "lazy";
-        if (hasWarning) {
-          thumb.title = `Content warning: ${item.content_warning} — thumbnail blurred`;
+        if (blurred) {
+          thumb.title = "Sensitive media — click to reveal";
+          thumb.addEventListener("click", (event) => {
+            if (!thumb.classList.contains("is-blurred")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            thumb.classList.remove("is-blurred");
+            thumb.title = "Click to open";
+          });
         }
         thumb.addEventListener("error", () => {
           thumb.remove();

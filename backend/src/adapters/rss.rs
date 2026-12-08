@@ -239,6 +239,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         published_at,
         summary_html,
         content_warning: None,
+        sensitive_media: false,
         content_html,
         content_text,
         language: entry.language,

@@ -285,13 +285,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
             .images
             .iter()
             .any(|image| image.nsfw_level > 1 || image.minor || image.poi);
-    let content_warning = if model.nsfw {
-        Some("NSFW model".to_string())
-    } else if has_nsfw_media {
-        Some("NSFW media".to_string())
-    } else {
-        None
-    };
+    let sensitive_media = model.nsfw || has_nsfw_media;
 
     Some(NormalizedItem {
         external_id: model.id.to_string(),
@@ -304,7 +298,8 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
         author_url,
         published_at,
         summary_html: Some(model.description),
-        content_warning,
+        content_warning: None,
+        sensitive_media,
         content_html: None,
         content_text: None,
         language: None,
@@ -396,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn marks_included_nsfw_models_with_a_content_warning() {
+    fn marks_included_nsfw_models_as_sensitive() {
         let model = CivitaiModel {
             id: 12,
             name: "NSFW model".to_string(),
@@ -423,7 +418,8 @@ mod tests {
             }],
         };
         let mapped = map_model(model, "civitai.red", true).expect("nsfw model maps");
-        assert_eq!(mapped.content_warning.as_deref(), Some("NSFW model"));
+        assert!(mapped.sensitive_media);
+        assert_eq!(mapped.content_warning, None);
         assert_eq!(mapped.media.len(), 1);
     }
 }

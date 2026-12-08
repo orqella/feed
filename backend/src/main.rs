@@ -55,6 +55,13 @@ async fn main() -> Result<()> {
     if media_backfilled > 0 {
         tracing::info!(items = media_backfilled, "backfilled item thumbnails");
     }
+    let sensitive_backfilled = repo::backfill_sensitive_media(&pool).await?;
+    if sensitive_backfilled > 0 {
+        tracing::info!(
+            items = sensitive_backfilled,
+            "moved legacy NSFW warnings to sensitive media"
+        );
+    }
     let channels_backfilled = repo::backfill_channel_explicit_sources(&pool).await?;
     if channels_backfilled > 0 {
         tracing::info!(

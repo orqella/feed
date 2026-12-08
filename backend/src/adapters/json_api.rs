@@ -38,6 +38,7 @@ struct Mapping {
     score: Option<String>,
     comments: Option<String>,
     content_warning: Option<String>,
+    sensitive_media: Option<String>,
     next_url: Option<String>,
 }
 
@@ -64,6 +65,7 @@ impl Default for Mapping {
             score: Some("score".to_string()),
             comments: Some("comments".to_string()),
             content_warning: Some("content_warning".to_string()),
+            sensitive_media: None,
             next_url: None,
         }
     }
@@ -118,6 +120,7 @@ impl Mapping {
             ("score", &mapping.score),
             ("comments", &mapping.comments),
             ("content_warning", &mapping.content_warning),
+            ("sensitive_media", &mapping.sensitive_media),
             ("next_url", &mapping.next_url),
         ] {
             if let Some(path) = path
@@ -348,6 +351,12 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .as_deref()
         .and_then(|path| path_value(item, path))
         .and_then(value_warning);
+    let sensitive_media = mapping
+        .sensitive_media
+        .as_deref()
+        .and_then(|path| path_value(item, path))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let raw = serde_json::to_string(item)
         .ok()
         .filter(|raw| raw.len() <= 64 * 1024);
@@ -361,6 +370,7 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         published_at,
         summary_html: summary,
         content_warning,
+        sensitive_media,
         content_html,
         content_text,
         language,

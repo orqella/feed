@@ -2617,6 +2617,7 @@ mod tests {
                 ),
                 summary_html: None,
                 content_warning: None,
+                sensitive_media: false,
                 content_html: None,
                 content_text: Some(title.to_string()),
                 language: Some("en".to_string()),

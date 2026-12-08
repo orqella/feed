@@ -163,6 +163,7 @@ fn map_story(story: Story) -> NormalizedItem {
         published_at,
         summary_html: non_empty(&story.description),
         content_warning: None,
+        sensitive_media: false,
         content_html: None,
         content_text: non_empty(&story.description_plain),
         language: Some("en".to_string()),

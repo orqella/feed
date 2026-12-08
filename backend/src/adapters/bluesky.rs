@@ -308,6 +308,7 @@ fn map_post(post: PostView, mode: &str) -> Option<NormalizedItem> {
         published_at,
         summary_html: None,
         content_warning: None,
+        sensitive_media: false,
         content_html: None,
         content_text: Some(text),
         language: post.record.langs.first().cloned(),

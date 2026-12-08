@@ -1233,9 +1233,10 @@ body.feed-resizing {
   background: var(--bg-soft);
 }
 
-.feed-item-thumb.is-cw {
-  filter: blur(14px);
-  transform: scale(1.06);
+.feed-item-thumb.is-blurred {
+  cursor: zoom-in;
+  filter: blur(5px);
+  clip-path: inset(0 round var(--radius));
 }
 
 @media (max-width: 620px) {

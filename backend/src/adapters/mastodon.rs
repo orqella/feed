@@ -290,11 +290,10 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
         .collect();
     let content_warning = if !status.spoiler_text.trim().is_empty() {
         Some(status.spoiler_text.clone())
-    } else if status.sensitive {
-        Some("Sensitive media".to_string())
     } else {
         None
     };
+    let sensitive_media = status.sensitive;
     let author = status
         .account
         .display_name
@@ -311,6 +310,7 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
         published_at,
         summary_html: None,
         content_warning,
+        sensitive_media,
         content_html: Some(status.content),
         content_text: Some(text),
         language: status.language,

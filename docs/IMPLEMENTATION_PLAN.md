@@ -154,7 +154,7 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **72 tests pass
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **73 tests pass
   as of the 0.8.0 media/source pass.**
 - Idle memory < 80 MB with ~5k items.
 
@@ -342,7 +342,7 @@ This is the first version worth using daily.
   code-signing caveats still need a release run.
 - Backup integrity and restore were verified on the live store (SQLite
   `integrity_check`, 21 sources, read/saved state preserved).
-- Upgrade from the earlier v0.2.x/v0.3.x store has already run through schema 3
+- Upgrade from the earlier v0.2.x/v0.3.x store has already run through schema 4
   and preserved sources/items/state; keep the pre-migration copy ritual.
 - `orqella module check .`, clippy, fmt, and tests pass.
 - No telemetry, no unconfigured network calls, no secrets in logs.

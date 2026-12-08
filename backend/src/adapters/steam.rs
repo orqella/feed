@@ -207,6 +207,7 @@ fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
         published_at,
         summary_html: None,
         content_warning: None,
+        sensitive_media: false,
         content_html: None,
         content_text: Some(news.contents),
         language: None,

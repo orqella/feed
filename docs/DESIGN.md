@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -896,11 +896,12 @@ You items plus counts.
   stored. The UI warns that the page host sees the request.
 - The AI/About panel explains reader mode, remote images, backups, and the
   absence of telemetry.
-- A content warning is stored separately from the body and rendered as a
-  collapsed disclosure; snippets and reader media stay inside the disclosure.
-  List thumbnails for warned items are shown blurred. NSFW Civitai, Lemmy, and
-  PieFed items carry a warning even when the source is configured to include
-  them.
+- A textual content warning is stored separately from the body and rendered
+  as a collapsed disclosure; snippets and reader media stay inside the
+  disclosure. Source-known sensitive media (Civitai/NSFW, Lemmy/PieFed NSFW,
+  Mastodon sensitive attachments) is a separate flag: its list thumbnail is
+  blurred, with no added warning text, and clicking the thumbnail reveals it.
+  Textual CWs and sensitive-media flags can coexist.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
   persisted in module storage. The source manager and source form scroll
   independently of their headers.

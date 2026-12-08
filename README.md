@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.8.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.8.1.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub, and declarative custom JSON APIs ingest into a local SQLite store.
 > The page has a list/reader, source management, OPML/JSON import/export,
@@ -265,8 +265,8 @@ cargo test --manifest-path backend/Cargo.toml
   through the safe client and a bounded local cache; the image host still sees
   your machine's IP, but the browser never contacts it. The separate "Show
   feed thumbnails" setting only works when remote images are enabled. Known
-  content-warning items show blurred thumbnails. Links always open the
-  original page.
+  sensitive-media items show blurred thumbnails that reveal on click; textual
+  content warnings still gate the body. Links always open the original page.
 - No analytics, crash reporting, or recommendation service is contacted. The
   only network traffic is the sources you configure.
 

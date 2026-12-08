@@ -34,16 +34,18 @@ has a documented public JSON endpoint and no feed.
     "media_height": "height",
     "score": "score",
     "comments": "comments",
-    "content_warning": "sensitive",
+    "content_warning": "content_warning",
+    "sensitive_media": "sensitive",
     "next_url": "paging.next"
   }
 }
 ```
 
-Every mapping key except `items` and `next_url` has a sensible default
-(`id`, `title`, `url`, `published_at`, `author`, `summary`, `content`,
-`tags`, `media`, `score`, `comments`, `content_warning`). A minimal config can
-therefore omit `mapping` entirely if the API already uses those names.
+Every mapping key except `items`, `sensitive_media`, and `next_url` has a
+sensible default (`id`, `title`, `url`, `published_at`, `author`, `summary`,
+`content`, `tags`, `media`, `score`, `comments`, `content_warning`). A minimal
+config can therefore omit `mapping` entirely if the API already uses those
+names.
 
 ## Paths
 
@@ -67,7 +69,8 @@ array.
 | `content` | Sanitized HTML or plain text. `content_format` can be `auto`, `html`, or `text`. |
 | `tags` | Array of strings, or a comma-separated string. |
 | `media` | Array of strings or objects. `media_url`, `media_alt`, `media_width`, and `media_height` pick fields from each object. |
-| `content_warning` | `true` produces "Sensitive content"; a string is used verbatim. |
+| `content_warning` | A textual warning; a string is used verbatim. |
+| `sensitive_media` | Boolean; blurs the list thumbnail without adding warning text. |
 | `next_url` | Optional URL or path to the next older page. It is used only by the **Older** backfill action; scheduled polling always reads the first page, so new items cannot be missed. |
 
 ## Safety and failure behavior
