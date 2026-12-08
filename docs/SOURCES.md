@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.9.0;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.9.1;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
@@ -20,8 +20,9 @@ later sections keep the research notes and any deliberate follow-ups.
 - **Per-host limits** are enforced by the scheduler, not just by sleeping in
   the adapter. Requests to one host are spaced across sources (750 ms
   scheduled, 2 s manual/backfill), so many channels from the same service do
-  not burst it. The defaults below are conservative starting points, not
-  contractual quotas.
+  not burst it. A 429 cools down the whole host for the `Retry-After` window
+  (60 s floor, 1 h cap). The defaults below are conservative starting points,
+  not contractual quotas.
 - **Fixtures over live calls in tests.** Record representative responses and
   parse them offline. A nightly/manual smoke test may hit live endpoints, but
   CI must not depend on them.

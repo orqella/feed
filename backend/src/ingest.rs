@@ -326,6 +326,22 @@ impl Ingestor {
                 })
             }
             Err(error) => {
+                if let AdapterError::RateLimited { retry_after, .. } = &error {
+                    let seconds = retry_after
+                        .as_deref()
+                        .and_then(parse_retry_after)
+                        .unwrap_or(60)
+                        .clamp(30, 3600);
+                    tracing::warn!(
+                        source = %source.id,
+                        host = %validated.host,
+                        seconds,
+                        "cooling down host after a rate limit"
+                    );
+                    self.limiter
+                        .cool_down(&validated.host, Duration::from_secs(seconds))
+                        .await;
+                }
                 if !backfill {
                     let next_fetch_at = self.backoff_at(source, &error);
                     repo::mark_fetch_failure(

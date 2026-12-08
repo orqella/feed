@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.9.1
+
+- Propagate a host-wide cooldown when any source receives a rate-limit
+  response: the `Retry-After` window (60 s floor, 1 h cap) is applied to every
+  source on that site, so one 429 does not turn into a burst of retries.
+
 ## 0.9.0
 
 - Add nested source folders. Assign a source in its editor; create, rename,

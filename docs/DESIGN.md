@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.9.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.9.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -599,7 +599,9 @@ UI shows the effective interval and the next run. Independently of that
 per-source interval, the scheduler spaces requests to the same host by 750 ms
 (2 s for manual refresh and backfill) and groups common `www`/mobile prefixes
 into one bucket. Fifty YouTube channels therefore refresh as a polite series
-rather than a burst.
+rather than a burst. A 429 from any source also cools down the whole host for
+the `Retry-After` window (60 s floor, 1 h cap), so sibling sources do not keep
+retrying into the limit.
 
 ## 7. Source adapters
 

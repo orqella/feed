@@ -383,11 +383,42 @@ impl HostLimiter {
             tokio::time::sleep(wait).await;
         }
     }
+
+    /// Extend the next allowed request for a host after a 429. Other sources
+    /// on the same site observe this before their next call.
+    pub async fn cool_down(&self, host: &str, duration: Duration) {
+        if duration.is_zero() {
+            return;
+        }
+        let host = host_key(host);
+        let until = Instant::now() + duration;
+        let mut next = self.next.lock().await;
+        let entry = next.entry(host).or_insert(until);
+        if *entry < until {
+            *entry = until;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cooldown_extends_the_same_host_bucket() {
+        let limiter = HostLimiter::new();
+        limiter
+            .cool_down("www.youtube.com", Duration::from_secs(30))
+            .await;
+        let next = limiter
+            .next
+            .lock()
+            .await
+            .get("youtube.com")
+            .copied()
+            .expect("bucket");
+        assert!(next > Instant::now() + Duration::from_secs(20));
+    }
 
     #[test]
     fn groups_common_host_prefixes() {
