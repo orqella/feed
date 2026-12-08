@@ -16,6 +16,7 @@ pub mod civitai;
 pub mod github;
 pub mod hackernews;
 pub mod huggingface;
+pub mod json_api;
 pub mod lemmy;
 pub mod lobsters;
 pub mod mastodon;
@@ -142,6 +143,7 @@ impl AdapterRegistry {
             Arc::new(hackernews::HackerNewsAdapter),
             Arc::new(lobsters::LobstersAdapter),
             Arc::new(rss::RssAdapter),
+            Arc::new(json_api::JsonApiAdapter),
             Arc::new(civitai::CivitaiAdapter),
             Arc::new(bluesky::BlueskyAdapter),
             Arc::new(mastodon::MastodonAdapter),

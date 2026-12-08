@@ -14,6 +14,7 @@ pub struct ModuleConfig {
     pub recommendations: bool,
     pub load_remote_images: bool,
     pub show_thumbnails: bool,
+    pub auto_read_seconds: u64,
     pub log_level: String,
 }
 
@@ -25,6 +26,7 @@ impl Default for ModuleConfig {
             recommendations: true,
             load_remote_images: false,
             show_thumbnails: true,
+            auto_read_seconds: 5,
             log_level: "info".to_string(),
         }
     }

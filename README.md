@@ -7,11 +7,12 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.7.1.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.8.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
-> GitHub ingest into a local SQLite store. The page has a list/reader, source
-> management, OPML import/export, search, save/read/hide state, a resizable
-> reader pane, thumbnails, and a working overview card. **Channels** add
+> GitHub, and declarative custom JSON APIs ingest into a local SQLite store.
+> The page has a list/reader, source management, OPML/JSON import/export,
+> search, save/read/hide state, a resizable reader pane, thumbnails, and a
+> working overview card. **Channels** add
 > built-in and user-defined views with source membership, labels, tags,
 > keywords, authors, domains, languages, media, and max-age filters, plus live
 > preview counts. **For You is ranked locally** with explainable determinism,
@@ -19,7 +20,9 @@ iframe. There is no Feed account, cloud service, or telemetry.
 > that learns from saves, hides, more/less-like, and dwell. The offline replay
 > harness is built in. **Reader mode**, JSON/OPML import-export, SQLite backups,
 > maintenance controls, and a release workflow are in place. Embeddings remain
-> optional and later. The plan is in
+> optional and later. Thumbnails and article images are fetched by the
+> sidecar through the SSRF-safe client and a local cache, so the browser never
+> contacts image hosts. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -56,7 +59,8 @@ iframe. There is no Feed account, cloud service, or telemetry.
 | --- | --- | --- |
 | Hacker News | Firebase + Algolia | Top/new/best/front page and search |
 | Lobsters | JSON + RSS | Hottest/newest/tag feeds |
-| RSS / Atom / JSON Feed | Any feed URL | OPML import/export; the universal fallback |
+| RSS / Atom / JSON Feed | Any feed URL | OPML import/export; the universal feed fallback |
+| Custom JSON API | Any public JSON endpoint | Declarative field mapping; add API sources without a rebuild |
 | Bluesky | Public AppView | Custom feeds and author feeds; search needs auth |
 | Mastodon | Public + tag timelines | Instance may restrict anonymous previews |
 | Lemmy | API v3 | Community and instance listings; v3 compat in Lemmy 1.0 |
@@ -69,7 +73,9 @@ iframe. There is no Feed account, cloud service, or telemetry.
 | GitHub | Releases/tags/commits Atom | Public repositories only |
 
 The detailed endpoint, auth, quota, and caveat table is
-[`docs/SOURCES.md`](docs/SOURCES.md). Release steps, signing, and the artifact
+[`docs/SOURCES.md`](docs/SOURCES.md). For public JSON APIs, see
+[`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md) for the declarative mapping
+format. Release steps, signing, and the artifact
 matrix are in [`docs/RELEASE.md`](docs/RELEASE.md).
 
 ## Channels
@@ -77,8 +83,14 @@ matrix are in [`docs/RELEASE.md`](docs/RELEASE.md).
 A channel is a saved view, not a folder. The built-ins are:
 
 - **For You** — every enabled source, ranked locally with a 14-day window
+- **Today** — the last 24 hours, ranked locally
 - **All** — every enabled source, chronological
 - **Saved** — items you saved, independent of source health
+
+Hidden items are removed from every channel and can be restored from
+**Sources → Hidden items**. **Mark all read** applies the active channel,
+source, or search filter. The auto-read delay is configurable (default 5s;
+0 disables it).
 
 User channels add source membership (or explicitly all enabled sources) and any
 combination of labels, include or exclude tags/keywords, authors, domains,
@@ -96,10 +108,14 @@ domain affinity, and seen/read penalties. The first 100 positions are
 diversified (2/source, 2/author, 3/domain per 20) with one exploration slot per
 20. The reader explains the top contributions under **Why this?**.
 
-A local logistic layer learns from saves, hides, more/less-like, and decisive
-dwell. Its influence ramps to full over 50 learned interactions, weights decay
-with a 180-day half-life, and **Sources → Reset learned ranking** clears it.
-The model is stored in the same SQLite file; no data leaves the machine.
+A local logistic layer learns a weight for each item feature — source, kind,
+tag, author, domain, language, and whether media is present — from saves,
+hides, more/less-like, and decisive dwell. It also keeps a decaying affinity
+snapshot from opens and dwell. Influence ramps to full over 50 learned
+interactions, weights decay with a 180-day half-life, and
+**Sources → Reset learned ranking** clears the weights and interaction history.
+The model is stored in the same SQLite file; no data leaves the machine and
+there is no text model or embedding involved.
 
 Run the offline replay against the module database:
 
@@ -201,6 +217,9 @@ stopped and shows a clear recovery card.
 # Build a release binary + SHA-256 and print a manifest artifact entry
 ./scripts/package-release.sh
 
+# Run a disposable dev sidecar from a copy of the live database
+./scripts/dev-server.sh --refresh
+
 # Offline ranking replay against the module database
 FEED_DATA_DIR=data backend/bin/feed-server eval
 
@@ -230,16 +249,24 @@ cargo test --manifest-path backend/Cargo.toml
   matters. The sidecar never reads the shell cookie or the sidecar token of any
   other module.
 - All outbound requests go through one client with timeouts, response size
-  caps, redirect checks, and private-address rejection. The sidecar opts out
-  of the default filesystem sandbox because the bwrap profile cannot reach
-  systemd-resolved's `/run/systemd/resolve`; it still only reads its module
-  directory and network. Other first-party modules make the same tradeoff.
+  caps, redirect checks, and private-address rejection. That includes
+  thumbnails and inline article images: they are fetched by the sidecar and
+  served through a same-origin module capability, not loaded by the browser.
+- The sidecar opts out of the default filesystem sandbox because the bwrap
+  profile cannot reach systemd-resolved's `/run/systemd/resolve`. Linux uses
+  bubblewrap, macOS uses sandbox-exec, and Windows currently has no filesystem
+  isolation; enabling the sandbox would therefore not behave identically
+  across platforms. The sidecar only reads its module directory and network.
+  Other first-party modules make the same tradeoff.
 - Feed HTML and Markdown are rendered to sanitized HTML before they reach the
   iframe. Reader mode uses the same allow-list and never stores the fetched
   article.
-- Remote images are off by default; turning them on reveals your IP to the
-  source's image host. The separate "Show feed thumbnails" setting only works
-  when remote images are enabled. Links always open the original page.
+- Remote images are off by default. When enabled, the sidecar fetches them
+  through the safe client and a bounded local cache; the image host still sees
+  your machine's IP, but the browser never contacts it. The separate "Show
+  feed thumbnails" setting only works when remote images are enabled. Known
+  content-warning items show blurred thumbnails. Links always open the
+  original page.
 - No analytics, crash reporting, or recommendation service is contacted. The
   only network traffic is the sources you configure.
 
@@ -247,6 +274,8 @@ cargo test --manifest-path backend/Cargo.toml
 
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, data model, ingestion,
   ranking, API, UI, security, portability, and open questions.
+- [`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md) — add a public JSON API
+  source by configuration.
 - [`docs/SOURCES.md`](docs/SOURCES.md) — per-source API notes and caveats.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — milestones,
   tasks, acceptance criteria, risks, and release packaging.

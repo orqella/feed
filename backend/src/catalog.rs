@@ -124,6 +124,22 @@ fn with_help(mut field: SourceField, help: &'static str) -> SourceField {
     field
 }
 
+fn json_field(key: &'static str, label: &'static str, help: &'static str) -> SourceField {
+    with_help(
+        SourceField {
+            key,
+            label,
+            field_type: "json",
+            required: false,
+            default: None,
+            options: Vec::new(),
+            placeholder: Some("{ \"items\": \"data\", \"title\": \"title\" }"),
+            help: None,
+        },
+        help,
+    )
+}
+
 /// The catalog is the UI's source-form schema. It is also a compact statement
 /// of what the ingestion layer intends to support. `available` flips to true
 /// as each adapter lands.
@@ -196,6 +212,29 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                 text("url", "Feed URL", true),
                 "https://example.com/feed.xml",
             )],
+        },
+        SourceKindMeta {
+            kind: "json",
+            label: "Custom JSON API",
+            description: "Any public JSON endpoint with a configurable field mapping.",
+            auth: "none",
+            available: true,
+            supports_backfill: true,
+            phase: 1,
+            default_interval_seconds: 1800,
+            min_interval_seconds: 600,
+            docs: "https://www.json.org/json-en.html",
+            fields: vec![
+                with_placeholder(
+                    text("url", "API URL", true),
+                    "https://example.com/api/items?limit=30",
+                ),
+                json_field(
+                    "mapping",
+                    "Field mapping",
+                    "Optional JSON mapping: items, id, title, url, published, author, summary, content, content_format, tags, language, media, media_url, media_alt, score, comments, content_warning, next_url. Paths use dots (data.items, user.name) or JSON Pointer (/data/items).",
+                ),
+            ],
         },
         SourceKindMeta {
             kind: "bluesky",

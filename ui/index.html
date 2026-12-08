@@ -70,6 +70,7 @@
         <div class="feed-list-actions">
           <span class="chip" id="feed-mode-chip">Chronological</span>
           <span class="chip" id="feed-unread-count">— unread</span>
+          <button class="button ghost" type="button" id="feed-mark-all-read">Mark all read</button>
           <button class="button ghost feed-mobile-only" type="button" id="feed-menu-toggle">Menu</button>
         </div>
       </header>
@@ -215,6 +216,16 @@
       <div class="feed-manage-section">
         <div class="row spread">
           <div>
+            <p class="eyebrow">Hidden items</p>
+            <p class="small muted">Hidden items are excluded from every channel until restored.</p>
+          </div>
+          <button class="button ghost" type="button" id="feed-hidden-refresh">Refresh</button>
+        </div>
+        <div class="feed-hidden-list" id="feed-hidden-list"></div>
+      </div>
+      <div class="feed-manage-section">
+        <div class="row spread">
+          <div>
             <p class="eyebrow">Export / import</p>
             <p class="small muted">OPML imports RSS subscriptions. JSON exports or restores every source kind and its config.</p>
           </div>
@@ -262,6 +273,23 @@
             Reset learned ranking
           </button>
         </div>
+        <details class="feed-learn-help">
+          <summary>What does the learned ranking use?</summary>
+          <p class="small muted">
+            Strong signals: saves, hides, more/less-like, and dwell of 5 seconds
+            or more. A dwell under 2 seconds is a weak negative; opens also feed
+            a decaying source/kind/tag/author/domain affinity.
+          </p>
+          <p class="small muted">
+            Features: source, source kind, tags, author, domain, language, and
+            whether the item has media. It does not read article text, use an
+            embedding, contact a model service, or learn across people.
+          </p>
+          <p class="small muted">
+            Reset clears both the learned weights and the interaction history.
+            Read/saved/hidden state stays.
+          </p>
+        </details>
       </div>
     </section>
   </div>

@@ -92,6 +92,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .feed-channel {
@@ -128,8 +130,17 @@ button {
 .feed-rail-section {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
   min-height: 0;
   gap: 8px;
+}
+
+/* Never let a long channel list spill into the Sources section. The list
+   scrolls inside its own bounded area instead. */
+.feed-channel-section {
+  flex: 0 0 auto;
+  max-height: 38%;
+  overflow: hidden;
 }
 
 .feed-rail-heading {
@@ -219,6 +230,7 @@ button {
 
 .feed-rail-foot {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 8px;
   margin-top: auto;
@@ -845,6 +857,44 @@ body.feed-resizing {
   background: color-mix(in oklab, var(--red) 5%, transparent);
 }
 
+.feed-hidden-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.feed-hidden-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.feed-hidden-row:last-child {
+  border-bottom: 0;
+}
+
+.feed-hidden-info {
+  min-width: 0;
+}
+
+.feed-hidden-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.feed-hidden-info small {
+  display: block;
+  margin-top: 2px;
+}
+
 .feed-manage-section {
   margin-top: 16px;
   padding-top: 14px;
@@ -1170,6 +1220,11 @@ body.feed-resizing {
   background: var(--bg-soft);
 }
 
+.feed-item-thumb.is-cw {
+  filter: blur(14px);
+  transform: scale(1.06);
+}
+
 @media (max-width: 620px) {
   .feed-item.has-thumb {
     grid-template-columns: 82px minmax(0, 1fr);
@@ -1431,6 +1486,21 @@ body.feed-resizing {
 .feed-rank-box .button {
   padding: 4px 9px;
   font-size: 0.74rem;
+}
+
+.feed-learn-help {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.feed-learn-help summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.feed-learn-help p {
+  margin: 6px 0 0;
 }
 
 .feed-why-learned {

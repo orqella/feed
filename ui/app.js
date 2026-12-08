@@ -35,6 +35,9 @@
     rankStatus: null,
     readerMode: false,
     modalReturnFocus: null,
+    mediaPrefix: null,
+    mediaPrefixExpires: 0,
+    mediaPrefixPromise: null,
   };
 
   const api = (method, path, body) =>
@@ -104,6 +107,56 @@
     }
   };
 
+  const loadMediaPrefix = async (force = false) => {
+    if (!state.meta?.features?.remote_images) return null;
+    if (
+      !force &&
+      state.mediaPrefix &&
+      Date.now() < state.mediaPrefixExpires
+    ) {
+      return state.mediaPrefix;
+    }
+    if (!force && state.mediaPrefixPromise) return state.mediaPrefixPromise;
+    state.mediaPrefixPromise = window.orqella
+      .call("media.capability", { ttl_secs: 21600 })
+      .then((result) => {
+        state.mediaPrefix =
+          typeof result?.prefix === "string" && result.prefix.endsWith("/")
+            ? result.prefix
+            : null;
+        const ttl = Math.max(60, Number(result?.expires_in) || 21600);
+        state.mediaPrefixExpires = Date.now() + (ttl - 120) * 1000;
+        return state.mediaPrefix;
+      })
+      .catch(() => {
+        state.mediaPrefix = null;
+        state.mediaPrefixExpires = 0;
+        return null;
+      })
+      .finally(() => {
+        state.mediaPrefixPromise = null;
+      });
+    return state.mediaPrefixPromise;
+  };
+
+  const mediaUrl = (value) => {
+    if (!state.meta?.features?.remote_images) return null;
+    const safe = safeLink(value);
+    if (!safe || !state.mediaPrefix || Date.now() >= state.mediaPrefixExpires) {
+      return null;
+    }
+    return `${state.mediaPrefix}media?url=${encodeURIComponent(safe)}`;
+  };
+
+  const resolveLink = (value, base) => {
+    if (typeof value !== "string" || !value) return value;
+    try {
+      return base ? new URL(value, base).toString() : value;
+    } catch {
+      return value;
+    }
+  };
+
   const fmtNumber = (value) => {
     const number = Number(value);
     if (!Number.isFinite(number)) return "—";
@@ -167,6 +220,7 @@
     if (channel) return channel.name;
     if (state.channel === "saved") return "Saved";
     if (state.channel === "all") return "All items";
+    if (state.channel === "today") return "Today";
     return "For You";
   };
 
@@ -176,6 +230,7 @@
     if (state.channel === "saved") return "Saved for later";
     if (state.channel === "all") return "Everything";
     if (state.channel === "for-you") return "Your feed";
+    if (state.channel === "today") return "Last 24 hours";
     return "Channel";
   };
 
@@ -206,6 +261,11 @@
   const updateHeader = () => {
     setText("feed-view-title", state.search ? `“${state.search}”` : channelTitle());
     setText("feed-view-eyebrow", channelEyebrow());
+    const markAll = $("feed-mark-all-read");
+    if (markAll) {
+      markAll.hidden =
+        state.channel === "saved" || (Number(state.counts?.unread) || 0) === 0;
+    }
     updateModeChip();
     document.querySelectorAll(".feed-channel").forEach((button) => {
       const active = !state.source && button.dataset.channel === state.channel;
@@ -344,6 +404,7 @@
       ? state.channels
       : [
           { id: "for-you", name: "For You", builtin: true, unread_count: 0 },
+          { id: "today", name: "Today", builtin: true, unread_count: 0 },
           { id: "all", name: "All", builtin: true, unread_count: 0 },
           { id: "saved", name: "Saved", builtin: true, total_count: 0 },
         ];
@@ -562,14 +623,16 @@
       }
       if (foot.childElementCount) body.append(foot);
 
-      const thumbnail = safeLink(item.thumbnail);
-      if (!hasWarning && showThumbnails && thumbnail) {
+      const thumbnail = mediaUrl(item.thumbnail);
+      if (showThumbnails && thumbnail) {
         const thumb = document.createElement("img");
-        thumb.className = "feed-item-thumb";
+        thumb.className = hasWarning ? "feed-item-thumb is-cw" : "feed-item-thumb";
         thumb.src = thumbnail;
         thumb.alt = "";
-        thumb.loading = "lazy";
-        thumb.referrerPolicy = "no-referrer";
+        thumb.loading = index < 8 ? "eager" : "lazy";
+        if (hasWarning) {
+          thumb.title = `Content warning: ${item.content_warning} — thumbnail blurred`;
+        }
         thumb.addEventListener("error", () => {
           thumb.remove();
           button.classList.remove("has-thumb");
@@ -601,6 +664,7 @@
 
   const loadItems = async ({ reset = false, append = false } = {}) => {
     const token = ++state.loadToken;
+    await loadMediaPrefix();
     if (reset) {
       state.openToken += 1;
       state.items = [];
@@ -850,10 +914,11 @@
         surface: "reader",
       }).catch(() => {});
       window.clearTimeout(state.readTimer);
-      if (!detail.state?.read) {
+      const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
+      if (!detail.state?.read && autoReadSeconds > 0) {
         state.readTimer = window.setTimeout(() => {
           if (state.selected?.id === id) markRead(id, true);
-        }, 2000);
+        }, autoReadSeconds * 1000);
       }
       closeRail();
     } catch (error) {
@@ -945,10 +1010,10 @@
     if (read) read.textContent = detail.state?.read ? "Mark unread" : "Mark read";
   };
 
-  const decorateReaderHtml = (host, html) => {
+  const decorateReaderHtml = (host, html, baseHref = null) => {
     host.innerHTML = html;
     host.querySelectorAll("a").forEach((link) => {
-      const href = safeLink(link.getAttribute("href"));
+      const href = safeLink(resolveLink(link.getAttribute("href"), baseHref));
       if (!href) {
         link.removeAttribute("href");
         return;
@@ -958,7 +1023,7 @@
       link.rel = "noopener noreferrer nofollow";
     });
     host.querySelectorAll("img").forEach((image) => {
-      const src = safeLink(image.getAttribute("src"));
+      const src = mediaUrl(resolveLink(image.getAttribute("src"), baseHref));
       if (!src) {
         image.remove();
         return;
@@ -966,7 +1031,7 @@
       image.src = src;
       image.removeAttribute("srcset");
       image.loading = "lazy";
-      image.referrerPolicy = "no-referrer";
+      image.addEventListener("error", () => image.remove(), { once: true });
     });
     host.querySelectorAll("source").forEach((source) => source.removeAttribute("srcset"));
     if (!state.meta?.features?.remote_images) {
@@ -993,7 +1058,7 @@
     state.readerMode = true;
     content.replaceChildren();
     if (article.content_html) {
-      decorateReaderHtml(content, article.content_html);
+      decorateReaderHtml(content, article.content_html, article.url);
     } else {
       const body = document.createElement("p");
       body.className = "feed-reader-placeholder";
@@ -1083,7 +1148,7 @@
     if (!content) return;
     content.replaceChildren();
     if (detail.content_html) {
-      decorateReaderHtml(content, detail.content_html);
+      decorateReaderHtml(content, detail.content_html, detail.url);
     } else if (detail.content_text) {
       const pre = document.createElement("p");
       pre.className = "feed-reader-placeholder";
@@ -1115,13 +1180,12 @@
         mediaHost.append(note);
       } else {
         media.forEach((entry) => {
-          const src = safeLink(entry.url);
+          const src = mediaUrl(entry.url);
           if (!src) return;
           const image = document.createElement("img");
           image.src = src;
           image.alt = entry.alt || "";
           image.loading = "lazy";
-          image.referrerPolicy = "no-referrer";
           if (entry.width) image.width = entry.width;
           if (entry.height) image.height = entry.height;
           mediaHost.append(image);
@@ -1237,6 +1301,39 @@
     }
   };
 
+  const markAllRead = async () => {
+    const unread = Number(state.counts?.unread) || 0;
+    if (!unread) {
+      showToast("No unread items in this view");
+      return;
+    }
+    const scope = state.search ? "this search" : channelTitle();
+    if (
+      !window.confirm(
+        `Mark ${fmtNumber(unread)} unread item${unread === 1 ? "" : "s"} in ${scope} as read?`
+      )
+    ) {
+      return;
+    }
+    try {
+      const result = await api("POST", "/api/v1/items/read-all", {
+        channel: state.channel,
+        source: state.source || undefined,
+        q: state.search || undefined,
+      });
+      if (state.selected) closeReader();
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      showToast(`Marked ${fmtNumber(result?.marked ?? 0)} read`);
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
   const populateKindSelect = () => {
     const select = $("feed-source-kind");
     if (!select || !state.meta) return;
@@ -1323,6 +1420,16 @@
         input = document.createElement("input");
         input.type = "checkbox";
         input.checked = Boolean(value ?? field.default);
+      } else if (field.type === "json") {
+        input = document.createElement("textarea");
+        input.rows = 7;
+        input.className = "mono";
+        input.value =
+          value === undefined || value === null
+            ? ""
+            : typeof value === "string"
+              ? value
+              : JSON.stringify(value, null, 2);
       } else {
         input = document.createElement("input");
         input.type = field.type === "number" ? "number" : "text";
@@ -1334,6 +1441,7 @@
       }
       input.dataset.feedField = field.key;
       input.dataset.feedType = field.type;
+      input.dataset.feedLabel = field.label;
       if (field.required) input.required = true;
       if (field.placeholder) input.placeholder = field.placeholder;
       label.append(input);
@@ -1360,6 +1468,15 @@
         config[key] = Boolean(input.checked);
       } else if (type === "number") {
         if (input.value !== "") config[key] = Number(input.value);
+      } else if (type === "json") {
+        const raw = String(input.value || "").trim();
+        if (raw) {
+          try {
+            config[key] = JSON.parse(raw);
+          } catch {
+            throw new Error(`${input.dataset.feedLabel || key} is not valid JSON`);
+          }
+        }
       } else if (String(input.value).trim() !== "") {
         config[key] = String(input.value).trim();
       }
@@ -1416,7 +1533,9 @@
       status.dataset.tone = "";
     }
     modal.hidden = false;
-    const first = modal.querySelector("input:not([type=hidden]), select:not([disabled])");
+    const first = modal.querySelector(
+      "input:not([type=hidden]), select:not([disabled]), textarea:not([disabled])"
+    );
     first?.focus();
   };
 
@@ -1438,7 +1557,17 @@
       ? state.sources.find((source) => source.id === state.editSourceId)?.kind
       : $("feed-source-kind")?.value;
     if (!kind) return;
-    const config = collectSourceConfig();
+    const status = $("feed-source-status");
+    let config;
+    try {
+      config = collectSourceConfig();
+    } catch (error) {
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
     const name = $("feed-source-name")?.value.trim();
     const intervalMinutes = Number($("feed-source-interval")?.value || 0);
     const labels = String($("feed-source-labels")?.value || "")
@@ -1446,7 +1575,6 @@
       .map((value) => value.trim())
       .filter(Boolean);
     const enabled = Boolean($("feed-source-enabled")?.checked);
-    const status = $("feed-source-status");
     const body = {
       kind,
       config,
@@ -1654,6 +1782,78 @@
     );
   };
 
+  const renderHiddenItems = (items) => {
+    const list = $("feed-hidden-list");
+    if (!list) return;
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted";
+      empty.textContent = "No hidden items.";
+      list.replaceChildren(empty);
+      return;
+    }
+    list.replaceChildren(
+      ...items.map((item) => {
+        const row = document.createElement("div");
+        row.className = "feed-hidden-row";
+        const info = document.createElement("div");
+        info.className = "feed-hidden-info";
+        const title = document.createElement("div");
+        title.className = "feed-hidden-title";
+        title.textContent = item.title;
+        const meta = document.createElement("small");
+        meta.className = "muted";
+        meta.textContent = `${item.source_name}${
+          item.published_at ? ` · ${fmtRelative(item.published_at)}` : ""
+        }`;
+        info.append(title, meta);
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.className = "button ghost";
+        restore.textContent = "Restore";
+        restore.addEventListener("click", async () => {
+          restore.disabled = true;
+          try {
+            await api("POST", `/api/v1/items/${encodeURIComponent(item.id)}/state`, {
+              hidden: false,
+            });
+            await Promise.all([
+              loadHiddenItems(),
+              loadSources(),
+              loadChannels(),
+              loadItems({ reset: true }),
+              loadStatus(),
+            ]);
+            showToast("Item restored");
+          } catch (error) {
+            restore.disabled = false;
+            showToast(errorMessage(error), "bad");
+          }
+        });
+        row.append(info, restore);
+        return row;
+      })
+    );
+  };
+
+  const loadHiddenItems = async () => {
+    const list = $("feed-hidden-list");
+    if (list) {
+      list.replaceChildren();
+      const loading = document.createElement("p");
+      loading.className = "small muted";
+      loading.textContent = "Loading hidden items…";
+      list.append(loading);
+    }
+    try {
+      const payload = await api("GET", "/api/v1/items/hidden?limit=100");
+      renderHiddenItems(Array.isArray(payload?.items) ? payload.items : []);
+    } catch (error) {
+      renderHiddenItems([]);
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
   const openManage = () => {
     rememberModalFocus();
     renderManageSources();
@@ -1661,6 +1861,7 @@
     renderRankStatus();
     updateMaintenanceDescription();
     loadRankStatus();
+    loadHiddenItems();
     const modal = $("feed-manage-modal");
     if (modal) {
       modal.hidden = false;
@@ -2161,6 +2362,8 @@
     });
     $("feed-refresh")?.addEventListener("click", refreshAll);
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
+    $("feed-mark-all-read")?.addEventListener("click", markAllRead);
+    $("feed-hidden-refresh")?.addEventListener("click", loadHiddenItems);
     $("feed-rank-reset")?.addEventListener("click", resetRank);
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
@@ -2388,7 +2591,7 @@
     wireEvents();
     try {
       await loadMeta();
-      await loadReaderWidth();
+      await Promise.all([loadMediaPrefix(), loadReaderWidth()]);
       await Promise.all([loadSources(), loadStatus()]);
       await loadChannels();
       await loadRankStatus();

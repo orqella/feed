@@ -149,13 +149,13 @@ This is the first version worth using daily.
 - Add HN top, Lobsters hottest, and three RSS feeds in under two minutes.
 - A manual refresh returns new items; a scheduled refresh runs unattended.
 - 500+ items load in under 2 seconds; no duplicate `(source, external_id)`
-  rows; restart preserves state. **Live smoke test: 21 sources, 700+ items,
+  rows; restart preserves state. **Live smoke test: 23 sources, 1.4k+ items,
   zero source errors after a concurrent refresh burst; channel filters and
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **63 tests pass
-  as of the M5 robustness pass.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **70 tests pass
+  as of the 0.8.0 media/source pass.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -342,7 +342,7 @@ This is the first version worth using daily.
   code-signing caveats still need a release run.
 - Backup integrity and restore were verified on the live store (SQLite
   `integrity_check`, 21 sources, read/saved state preserved).
-- Upgrade from the earlier v0.2.x/v0.3.x store has already run through schema 2
+- Upgrade from the earlier v0.2.x/v0.3.x store has already run through schema 3
   and preserved sources/items/state; keep the pre-migration copy ritual.
 - `orqella module check .`, clippy, fmt, and tests pass.
 - No telemetry, no unconfigured network calls, no secrets in logs.
@@ -433,3 +433,13 @@ If the goal is a usable private reader quickly:
 - `orqella module check .`, fmt, clippy, tests, and a clean-machine install
   pass.
 - The docs match the code; the source catalog is current.
+
+
+## 0.8.0 follow-ups
+
+- [x] SSRF-safe image proxy with bounded SQLite media cache.
+- [x] NSFW/content-warning thumbnail blur and Civitai warning.
+- [x] Today channel, mark-all-read, hidden-items manager, configurable
+  auto-read delay.
+- [x] Declarative custom JSON API source kind and mapping docs.
+- [x] Separate dev-database script; live data untouched by smoke tests.

@@ -90,8 +90,10 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("could not bind 127.0.0.1:{}", settings.port))?;
 
-    tokio::spawn(ingestor.clone().run_scheduler());
-    tokio::spawn(ingestor.run_maintenance());
+    if std::env::var("FEED_DISABLE_SCHEDULER").as_deref() != Ok("1") {
+        tokio::spawn(ingestor.clone().run_scheduler());
+        tokio::spawn(ingestor.run_maintenance());
+    }
 
     tracing::info!(port = settings.port, "feed-server listening on loopback");
 

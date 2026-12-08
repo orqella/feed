@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -15,9 +16,11 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
+use url::Url;
 
 use crate::{
     adapters::{AdapterError, AdapterRegistry},
@@ -53,6 +56,7 @@ pub struct AppState {
     pub ingestor: Arc<Ingestor>,
     pub fts_enabled: bool,
     reader_client: SafeClient,
+    media_client: SafeClient,
     channel_counts: Arc<Mutex<HashMap<String, (Instant, Counts)>>>,
     rank_cache: RankCache,
     learning_lock: Arc<Mutex<()>>,
@@ -82,6 +86,10 @@ impl AppState {
                 "Feed/{} (+https://orqella.io; Orqella module)",
                 env!("CARGO_PKG_VERSION")
             )),
+            media_client: SafeClient::new(format!(
+                "Feed/{} (+https://orqella.io; Orqella module)",
+                env!("CARGO_PKG_VERSION")
+            )),
             channel_counts: Arc::new(Mutex::new(HashMap::new())),
             rank_cache: Arc::new(Mutex::new(HashMap::new())),
             learning_lock: Arc::new(Mutex::new(())),
@@ -96,9 +104,12 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/media", get(media_proxy))
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/status", get(status))
         .route("/api/v1/items", get(list_items))
+        .route("/api/v1/items/read-all", post(mark_all_read))
+        .route("/api/v1/items/hidden", get(list_hidden_items))
         .route("/api/v1/items/{id}", get(get_item))
         .route("/api/v1/items/{id}/why", get(get_item_why))
         .route("/api/v1/items/{id}/reader", post(get_item_reader))
@@ -195,6 +206,7 @@ struct Features {
     reader_mode: bool,
     remote_images: bool,
     thumbnails: bool,
+    auto_read_seconds: u64,
 }
 
 #[derive(Serialize)]
@@ -217,7 +229,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
         source_presets: catalog::presets(),
-        builtin_channels: vec!["for-you", "all", "saved"],
+        builtin_channels: vec!["for-you", "today", "all", "saved"],
         features: Features {
             ingestion: true,
             recommendations: state.config.recommendations,
@@ -228,6 +240,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             reader_mode: true,
             remote_images: state.config.load_remote_images,
             thumbnails: state.config.show_thumbnails && state.config.load_remote_images,
+            auto_read_seconds: state.config.auto_read_seconds.clamp(0, 30),
         },
     })
 }
@@ -565,6 +578,7 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
     let mut views = Vec::new();
     for (id, name, base_sort) in [
         ("for-you", "For You", "new"),
+        ("today", "Today", "new"),
         ("all", "All", "new"),
         ("saved", "Saved", "saved"),
     ] {
@@ -573,6 +587,10 @@ async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
         if id == "for-you" && state.config.recommendations {
             sort = "recommended".to_string();
             filter = Some(for_you_filter());
+        }
+        if id == "today" && state.config.recommendations {
+            sort = "recommended".to_string();
+            filter = Some(today_filter());
         }
         let query = repo::ItemQuery {
             channel: id.to_string(),
@@ -1023,6 +1041,13 @@ fn for_you_filter() -> ChannelFilter {
     }
 }
 
+fn today_filter() -> ChannelFilter {
+    ChannelFilter {
+        max_age_hours: Some(24),
+        ..ChannelFilter::default()
+    }
+}
+
 struct ChannelQuerySpec {
     query: repo::ItemQuery,
     ranked: bool,
@@ -1063,7 +1088,7 @@ async fn resolve_channel_query(
     let simple_counts =
         source.is_none() && q.as_deref().unwrap_or("").trim().is_empty() && state_name == "all";
 
-    if !matches!(channel_id.as_str(), "all" | "for-you" | "saved") {
+    if !matches!(channel_id.as_str(), "all" | "for-you" | "today" | "saved") {
         let row = repo::get_channel(&state.pool, &channel_id)
             .await
             .map_err(|error| ApiError::internal("channel_unavailable", error))?
@@ -1089,6 +1114,12 @@ async fn resolve_channel_query(
         sort = "recommended".to_string();
         filter = Some(for_you_filter());
         rankable = true;
+    } else if channel_id == "today" {
+        filter = Some(today_filter());
+        if state.config.recommendations {
+            sort = "recommended".to_string();
+            rankable = true;
+        }
     }
     if simple_counts && count_key.is_none() {
         count_key = Some(format!("builtin:{channel_id}"));
@@ -1433,6 +1464,191 @@ async fn list_items(
         .map_err(|error| ApiError::internal("items_unavailable", error))?;
     Ok(Json(response))
 }
+
+#[derive(Debug, Deserialize)]
+struct MarkAllReadRequest {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn mark_all_read(
+    State(state): State<AppState>,
+    Json(body): Json<MarkAllReadRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let channel_id = body.channel.unwrap_or_else(|| "all".to_string());
+    let spec = resolve_channel_query(
+        &state,
+        ChannelQueryInput {
+            channel_id,
+            state_name: "unread".to_string(),
+            sort: "new".to_string(),
+            source: body.source,
+            q: body.q,
+            cursor: None,
+            limit: 1,
+        },
+    )
+    .await?;
+    let marked = repo::mark_items_read(&state.pool, &spec.query, state.fts_enabled)
+        .await
+        .map_err(|error| ApiError::internal("mark_read_failed", error))?;
+    Ok(Json(json!({ "marked": marked })))
+}
+
+#[derive(Debug, Deserialize)]
+struct HiddenParams {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_hidden_items(
+    State(state): State<AppState>,
+    Query(params): Query<HiddenParams>,
+) -> Result<Json<Value>, ApiError> {
+    let items = repo::list_hidden_items(&state.pool, params.limit.unwrap_or(100))
+        .await
+        .map_err(|error| ApiError::internal("hidden_unavailable", error))?;
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+struct MediaParams {
+    url: Option<String>,
+}
+
+const MAX_MEDIA_BYTES: usize = 2 * 1024 * 1024;
+
+async fn media_proxy(
+    State(state): State<AppState>,
+    Query(params): Query<MediaParams>,
+) -> Result<Response, ApiError> {
+    let raw = params.url.unwrap_or_default();
+    let parsed = Url::parse(raw.trim())
+        .map_err(|_| ApiError::bad_request("media_url_invalid", "That media URL is not valid."))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(ApiError::bad_request(
+            "media_url_invalid",
+            "Only public http(s) image URLs are supported.",
+        ));
+    }
+    let url = parsed.to_string();
+    let hash = hex_sha256(&url);
+    if let Some((content_type, bytes)) = repo::get_cached_media(&state.pool, &hash)
+        .await
+        .map_err(|error| ApiError::internal("media_cache_unavailable", error))?
+    {
+        return Ok(media_response(content_type, bytes));
+    }
+
+    let response = state
+        .media_client
+        .get(
+            &url,
+            &[(
+                "Accept",
+                "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.1",
+            )],
+            MAX_MEDIA_BYTES,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::http_client::HttpError::TooLarge => ApiError::bad_request(
+                "media_too_large",
+                "That image exceeds the 2 MB media limit.",
+            ),
+            crate::http_client::HttpError::BlockedAddress(_) => {
+                ApiError::bad_request("media_blocked", "That image host is not allowed.")
+            }
+            other => ApiError::bad_request(
+                "media_unavailable",
+                format!("Could not fetch the image: {other}"),
+            ),
+        })?;
+    if !response.is_success() {
+        return Err(ApiError::bad_request(
+            "media_unavailable",
+            "The image host did not return a successful response.",
+        ));
+    }
+    let declared = response
+        .content_type
+        .as_deref()
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let content_type = sniff_image_type(&response.body)
+        .or_else(|| {
+            (!declared.is_empty() && declared.starts_with("image/") && declared != "image/svg+xml")
+                .then_some(declared)
+        })
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "media_unsupported",
+                "That URL did not return a supported image.",
+            )
+        })?;
+    repo::store_cached_media(&state.pool, &hash, &url, &content_type, &response.body)
+        .await
+        .map_err(|error| ApiError::internal("media_cache_failed", error))?;
+    Ok(media_response(content_type, response.body))
+}
+
+fn hex_sha256(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sniff_image_type(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg".to_string());
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png".to_string());
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif".to_string());
+    }
+    if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp".to_string());
+    }
+    if bytes.len() > 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some("image/avif".to_string());
+    }
+    None
+}
+
+fn media_response(content_type: String, bytes: Vec<u8>) -> Response {
+    let mut response = Response::new(Body::from(bytes));
+    if let Ok(value) = header::HeaderValue::from_str(&content_type) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, max-age=86400"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 async fn get_item(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1973,7 +2189,12 @@ async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     )
     .await
     .map_err(|error| ApiError::internal("prune_failed", error))?;
-    Ok(Json(json!({ "removed": removed })))
+    let media_removed = repo::prune_media_cache(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("prune_failed", error))?;
+    Ok(Json(
+        json!({ "removed": removed, "media_removed": media_removed }),
+    ))
 }
 
 fn clean_source_name(raw: String) -> Option<String> {
@@ -2303,7 +2524,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let channels: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(channels["channels"].as_array().unwrap().len(), 4);
+        assert_eq!(channels["channels"].as_array().unwrap().len(), 5);
 
         let (name, value) = token_header();
         let preview_payload = serde_json::json!({
@@ -2531,6 +2752,62 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["sources"][0]["name"], "Imported");
     }
+    #[tokio::test]
+    async fn today_channel_resolves_as_a_builtin_view() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items?channel=today&state=all")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json["items"].as_array().is_some());
+    }
+
+    #[tokio::test]
+    async fn media_proxy_rejects_non_http_and_credentialed_urls() {
+        let app = router(test_state().await);
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "http://user:pass@example.com/image.png",
+        ] {
+            let (name, value) = token_header();
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/media?url={}", urlencoding(url)))
+                        .header(name, value)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{url}");
+        }
+    }
+
+    fn urlencoding(value: &str) -> String {
+        value
+            .replace('%', "%25")
+            .replace(':', "%3A")
+            .replace('/', "%2F")
+            .replace('?', "%3F")
+            .replace('&', "%26")
+            .replace('=', "%3D")
+            .replace('@', "%40")
+            .replace('#', "%23")
+    }
+
     #[test]
     fn backup_retention_preserves_manual_files_and_the_current_backup() {
         let directory =

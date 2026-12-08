@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.7.1;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.8.0;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
@@ -32,6 +32,7 @@ later sections keep the research notes and any deliberate follow-ups.
 | `hackernews` | HN list or search | `hacker-news.firebaseio.com/v0/...` + Algolia | none | 5 min | 1 |
 | `lobsters` | Hottest/newest/tag | `lobste.rs/*.json` | none | 10 min | 1 |
 | `rss` | One RSS/Atom/JSON Feed URL | any feed URL | none | 30 min | 1 |
+| `json` | One public JSON API + field mapping | any JSON endpoint | none | 30 min | 1 |
 | `bluesky` | Custom feed or author feed | `public.api.bsky.app/xrpc/...` | none | 10 min | 2 |
 | `mastodon` | Instance + tag/public/trends | `/api/v1/timelines/...` | none* | 15 min | 2 |
 | `lemmy` | Instance + community | `/api/v3/post/list` | none | 15 min | 2 |
@@ -728,3 +729,9 @@ Each adapter should link to its source's terms in the add-source form and in
 - YouTube: channel RSS is undocumented; keep the adapter optional.
 - RSS: respect the publisher's copyright; store excerpts, link to the original,
   and do not bypass paywalls.
+
+
+## Custom JSON APIs
+
+For public JSON endpoints without OAuth, use the declarative `json` source
+kind described in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).

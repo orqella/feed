@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.7.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -50,7 +50,7 @@ The product has three layers:
 
 The first usable version covered Hacker News, Lobsters, Civitai, and generic
 RSS. The federated, research, and gaming adapters followed once storage,
-scheduling, and the reader were stable; all thirteen source kinds are now
+scheduling, and the reader were stable; all fourteen source kinds are now
 implemented. Channels, a deterministic ranker, and a local online learning layer are in
 place; release packaging and polish are the remaining major phase.
 
@@ -92,6 +92,7 @@ Examples:
 | `lobsters` | hottest, newest, or a tag |
 | `civitai` | a trending model query (site, sort, period, type, query, tag, NSFW) |
 | `rss` | one feed URL (RSS, Atom, or JSON Feed) |
+| `json` | one public JSON endpoint plus a declarative field mapping |
 | `bluesky` | a custom feed AT-URI, or one author's feed |
 | `mastodon` | an instance plus a hashtag, public timeline, or trends |
 | `lemmy` | an instance plus a community (or an instance-wide listing) |
@@ -477,8 +478,11 @@ All egress uses one `SafeClient` wrapper around reqwest:
   address for the request to prevent DNS rebinding.
 - Manual redirects (max 5), re-checking every hop with the same rules.
 - Connect timeout 10s, total timeout 30s, response cap 10 MB (2 MB for JSON
-  APIs, configurable per adapter), `Content-Encoding` support. Reader mode
-  reads the first 2 MB and marks the article truncated rather than failing.
+  APIs and media, configurable per adapter), `Content-Encoding` support. Reader
+  mode reads the first 2 MB and marks the article truncated rather than failing.
+  Image bytes are cached in SQLite (256 MB / 5,000 rows, 90-day idle prune) and
+  served to the page through the module-scoped media capability, never by
+  browser-direct requests.
 - A descriptive User-Agent with the module version and a project URL; no
   secrets.
 - No automatic retries for non-idempotent requests. Feed/API reads are
@@ -557,6 +561,7 @@ known items and stops.
 | Hacker News | 5 min | Cap item lookups per run; Algolia for lists |
 | Lobsters | 10 min | One request per configured feed |
 | RSS | 30 min | Conditional GET; honor `Retry-After` |
+| Custom JSON | 30 min | Declarative mapping; conditional GET; 10 MB cap |
 | Bluesky | 10 min | Public AppView per-IP limits; conservative |
 | Mastodon | 15 min | 300 requests / 5 min per IP; honor headers |
 | Lemmy | 15 min | Per-instance; one community per source |
@@ -576,14 +581,16 @@ UI shows the effective interval and the next run.
 The per-source endpoint details, auth requirements, quotas, and caveats are in
 [`SOURCES.md`](SOURCES.md). The implemented groups are:
 
-1. `hackernews`, `lobsters`, `rss`, `civitai` (core reader)
+1. `hackernews`, `lobsters`, `rss`, `json`, `civitai` (core reader)
 2. `bluesky`, `mastodon`, `lemmy`, `piefed` (federated/social)
 3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
 4. `opml` import/export (not an ingestion adapter; a source-management tool)
 
-Each adapter is a separate module with its own config struct, fixture tests,
-and rate-limit declaration. A new source kind must not add fields to the
-`sources` table; it belongs in `config_json` and the catalog.
+Each specialized adapter is a separate module with its own config struct,
+fixture tests, and rate-limit declaration. The `json` kind is the general
+declarative path for public GET APIs; its mapping format is documented in
+[`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). A new source kind must not add fields
+to the `sources` table; it belongs in `config_json` and the catalog.
 
 ## 8. Ranking
 
@@ -740,12 +747,15 @@ Responses are JSON; errors use:
 | GET | `/api/v1/meta` | Version, features, source-kind catalog, presets |
 | GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
 | GET | `/api/v1/items` | Paginated items; filters and sort |
+| POST | `/api/v1/items/read-all` | Mark the active channel/source/search unread items read |
+| GET | `/api/v1/items/hidden` | Hidden items for the restore manager |
 | GET | `/api/v1/items/:id` | Full item, sanitized content, group members |
 | POST | `/api/v1/items/:id/state` | Set read/saved/hidden |
 | POST | `/api/v1/items/:id/interactions` | Record open/dwell/save/hide/more/less |
 | POST | `/api/v1/impressions` | Batch seen counts for a rendered page |
 | GET | `/api/v1/items/:id/why` | Feature contributions for the current rank |
 | POST | `/api/v1/items/:id/reader` | Opt-in safe article extraction |
+| GET | `/media?url=...` | SSRF-safe, cached image bytes for the module media capability |
 | GET | `/api/v1/search` | FTS search with the same filters |
 | GET | `/api/v1/sources` | List sources with health |
 | POST | `/api/v1/sources` | Create a source from kind + config |
@@ -772,7 +782,7 @@ Responses are JSON; errors use:
 
 `GET /api/v1/items` parameters:
 
-- `channel` — built-in id (`all`, `for-you`, `saved`) or a channel UUID.
+- `channel` — built-in id (`all`, `for-you`, `today`, `saved`) or a channel UUID.
 - `source` — source UUID (repeatable or comma-separated).
 - `sort` — `recommended`, `new`, `top`. For You defaults to `recommended`
   when the recommendations setting is on.
@@ -858,14 +868,16 @@ Desktop:
 └──────────────┴──────────────────────────────┴───────────────────────────┘
 ```
 
-Mobile: one column. Channels are a horizontal strip or a sheet; the list is
-primary; the reader opens as a full-screen sheet. The overview card uses the
-same API and shows the top three unread For You items plus counts.
+Mobile: one column. The navigation rail is a full-height sheet; Channels and
+Sources each scroll inside their own bounded area so a long channel list cannot
+overlap the source list. The list is primary; the reader opens as a full-screen
+sheet. The overview card uses the same API and shows the top three unread For
+You items plus counts.
 
 ### 10.2 Interactions
 
-- Click/Enter opens the reader and marks read after a 2s dwell (or immediately
-  with `m`).
+- Click/Enter opens the reader and marks read after the configured delay
+  (default 5s; 0 disables automatic marking). `m` toggles read immediately.
 - `j`/`k` move, `o`/Enter open, `s` save, `m` toggle read, `h` hide,
   `r` refresh, `/` search, `Esc` close.
 - Save, hide, "more like this", and "less like this" update local state
@@ -885,15 +897,19 @@ same API and shows the top three unread For You items plus counts.
 - The AI/About panel explains reader mode, remote images, backups, and the
   absence of telemetry.
 - A content warning is stored separately from the body and rendered as a
-  collapsed disclosure; snippets, thumbnails, and reader media stay inside the
-  disclosure until the user opens it.
+  collapsed disclosure; snippets and reader media stay inside the disclosure.
+  List thumbnails for warned items are shown blurred, and NSFW Civitai models
+  carry a warning even when the source is configured to include them.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
   persisted in module storage. The source manager and source form scroll
   independently of their headers.
 - The list can show thumbnails from item media when both "Load images from
-  source sites" and "Show feed thumbnails" are enabled. Thumbnails use
-  `loading="lazy"` and `referrerpolicy="no-referrer"`. Media URLs pointing at
-  loopback, private, link-local, or `.local`/`.internal` hosts are dropped.
+  source sites" and "Show feed thumbnails" are enabled. The sidecar fetches
+  them through the safe client and a bounded SQLite media cache, then the
+  module page loads them through Orqella's same-origin `media.capability`
+  route. The browser never contacts the image host. The first visible
+  thumbnails load eagerly; later ones are lazy. Media URLs pointing at loopback,
+  private, link-local, or `.local`/`.internal` hosts are dropped.
 - Feed bodies are rendered as sanitized HTML. HTML summaries are preferred;
   text-only bodies are parsed as Markdown before sanitization, so `**` and
   reference links do not leak into the reader or list snippets.
@@ -903,7 +919,8 @@ same API and shows the top three unread For You items plus counts.
 
 - Add source: a modal with a kind picker, presets, and the fields from
   `/api/v1/meta`. The form validates locally for required fields, then calls
-  `sources/test` before saving. The user can save anyway if the test fails
+  `sources/test` before saving. The **Custom JSON API** kind exposes a JSON
+  field-mapping editor; see [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The user can save anyway if the test fails
   (with the error shown), because instances can be temporarily down.
 - Edit source: same form; changing the interval or config resets backoff.
 - Source health: last success, last error, next fetch, item count, a manual
@@ -920,6 +937,10 @@ same API and shows the top three unread For You items plus counts.
 - A live preview count ("42 unread") is computed before saving. With the
   all-sources toggle off and no sources checked, the preview is zero and the
   saved channel stays empty.
+- Built-in **Today** is the last 24 hours with the recommended sort.
+- **Mark all read** applies the active channel, source, or search filter after
+  confirmation.
+- Hidden items can be listed and restored from **Sources → Hidden items**.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.
@@ -1024,9 +1045,15 @@ M1 sets `sandbox = false` because the daemon's default bwrap profile does not
 bind `/run/systemd/resolve`; on hosts using systemd-resolved, `/etc/resolv.conf`
 points there and DNS resolution fails inside the sandbox (observed during M1
 smoke testing). The sidecar still reads only its module directory and does not
-request host `read_paths`. Revisit this when the daemon exposes a
-resolver-friendly sandbox profile; do not treat unsandboxed as the long-term
-security goal.
+request host `read_paths`.
+
+The platforms do not currently offer equivalent sandboxing: Linux uses
+bubblewrap, macOS uses sandbox-exec, and Windows uses a Job Object for lifecycle
+and memory limits but no filesystem isolation. Enabling `sandbox = true` would
+therefore change behavior by platform and would not meet the
+same-capabilities-everywhere requirement. Keep the module unsandboxed and
+document the trust decision until Orqella has a cross-platform filesystem
+boundary; do not treat unsandboxed as the long-term security goal.
 
 ### 12.3 Health and logs
 

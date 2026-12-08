@@ -2,6 +2,20 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.0
+
+- Proxy thumbnails and article images through the sidecar's SSRF-safe client
+  and a bounded SQLite media cache; the browser no longer contacts image hosts.
+- Blur thumbnails for known content warnings and mark NSFW Civitai models.
+- Add a **Today** channel, **Mark all read**, a hidden-items manager, and a
+  configurable auto-read delay.
+- Add a declarative **Custom JSON API** source kind with field mapping, so new
+  public JSON sources can be added by configuration instead of a rebuild.
+- Keep a separate development database script for smoke tests; the live
+  database is copied, never modified.
+- Start from a clean learned ranking and explain the learning signals in the
+  UI/docs.
+
 ## 0.7.1
 
 - Fix stale For You/list counts after refresh, read, save, or hide

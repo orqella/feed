@@ -280,6 +280,18 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
     let score = stats
         .and_then(|stats| stats.downloads.or(stats.thumbs_up))
         .map(|value| value as f64);
+    let has_nsfw_media = include_nsfw
+        && version
+            .images
+            .iter()
+            .any(|image| image.nsfw_level > 1 || image.minor || image.poi);
+    let content_warning = if model.nsfw {
+        Some("NSFW model".to_string())
+    } else if has_nsfw_media {
+        Some("NSFW media".to_string())
+    } else {
+        None
+    };
 
     Some(NormalizedItem {
         external_id: model.id.to_string(),
@@ -292,7 +304,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
         author_url,
         published_at,
         summary_html: Some(model.description),
-        content_warning: None,
+        content_warning,
         content_html: None,
         content_text: None,
         language: None,
@@ -381,5 +393,37 @@ mod tests {
         assert_eq!(mapped.media[0].url, "https://example.com/safe.jpg");
         assert_eq!(mapped.score, Some(123.0));
         assert!(mapped.tags.contains(&"SDXL".to_string()));
+    }
+
+    #[test]
+    fn marks_included_nsfw_models_with_a_content_warning() {
+        let model = CivitaiModel {
+            id: 12,
+            name: "NSFW model".to_string(),
+            description: String::new(),
+            kind: "LORA".to_string(),
+            nsfw: true,
+            tags: Vec::new(),
+            creator: None,
+            stats: None,
+            versions: vec![CivitaiVersion {
+                id: 13,
+                name: "v1".to_string(),
+                published_at: None,
+                base_model: None,
+                images: vec![CivitaiImage {
+                    url: "https://example.com/nsfw.jpg".to_string(),
+                    nsfw_level: 4,
+                    width: None,
+                    height: None,
+                    minor: false,
+                    poi: false,
+                }],
+                stats: None,
+            }],
+        };
+        let mapped = map_model(model, "civitai.red", true).expect("nsfw model maps");
+        assert_eq!(mapped.content_warning.as_deref(), Some("NSFW model"));
+        assert_eq!(mapped.media.len(), 1);
     }
 }

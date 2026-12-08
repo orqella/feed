@@ -1833,6 +1833,152 @@ pub async fn record_impressions(
     Ok(())
 }
 
+const MEDIA_CACHE_MAX_BYTES: i64 = 256 * 1024 * 1024;
+const MEDIA_CACHE_MAX_ROWS: i64 = 5_000;
+
+pub async fn get_cached_media(
+    pool: &SqlitePool,
+    url_hash: &str,
+) -> sqlx::Result<Option<(String, Vec<u8>)>> {
+    let row = sqlx::query("SELECT content_type, bytes FROM media_cache WHERE url_hash = ?")
+        .bind(url_hash)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let content_type: String = row.try_get("content_type")?;
+    let bytes: Vec<u8> = row.try_get("bytes")?;
+    let _ = sqlx::query("UPDATE media_cache SET last_used_at = ? WHERE url_hash = ?")
+        .bind(now_rfc3339())
+        .bind(url_hash)
+        .execute(pool)
+        .await;
+    Ok(Some((content_type, bytes)))
+}
+
+pub async fn store_cached_media(
+    pool: &SqlitePool,
+    url_hash: &str,
+    url: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "INSERT INTO media_cache
+         (url_hash, url, content_type, bytes, size_bytes, fetched_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(url_hash) DO UPDATE SET content_type = excluded.content_type,
+         bytes = excluded.bytes, size_bytes = excluded.size_bytes,
+         fetched_at = excluded.fetched_at, last_used_at = excluded.last_used_at",
+    )
+    .bind(url_hash)
+    .bind(url)
+    .bind(content_type)
+    .bind(bytes)
+    .bind(bytes.len() as i64)
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut total: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM media_cache")
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_cache")
+        .fetch_one(&mut *tx)
+        .await?;
+    while total > MEDIA_CACHE_MAX_BYTES || rows > MEDIA_CACHE_MAX_ROWS {
+        let deleted = sqlx::query(
+            "DELETE FROM media_cache WHERE url_hash IN
+             (SELECT url_hash FROM media_cache ORDER BY last_used_at, url_hash LIMIT 20)",
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as i64;
+        if deleted == 0 {
+            break;
+        }
+        total = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM media_cache")
+            .fetch_one(&mut *tx)
+            .await?;
+        rows = sqlx::query_scalar("SELECT COUNT(*) FROM media_cache")
+            .fetch_one(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ItemSummary>> {
+    let rows = sqlx::query_as::<_, ItemSummaryRow>(
+        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+                i.url, i.author, i.published_at, i.fetched_at,
+                substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
+                i.media_json, i.score, i.comments_count, i.content_warning, st.read_at,
+                st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
+                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         JOIN item_state st ON st.item_id = i.id
+         WHERE st.hidden_at IS NOT NULL
+         ORDER BY st.hidden_at DESC, i.id DESC
+         LIMIT ?",
+    )
+    .bind(limit.clamp(1, 200))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(ItemSummaryRow::into_summary).collect())
+}
+
+pub async fn mark_items_read(
+    pool: &SqlitePool,
+    query: &ItemQuery,
+    fts_enabled: bool,
+) -> sqlx::Result<usize> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut builder = QueryBuilder::<Sqlite>::new("UPDATE item_state SET read_at = ");
+    builder.push_bind(&now);
+    builder.push(", updated_at = ");
+    builder.push_bind(&now);
+    builder.push(
+        " WHERE item_id IN (SELECT i.id FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE 1 = 1",
+    );
+    apply_filters(
+        &mut builder,
+        query,
+        effective_sort(query),
+        fts_enabled,
+        None,
+    );
+    builder.push(")");
+    let result = builder.build().execute(&mut *tx).await?;
+    if result.rows_affected() > 0 {
+        bump_content_generation_tx(&mut tx).await?;
+    }
+    tx.commit().await?;
+    Ok(result.rows_affected() as usize)
+}
+
+pub async fn prune_media_cache(pool: &SqlitePool) -> sqlx::Result<usize> {
+    let cutoff = (Utc::now() - chrono::Duration::days(90))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let removed = sqlx::query("DELETE FROM media_cache WHERE last_used_at < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize;
+    tx.commit().await?;
+    Ok(removed)
+}
+
 pub async fn prune(
     pool: &SqlitePool,
     retention_days: u64,
@@ -2660,5 +2806,107 @@ mod tests {
         .await;
         assert_eq!(excluded.items.len(), 1);
         assert_eq!(excluded.items[0].title, "Evil");
+    }
+
+    #[tokio::test]
+    async fn marks_filtered_items_read_and_lists_hidden_items() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Bulk".to_string(),
+                config: serde_json::json!({"url": "https://bulk.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[
+                channel_item(
+                    "one",
+                    "https://bulk.example/one",
+                    "One",
+                    &["rust"],
+                    "en",
+                    Vec::new(),
+                ),
+                channel_item(
+                    "two",
+                    "https://bulk.example/two",
+                    "Two",
+                    &["rust"],
+                    "en",
+                    Vec::new(),
+                ),
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "unread".to_string(),
+            sort: "new".to_string(),
+            limit: 10,
+            ..ItemQuery::default()
+        };
+        assert_eq!(mark_items_read(&pool, &query, false).await.unwrap(), 2);
+        let page = list_items(&pool, &query, false).await.unwrap();
+        assert!(page.items.is_empty());
+
+        let all = list_items(
+            &pool,
+            &ItemQuery {
+                state: "all".to_string(),
+                ..query
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        set_item_state(
+            &pool,
+            &all.items[0].id,
+            StatePatch {
+                hidden: Some(true),
+                ..StatePatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        let hidden = list_hidden_items(&pool, 10).await.unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].id, all.items[0].id);
+    }
+
+    #[tokio::test]
+    async fn media_cache_round_trips_and_prunes_old_entries() {
+        let pool = test_pool().await;
+        store_cached_media(
+            &pool,
+            "hash-one",
+            "https://example.com/one.png",
+            "image/png",
+            b"png-bytes",
+        )
+        .await
+        .unwrap();
+        let cached = get_cached_media(&pool, "hash-one").await.unwrap();
+        assert_eq!(
+            cached,
+            Some(("image/png".to_string(), b"png-bytes".to_vec()))
+        );
+        sqlx::query("UPDATE media_cache SET last_used_at = '2000-01-01T00:00:00.000Z'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(prune_media_cache(&pool).await.unwrap(), 1);
+        assert!(get_cached_media(&pool, "hash-one").await.unwrap().is_none());
     }
 }

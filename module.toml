@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.7.1"
+version = "0.8.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -22,8 +22,10 @@ command = ["backend/bin/feed-server"]
 health_path = "/health"
 ready_timeout_ms = 15000
 # The default bwrap profile does not bind /run/systemd/resolve, so DNS
-# resolution fails on systemd-resolved hosts. The sidecar only needs its own
-# module directory and network; opt out like the other first-party modules.
+# resolution fails on systemd-resolved hosts. Linux/macOS/Windows also have
+# different sandbox mechanisms (bwrap, sandbox-exec, Job Object), so enabling
+# this would change capabilities by platform. The sidecar only reads its module
+# directory and network; opt out like the other first-party modules.
 sandbox = false
 
 # Release builds add one [[backend.artifacts]] entry per platform with a direct
@@ -65,14 +67,24 @@ key = "load_remote_images"
 type = "boolean"
 label = "Load images from source sites"
 default = false
-help = "Off keeps your IP address away from third-party image hosts. Links still open normally."
+help = "Images are fetched by the local sidecar's SSRF-safe proxy, not by the browser. The image host still sees your machine's IP."
 
 [[config.fields]]
 key = "show_thumbnails"
 type = "boolean"
 label = "Show feed thumbnails"
 default = true
-help = "Preview images in the item list. Requires 'Load images from source sites' and reveals your IP to image hosts."
+help = "Preview images in the item list. Requires 'Load images from source sites'; images travel through the local sidecar proxy."
+
+[[config.fields]]
+key = "auto_read_seconds"
+type = "number"
+label = "Mark read after (seconds)"
+default = 5
+min = 0
+max = 30
+step = 1
+help = "How long an item must stay open before it is marked read automatically. 0 disables auto-read; dwell is still recorded."
 
 [[config.fields]]
 key = "log_level"
