@@ -61,7 +61,8 @@ the sidecar.
 - `src/normalize.rs` — HTML allow-list, plain text, canonical URLs, dedupe keys.
 - `src/http_client.rs` — the only outbound HTTP client.
 - `src/opml.rs` — OPML import/export.
-- `src/rank.rs` — future features, scoring, diversity, explanations (M4).
+- `src/rank.rs` — features, deterministic score, diversity/exploration, learned model.
+- `src/eval.rs` — offline replay metrics and the `eval` subcommand.
 
 When adding an adapter, also add its catalog entry, a recorded fixture test, a
 row in `docs/SOURCES.md`, and (if the behavior is non-obvious) a note in the

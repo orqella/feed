@@ -1392,3 +1392,29 @@ body.feed-resizing {
 .feed-why-neg {
   color: var(--red);
 }
+
+.feed-rank-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.feed-rank-box p {
+  margin: 0;
+}
+
+.feed-rank-box .button {
+  padding: 4px 9px;
+  font-size: 0.74rem;
+}
+
+.feed-why-learned {
+  margin: 8px 0 0;
+}

@@ -1,10 +1,11 @@
 # Feed — design
 
-Status: v0.5.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.6.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
-Steam, YouTube, GitHub), M4 step 1 (channels and filtering), and M4 step 2
-(deterministic ranking v1) are implemented. The online learned ranker remains
-the target described later in this document. The implementation plan is in
+Steam, YouTube, GitHub), M4 step 1 (channels and filtering), M4 step 2
+(deterministic ranking v1), and M4 step 3 (online learning + replay) are
+implemented. Optional embeddings and M5 release polish remain. The
+implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -49,8 +50,8 @@ The product has three layers:
 The first usable version covered Hacker News, Lobsters, Civitai, and generic
 RSS. The federated, research, and gaming adapters followed once storage,
 scheduling, and the reader were stable; all thirteen source kinds are now
-implemented. Channels and a deterministic, explainable ranker are in place;
-online learning and release packaging are the remaining major phases.
+implemented. Channels, a deterministic ranker, and a local online learning layer are in
+place; release packaging and polish are the remaining major phase.
 
 ## 2. Goals and non-goals
 
@@ -646,48 +647,34 @@ formula is covered by unit tests.
 
 ### 8.5 Online learning
 
-After v1 is useful, a logistic model learns from interactions:
+The local logistic layer is implemented in `rank.rs` and `interest_weights`:
 
-- Positive: save (strong), open with dwell > 5s, "more like this".
-- Negative: hide, "less like this", open with dwell < 2s (weak).
-- Neutral/weak: impression without open, mark read without open.
+- Positive: save, more-like, unhide, and dwell >= 5s.
+- Negative: unsave, hide, less-like, and dwell < 2s.
+- Neutral: open without dwell, mark-read, and impressions.
+- The update is `w_f += learning_rate * (label - p) * x_f`, with a bias term,
+  weights clamped to ±5, and a learning rate that decays as interactions
+  accumulate.
+- The model influence is `blend = min(1, learned_events / 50)`, mixed with the
+  hand-tuned score. Before the first learned event the hand-tuned score is used
+  unchanged, so existing interaction history does not flatten the feed on
+  upgrade.
+- Weights decay with a 180-day half-life from `updated_at` when loaded.
+- `POST /api/v1/rank/reset` deletes learned weights and interaction signals;
+  read/saved/hidden state stays.
+- The UI shows "based on N interactions" and a reset button under Sources.
+- The offline replay harness (`feed-server eval`) trains on the first 70% of
+  labeled interactions by time and evaluates on the held-out 30%.
 
-Each item produces sparse features:
+The sparse feature set is:
 
 ```text
 source:<id>  kind:<kind>  tag:<tag>  author:<name>  domain:<host>
-lang:<code>  media:<type>  hour:<0-23>  day:<0-6>
+lang:<code>  media:image
 ```
 
-Weights live in `interest_weights` keyed by the feature string. The model is a
-logistic function over the sum, with a prior score blended in until enough
-interactions exist:
-
-```text
-p = sigmoid(bias + Σ w_f * x_f)
-score = blend * p + (1 - blend) * base
-blend = min(1, interactions / 50)
-```
-
-Update on an explicit signal:
-
-```text
-w_f += learning_rate * (label - p) * x_f
-learning_rate ≈ 0.05, decayed for frequent features
-```
-
-- Weights are clamped to a safe range (for example ±5) so one click cannot
-  dominate.
-- A half-life (180 days) is applied lazily from `updated_at` when weights are
-  loaded, so stale interests fade without a nightly full-table rewrite.
-- The model is rebuilt in memory at startup from `interest_weights`; a missing
-  or corrupt row is ignored.
-- `POST /api/v1/rank/reset` clears weights and interaction-derived state.
-- The UI shows "based on N interactions" and a reset link.
-
-This is deliberately not collaborative filtering: there is one user and no
-server to pool data. Content-based features plus explicit feedback are the
-right tool.
+That is deliberately content-based and local: there is one user and no server
+to pool data.
 
 ### 8.6 Diversity and exploration
 
@@ -721,13 +708,13 @@ the page without hiding content.
 
 ### 8.8 Evaluation
 
-- Offline replay: train on the first 80% of interactions by time, test on the
-  last 20%; compare nDCG@20, precision@10, recall@50, AUC, diversity, and
-  source coverage against chronological and engagement-only baselines.
-- A `feed-server eval --db <path>` subcommand (or a small test binary) runs the
-  replay without starting the HTTP server.
-- The UI exposes a tuning panel with the top positive/negative features, a
-  reset, and a "why this?" explanation. There is no hidden model.
+- Offline replay: train on the first 70% of labeled interactions by time, test
+  on the last 30%; compare nDCG@20, precision@10, recall@50, AUC, diversity,
+  and source coverage against chronological and engagement-only baselines.
+- `feed-server eval [--json]` runs the replay without starting the HTTP server,
+  using `FEED_DATA_DIR` (or `data/`) to find `feed.db`.
+- The UI exposes the learned-event count, blend, reset, and the "Why this?"
+  feature contributions. There is no hidden model.
 - Never optimize for raw click-through alone; saves and dwell are stronger
   signals, and the diversity caps are part of the objective.
 
@@ -768,7 +755,8 @@ Responses are JSON; errors use:
 | DELETE | `/api/v1/channels/:id` | Delete a channel |
 | POST | `/api/v1/channels/reorder` | Reorder user channels |
 | POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
-| POST | `/api/v1/rank/reset` | Clear learned weights |
+| GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
+| POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
 | POST | `/api/v1/maintenance/prune` | Run retention now |
 | GET | `/api/v1/export?format=json\|opml` | Consistent data export |
 | POST | `/api/v1/import` | OPML or JSON import |

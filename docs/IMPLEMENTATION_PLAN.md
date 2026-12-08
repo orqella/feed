@@ -7,7 +7,7 @@ before adding recommendation complexity.
 
 ## Current status
 
-M1, M2, M3, M4 step 1, and M4 step 2 are implemented in this repository:
+M1, M2, M3, and M4 are implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
@@ -27,6 +27,7 @@ M1, M2, M3, M4 step 1, and M4 step 2 are implemented in this repository:
   Steam RSS fallback.
 - [x] Deterministic ranking v1: 5k candidates, freshness/engagement/affinity,
   diversity, exploration, and "Why this?".
+- [x] Online learning: local logistic weights, decay, reset, status, and replay.
 - [x] Build/check scripts, CI skeleton, and local smoke tests.
 - [ ] Lobsters RSS fallback (JSON works; add only if the JSON shape changes).
 - [ ] A deterministic mocked scheduler-run test (live smoke tests pass).
@@ -153,8 +154,8 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **49 tests pass
-  as of the M4 ranking v1 cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **54 tests pass
+  as of the M4 online-learning cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -261,15 +262,15 @@ This is the first version worth using daily.
 
 ### Online learning
 
-- [ ] `interest_weights` load/update, bias, blend with prior, clamp.
-- [ ] Feature extraction from item/source metadata.
-- [ ] Logistic update on save/open-with-dwell/hide/more/less; weak skip.
-- [ ] 180-day lazy half-life; reset endpoint and UI.
-- [ ] "Based on N interactions" indicator.
-- [ ] Offline replay harness (`feed-server eval` or test binary) comparing
-  chronological, engagement, and learned ranking (nDCG@20, precision@10,
-  recall@50, AUC, diversity, coverage).
-- [ ] A deterministic seed for replay tests.
+- [x] `interest_weights` load/update, bias, blend with prior, clamp.
+- [x] Feature extraction from item/source metadata.
+- [x] Logistic update on save/open-with-dwell/hide/more/less; weak skip.
+- [x] 180-day lazy half-life; reset endpoint and UI.
+- [x] "Based on N interactions" indicator.
+- [x] Offline replay harness (`feed-server eval`) comparing chronological,
+  engagement, and learned ranking (nDCG@20, precision@10, recall@50, AUC,
+  diversity, coverage).
+- [x] A deterministic seed for replay tests.
 
 ### Optional embeddings (spike, only if needed)
 
@@ -280,16 +281,17 @@ This is the first version worth using daily.
 
 ### Acceptance
 
-- For You uses deterministic ranking v1; chronological remains available in
-  All and by disabling recommendations.
+- For You uses the blended local model; All stays chronological.
 - Every ranked item can return a readable explanation; the reader shows the
-  top feature contributions.
-- Hide/mute/less-like is recorded and affects the next affinity snapshot.
+  top feature contributions and learned-event blend.
+- Save/hide/more/less/dwell updates the model; reset restores the hand-tuned
+  behavior.
 - Top 20 is diversified when enough distinct sources exist; exploration is
   labeled.
-- Ranking v1 targets p95 < 100 ms for 5k candidates; the online model and
-  replay evaluation are still pending.
-- Unit tests cover freshness, penalties, affinity, diversity, and exploration.
+- Ranking v1 stays under the 100 ms target for 5k candidates; the replay
+  harness reports chronological/engagement/learned metrics.
+- Unit tests cover features, penalties, affinity, diversity, exploration, and
+  learned updates.
 
 ## M5 — Release and polish (5–10 d)
 

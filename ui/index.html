@@ -231,10 +231,12 @@
           off by default. No account, analytics, or recommendation service is
           contacted.
         </p>
-        <p class="small muted">
-          Ranking is chronological in this phase. The local, explainable For You
-          ranker lands after enough reading signals exist.
-        </p>
+        <div class="feed-rank-box">
+          <p class="small muted" id="feed-rank-status">Learned ranking: checking…</p>
+          <button class="button ghost" type="button" id="feed-rank-reset" disabled>
+            Reset learned ranking
+          </button>
+        </div>
       </div>
     </section>
   </div>

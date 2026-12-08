@@ -7,16 +7,17 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.5.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.6.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub ingest into a local SQLite store. The page has a list/reader, source
 > management, OPML import/export, search, save/read/hide state, a resizable
 > reader pane, thumbnails, and a working overview card. **Channels** add
 > built-in and user-defined views with source membership, labels, tags,
 > keywords, authors, domains, languages, media, and max-age filters, plus live
-> preview counts. **For You is now ranked locally** with deterministic,
-> explainable features, diversity caps, an exploration slot, and a "Why this?"
-> view. The learned/online layer is the next phase. The plan is in
+> preview counts. **For You is ranked locally** with explainable determinism,
+> diversity caps, exploration, a "Why this?" view, and an online logistic layer
+> that learns from saves, hides, more/less-like, and dwell. The offline replay
+> harness is built in. Embeddings remain optional and later. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -81,15 +82,32 @@ The editor shows a live preview count before saving. Channel unread counts are
 cached for 30 seconds. The same item can appear in several channels; read,
 saved, and hidden state is global.
 
-### Ranking v1
+### Ranking and online learning
 
-For You and channels with the **Recommended** sort use a deterministic local
-score: freshness (per source kind), engagement, channel fit, source/kind/tag/
-author/domain affinity from your save/hide/open/dwell history, and seen/read
-penalties. The first 100 positions are diversified (2/source, 2/author,
-3/domain per 20) with one exploration slot per 20. The reader can explain the
-top contributions under **Why this?**. There is no online model training yet;
-the next M4 step adds learned weights and an offline replay harness.
+For You and channels with the **Recommended** sort use a local score:
+freshness (per source kind), engagement, channel fit, source/kind/tag/author/
+domain affinity, and seen/read penalties. The first 100 positions are
+diversified (2/source, 2/author, 3/domain per 20) with one exploration slot per
+20. The reader explains the top contributions under **Why this?**.
+
+A local logistic layer learns from saves, hides, more/less-like, and decisive
+dwell. Its influence ramps to full over 50 learned interactions, weights decay
+with a 180-day half-life, and **Sources → Reset learned ranking** clears it.
+The model is stored in the same SQLite file; no data leaves the machine.
+
+Run the offline replay against the module database:
+
+```bash
+FEED_DATA_DIR=~/.local/share/orqella/modules/feed/data \
+  backend/bin/feed-server eval
+
+# machine-readable
+FEED_DATA_DIR=... backend/bin/feed-server eval --json
+```
+
+The replay compares chronological, engagement, and learned ranking on a
+time-based train/test split and reports P@10, R@50, NDCG@20, AUC, diversity,
+and coverage.
 
 ## Suggested starter pack
 

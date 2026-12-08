@@ -4,12 +4,15 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::repo::{AffinityEvent, CandidateRow};
+use crate::repo::{AffinityEvent, CandidateRow, InterestWeightRow};
 
 /// The deterministic ranking is deliberately small and explainable. It runs
 /// after the channel's hard filters and before the page is sliced.
 pub const CANDIDATE_LIMIT: i64 = 5_000;
 pub const DIVERSITY_PREFIX: usize = 100;
+pub const WEIGHT_HALF_LIFE_DAYS: f64 = 180.0;
+pub const MAX_WEIGHT: f64 = 5.0;
+pub const LEARNING_TARGET: f64 = 50.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct AffinitySnapshot {
@@ -104,9 +107,174 @@ fn normalize(map: &mut HashMap<String, f64>) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LearnedModel {
+    pub bias: f64,
+    pub weights: HashMap<String, f64>,
+    pub learned_events: i64,
+}
+
+impl LearnedModel {
+    pub fn from_rows(rows: &[InterestWeightRow], learned_events: i64, now: DateTime<Utc>) -> Self {
+        let mut model = Self {
+            bias: 0.0,
+            weights: HashMap::new(),
+            learned_events,
+        };
+        for row in rows {
+            let decay = DateTime::parse_from_rfc3339(&row.updated_at)
+                .map(|updated| {
+                    let days = now
+                        .signed_duration_since(updated.with_timezone(&Utc))
+                        .num_seconds()
+                        .max(0) as f64
+                        / 86_400.0;
+                    0.5_f64.powf(days / WEIGHT_HALF_LIFE_DAYS)
+                })
+                .unwrap_or(1.0);
+            let weight = (row.weight * decay).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+            if row.feature == "bias" {
+                model.bias = weight;
+            } else {
+                model.weights.insert(row.feature.clone(), weight);
+            }
+        }
+        model
+    }
+
+    pub fn blend(&self) -> f64 {
+        if self.weights.is_empty() && self.bias.abs() < 0.0001 {
+            0.0
+        } else {
+            (self.learned_events as f64 / LEARNING_TARGET).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn probability(&self, features: &[String]) -> f64 {
+        let z = self.bias
+            + features
+                .iter()
+                .map(|feature| self.weights.get(feature).copied().unwrap_or(0.0))
+                .sum::<f64>();
+        sigmoid(z)
+    }
+
+    pub fn update(&mut self, features: &[String], label: f64, learning_rate: f64) {
+        self.update_weights(features, label, learning_rate);
+        self.learned_events += 1;
+    }
+
+    fn update_weights(&mut self, features: &[String], label: f64, learning_rate: f64) {
+        let probability = self.probability(features);
+        let delta = learning_rate * (label.clamp(0.0, 1.0) - probability);
+        self.bias = (self.bias + delta).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+        for feature in features {
+            let current = self.weights.get(feature).copied().unwrap_or(0.0);
+            let next = (current + delta).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+            self.weights.insert(feature.clone(), next);
+        }
+    }
+
+    pub fn exported_weights(&self) -> Vec<(String, f64)> {
+        self.weights
+            .iter()
+            .map(|(feature, weight)| (feature.clone(), *weight))
+            .collect()
+    }
+}
+
+pub fn train_model(items: &[(Vec<String>, f64)]) -> LearnedModel {
+    let mut model = LearnedModel::default();
+    if items.is_empty() {
+        return model;
+    }
+    for epoch in 0..4 {
+        let rate = 0.12 / (1.0 + epoch as f64 * 0.6);
+        for (features, label) in items {
+            model.update_weights(features, *label, rate);
+        }
+    }
+    model.learned_events = items.len() as i64;
+    model
+}
+
+pub fn learning_signal(
+    interaction_kind: &str,
+    value: f64,
+    learned_events: i64,
+) -> Option<(f64, f64)> {
+    let base_rate = (0.05 / (1.0 + learned_events.max(0) as f64 * 0.01)).max(0.01);
+    match interaction_kind {
+        "save" | "more_like" => Some((1.0, base_rate)),
+        "unsave" | "hide" | "less_like" => Some((0.0, base_rate)),
+        "unhide" => Some((1.0, base_rate * 0.5)),
+        "dwell" if value >= 5_000.0 => Some((1.0, base_rate * 0.8)),
+        "dwell" if value < 2_000.0 => Some((0.0, base_rate * 0.4)),
+        _ => None,
+    }
+}
+
+pub fn features_for_item(
+    source_id: &str,
+    kind: &str,
+    author: Option<&str>,
+    canonical_url: Option<&str>,
+    tags_json: &str,
+    language: Option<&str>,
+    media_json: &str,
+) -> Vec<String> {
+    let mut features = vec![
+        format!("source:{source_id}"),
+        format!("kind:{}", kind.to_lowercase()),
+    ];
+    if let Some(author) = author.map(str::trim).filter(|value| !value.is_empty()) {
+        features.push(format!("author:{}", author.to_lowercase()));
+    }
+    if let Some(domain) = canonical_url
+        .and_then(|value| url::Url::parse(value).ok())
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+    {
+        features.push(format!("domain:{domain}"));
+    }
+    if let Ok(tags) = serde_json::from_str::<Vec<String>>(tags_json) {
+        for tag in tags {
+            let tag = tag.trim().to_lowercase();
+            if !tag.is_empty() {
+                features.push(format!("tag:{tag}"));
+            }
+        }
+    }
+    if let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) {
+        features.push(format!("lang:{}", language.to_lowercase()));
+    }
+    if media_json.trim() != "[]" && !media_json.trim().is_empty() {
+        features.push("media:image".to_string());
+    }
+    features.sort();
+    features.dedup();
+    features
+}
+
+pub fn candidate_features(candidate: &CandidateRow) -> Vec<String> {
+    features_for_item(
+        &candidate.source_id,
+        &candidate.source_kind,
+        candidate.author.as_deref(),
+        candidate.canonical_url.as_deref(),
+        &candidate.tags_json,
+        candidate.language.as_deref(),
+        &candidate.media_json,
+    )
+}
+
+fn sigmoid(value: f64) -> f64 {
+    1.0 / (1.0 + (-value).exp())
+}
+
 #[derive(Debug, Clone)]
 pub struct RankContext<'a> {
     pub affinity: &'a AffinitySnapshot,
+    pub learned: Option<&'a LearnedModel>,
     pub now: DateTime<Utc>,
     /// A channel with explicit sources/labels gets a small channel-match
     /// boost. For You has no explicit membership and uses a neutral prior.
@@ -127,6 +295,8 @@ pub struct ScoredItem {
     pub score: f64,
     pub contributions: Vec<Contribution>,
     pub exploration: bool,
+    pub learned_probability: Option<f64>,
+    pub learned_blend: f64,
 }
 
 impl ScoredItem {
@@ -149,6 +319,15 @@ impl ScoredItem {
             };
             if let Some(label) = label {
                 reasons.push(label.to_string());
+            }
+        }
+        if let Some(probability) = self.learned_probability
+            && self.learned_blend > 0.1
+        {
+            if probability > 0.6 {
+                reasons.push("Matches learned interests".to_string());
+            } else if probability < 0.4 {
+                reasons.push("Outside learned interests".to_string());
             }
         }
         if self.exploration {
@@ -243,7 +422,7 @@ fn score(candidate: CandidateRow, context: &RankContext<'_>) -> ScoredItem {
         0.0
     };
 
-    let contributions = vec![
+    let base_contributions = vec![
         contribution("Freshness", freshness, 0.45),
         contribution("Engagement", engagement, 0.20),
         contribution("Channel match", channel_match, 0.15),
@@ -256,16 +435,41 @@ fn score(candidate: CandidateRow, context: &RankContext<'_>) -> ScoredItem {
         contribution("Seen penalty", seen_penalty, -0.15),
         contribution("Read penalty", read_penalty, -0.50),
     ];
-    let score = contributions
+    let base_score = base_contributions
         .iter()
         .map(|entry| entry.contribution)
         .sum::<f64>();
+
+    let (score, contributions, learned_probability, learned_blend) =
+        if let Some(model) = context.learned {
+            let blend = model.blend();
+            if blend > 0.0 {
+                let features = candidate_features(&candidate);
+                let probability = model.probability(&features);
+                let mut contributions: Vec<Contribution> = base_contributions
+                    .into_iter()
+                    .map(|mut entry| {
+                        entry.contribution *= 1.0 - blend;
+                        entry
+                    })
+                    .collect();
+                contributions.push(contribution("Learned preference", probability, blend));
+                let score = contributions.iter().map(|entry| entry.contribution).sum();
+                (score, contributions, Some(probability), blend)
+            } else {
+                (base_score, base_contributions, None, 0.0)
+            }
+        } else {
+            (base_score, base_contributions, None, 0.0)
+        };
 
     ScoredItem {
         candidate,
         score,
         contributions,
         exploration: false,
+        learned_probability,
+        learned_blend,
     }
 }
 
@@ -382,6 +586,7 @@ mod tests {
             author: Some("alice".to_string()),
             published_at: Some(timestamp.clone()),
             fetched_at: timestamp,
+            language: Some("en".to_string()),
             snippet: String::new(),
             tags_json: "[\"rust\"]".to_string(),
             media_json: "[]".to_string(),
@@ -407,6 +612,7 @@ mod tests {
             ],
             &RankContext {
                 affinity: &affinity,
+                learned: None,
                 now,
                 explicit_sources: false,
             },
@@ -425,6 +631,7 @@ mod tests {
             vec![candidate("fresh", "one", 0, 0.0), read],
             &RankContext {
                 affinity: &affinity,
+                learned: None,
                 now,
                 explicit_sources: false,
             },
@@ -476,6 +683,7 @@ mod tests {
             candidates,
             &RankContext {
                 affinity: &affinity,
+                learned: None,
                 now,
                 explicit_sources: false,
             },
@@ -504,10 +712,56 @@ mod tests {
             candidates,
             &RankContext {
                 affinity: &affinity,
+                learned: None,
                 now,
                 explicit_sources: false,
             },
         ));
         assert!(ranked.iter().take(100).any(|entry| entry.exploration));
+    }
+    #[test]
+    fn learned_updates_move_probability() {
+        let features = vec!["source:one".to_string(), "tag:rust".to_string()];
+        let mut model = LearnedModel::default();
+        assert!((model.probability(&features) - 0.5).abs() < 0.0001);
+        for _ in 0..8 {
+            model.update(&features, 1.0, 0.1);
+        }
+        assert!(model.probability(&features) > 0.7);
+        assert!(model.blend() > 0.0);
+    }
+
+    #[test]
+    fn feature_extraction_is_stable() {
+        let features = features_for_item(
+            "source-1",
+            "RSS",
+            Some("Alice"),
+            Some("https://example.com/post"),
+            "[\"Rust\",\"rust\"]",
+            Some("EN"),
+            "[]",
+        );
+        assert!(features.contains(&"source:source-1".to_string()));
+        assert!(features.contains(&"kind:rss".to_string()));
+        assert!(features.contains(&"author:alice".to_string()));
+        assert!(features.contains(&"domain:example.com".to_string()));
+        assert!(features.contains(&"tag:rust".to_string()));
+        assert!(features.contains(&"lang:en".to_string()));
+        assert_eq!(
+            features
+                .iter()
+                .filter(|feature| *feature == "tag:rust")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn interaction_labels_are_conservative() {
+        assert!(learning_signal("save", 1.0, 0).is_some());
+        assert!(learning_signal("open", 1.0, 0).is_none());
+        assert!(learning_signal("dwell", 3_000.0, 0).is_none());
+        assert!(learning_signal("dwell", 8_000.0, 0).is_some());
     }
 }

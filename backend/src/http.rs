@@ -99,6 +99,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sources/{id}/refresh", post(refresh_source))
         .route("/api/v1/sources/{id}/backfill", post(backfill_source))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route("/api/v1/rank/status", get(rank_status))
+        .route("/api/v1/rank/reset", post(reset_rank))
         .route("/api/v1/channels/preview", post(preview_channel))
         .route("/api/v1/channels/reorder", post(reorder_channels))
         .route(
@@ -173,6 +175,7 @@ struct Features {
     search: bool,
     fts5: bool,
     embeddings: bool,
+    online_learning: bool,
     remote_images: bool,
     thumbnails: bool,
 }
@@ -204,6 +207,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             search: state.fts_enabled,
             fts5: state.fts_enabled,
             embeddings: false,
+            online_learning: true,
             remote_images: state.config.load_remote_images,
             thumbnails: state.config.show_thumbnails && state.config.load_remote_images,
         },
@@ -936,6 +940,42 @@ async fn preview_channel(
     Ok(Json(Counts { unread, total }))
 }
 
+#[derive(Serialize)]
+struct RankStatus {
+    learned_events: i64,
+    blend: f64,
+    weights: usize,
+    bias: f64,
+    model_ready: bool,
+}
+
+async fn rank_status(State(state): State<AppState>) -> Result<Json<RankStatus>, ApiError> {
+    let rows = repo::interest_weights(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let learned_events = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let model = rank::LearnedModel::from_rows(&rows, learned_events, Utc::now());
+    Ok(Json(RankStatus {
+        learned_events,
+        blend: model.blend(),
+        weights: model.weights.len(),
+        bias: model.bias,
+        model_ready: learned_events > 0 && !model.weights.is_empty(),
+    }))
+}
+
+async fn reset_rank(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (weights, interactions) = repo::reset_learning(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_reset_failed", error))?;
+    Ok(Json(json!({
+        "weights_cleared": weights,
+        "interactions_cleared": interactions,
+    })))
+}
+
 fn for_you_filter() -> ChannelFilter {
     ChannelFilter {
         max_age_hours: Some(14 * 24),
@@ -1052,8 +1092,16 @@ async fn ranked_items_for_query(
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let affinity = rank::AffinitySnapshot::from_events(&events);
+    let learned_rows = repo::interest_weights(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let learned_events = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let learned = rank::LearnedModel::from_rows(&learned_rows, learned_events, Utc::now());
     let context = rank::RankContext {
         affinity: &affinity,
+        learned: Some(&learned),
         now: Utc::now(),
         explicit_sources,
     };
@@ -1111,6 +1159,8 @@ struct WhyResponse {
     item_id: String,
     score: f64,
     exploration: bool,
+    learned_blend: f64,
+    learned_events: i64,
     reasons: Vec<String>,
     features: Vec<WhyFeature>,
 }
@@ -1150,10 +1200,15 @@ async fn get_item_why(
                 "This item is not in the channel's ranked candidates.",
             )
         })?;
+    let learned_events = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     Ok(Json(WhyResponse {
         item_id: item.candidate.id.clone(),
         score: item.summary_score(),
         exploration: item.exploration,
+        learned_blend: item.learned_blend,
+        learned_events,
         reasons: item.reasons(),
         features: item
             .contributions
@@ -1266,6 +1321,44 @@ async fn set_item_state(
     Ok(Json(StateResponse { state: state_view }))
 }
 
+async fn learn_from_interaction(
+    state: &AppState,
+    item_id: &str,
+    kind: &str,
+    value: f64,
+) -> Result<(), ApiError> {
+    let learned_events = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let Some((label, learning_rate)) = rank::learning_signal(kind, value, learned_events) else {
+        return Ok(());
+    };
+    let Some(feature_row) = repo::item_feature_row(&state.pool, item_id)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?
+    else {
+        return Ok(());
+    };
+    let rows = repo::interest_weights(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let mut model = rank::LearnedModel::from_rows(&rows, learned_events, Utc::now());
+    let features = rank::features_for_item(
+        &feature_row.source_id,
+        &feature_row.kind,
+        feature_row.author.as_deref(),
+        feature_row.canonical_url.as_deref(),
+        &feature_row.tags_json,
+        feature_row.language.as_deref(),
+        &feature_row.media_json,
+    );
+    model.update(&features, label, learning_rate);
+    repo::save_interest_weights(&state.pool, &model.exported_weights(), model.bias)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 struct InteractionRequest {
     kind: String,
@@ -1298,20 +1391,19 @@ async fn record_interaction(
             "Unknown interaction kind.",
         ));
     }
-    let found = repo::record_interaction(
-        &state.pool,
-        &id,
-        &body.kind,
-        body.value.unwrap_or(1.0),
-        body.surface.as_deref(),
-    )
-    .await
-    .map_err(|error| ApiError::internal("interaction_failed", error))?;
+    let value = body.value.unwrap_or(1.0);
+    let found =
+        repo::record_interaction(&state.pool, &id, &body.kind, value, body.surface.as_deref())
+            .await
+            .map_err(|error| ApiError::internal("interaction_failed", error))?;
     if !found {
         return Err(ApiError::not_found(
             "item_not_found",
             "That item does not exist.",
         ));
+    }
+    if let Err(error) = learn_from_interaction(&state, &id, &body.kind, value).await {
+        tracing::warn!(?error, "learned ranking update failed");
     }
     Ok(Json(json!({ "ok": true })))
 }

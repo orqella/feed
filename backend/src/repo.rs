@@ -719,6 +719,7 @@ pub struct CandidateRow {
     pub author: Option<String>,
     pub published_at: Option<String>,
     pub fetched_at: String,
+    pub language: Option<String>,
     pub snippet: String,
     pub tags_json: String,
     pub media_json: String,
@@ -781,6 +782,43 @@ pub struct AffinityEvent {
     pub tags_json: String,
     pub interaction_kind: String,
     pub value: f64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct InterestWeightRow {
+    pub feature: String,
+    pub weight: f64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ItemFeatureRow {
+    pub source_id: String,
+    pub kind: String,
+    pub author: Option<String>,
+    pub canonical_url: Option<String>,
+    pub tags_json: String,
+    pub language: Option<String>,
+    pub media_json: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct EvalInteractionRow {
+    pub item_id: String,
+    pub source_id: String,
+    pub kind: String,
+    pub author: Option<String>,
+    pub canonical_url: Option<String>,
+    pub tags_json: String,
+    pub language: Option<String>,
+    pub media_json: String,
+    pub published_at: Option<String>,
+    pub fetched_at: String,
+    pub score: Option<f64>,
+    pub comments_count: Option<i64>,
+    pub interaction_kind: String,
+    pub value: f64,
+    pub created_at: String,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -932,7 +970,7 @@ pub async fn candidate_rows(
 ) -> sqlx::Result<Vec<CandidateRow>> {
     let mut builder = QueryBuilder::<Sqlite>::new(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
-                i.url, i.canonical_url, i.author, i.published_at, i.fetched_at,
+                i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
                 substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, st.read_at, st.saved_at,
                 st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
@@ -962,6 +1000,112 @@ pub async fn affinity_events(pool: &SqlitePool) -> sqlx::Result<Vec<AffinityEven
                            'open', 'dwell')
          ORDER BY it.created_at DESC
          LIMIT 20000",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn interest_weights(pool: &SqlitePool) -> sqlx::Result<Vec<InterestWeightRow>> {
+    sqlx::query_as::<_, InterestWeightRow>(
+        "SELECT feature, weight, updated_at FROM interest_weights ORDER BY feature",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn learned_event_count(pool: &SqlitePool) -> sqlx::Result<i64> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'rank_learned_events'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
+pub async fn item_feature_row(
+    pool: &SqlitePool,
+    item_id: &str,
+) -> sqlx::Result<Option<ItemFeatureRow>> {
+    sqlx::query_as::<_, ItemFeatureRow>(
+        "SELECT i.source_id, s.kind, i.author, i.canonical_url, i.tags_json, i.language,
+                i.media_json
+         FROM items i JOIN sources s ON s.id = i.source_id
+         WHERE i.id = ?",
+    )
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn save_interest_weights(
+    pool: &SqlitePool,
+    weights: &[(String, f64)],
+    bias: f64,
+) -> sqlx::Result<()> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (feature, weight) in weights {
+        sqlx::query(
+            "INSERT INTO interest_weights (feature, weight, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(feature) DO UPDATE SET weight = excluded.weight,
+             updated_at = excluded.updated_at",
+        )
+        .bind(feature)
+        .bind(weight)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO interest_weights (feature, weight, updated_at) VALUES ('bias', ?, ?)
+         ON CONFLICT(feature) DO UPDATE SET weight = excluded.weight,
+         updated_at = excluded.updated_at",
+    )
+    .bind(bias)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('rank_learned_events', '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn reset_learning(pool: &SqlitePool) -> sqlx::Result<(i64, i64)> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let weights = sqlx::query("DELETE FROM interest_weights")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as i64;
+    let interactions = sqlx::query("DELETE FROM interactions")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as i64;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('rank_learned_events', '0')
+         ON CONFLICT(key) DO UPDATE SET value = '0'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((weights, interactions))
+}
+
+pub async fn eval_interactions(pool: &SqlitePool) -> sqlx::Result<Vec<EvalInteractionRow>> {
+    sqlx::query_as::<_, EvalInteractionRow>(
+        "SELECT i.id AS item_id, i.source_id, s.kind, i.author, i.canonical_url,
+                i.tags_json, i.language, i.media_json, i.published_at, i.fetched_at,
+                i.score, i.comments_count, it.kind AS interaction_kind, it.value,
+                it.created_at
+         FROM interactions it
+         JOIN items i ON i.id = it.item_id
+         JOIN sources s ON s.id = i.source_id
+         WHERE it.kind IN ('save', 'unsave', 'hide', 'unhide', 'more_like', 'less_like',
+                           'open', 'dwell', 'mark_read', 'mark_unread')
+         ORDER BY it.created_at, it.id",
     )
     .fetch_all(pool)
     .await

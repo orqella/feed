@@ -2,6 +2,7 @@ mod adapters;
 mod catalog;
 mod config;
 mod db;
+mod eval;
 mod http;
 mod http_client;
 mod ingest;
@@ -23,6 +24,11 @@ use crate::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("eval") {
+        return eval::run_cli(&args[2..]).await;
+    }
+
     let settings = config::Settings::from_env()?;
 
     let filter = EnvFilter::try_from_default_env()

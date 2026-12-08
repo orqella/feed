@@ -30,6 +30,7 @@
     searchTimer: null,
     statusTimer: null,
     readerWidth: 460,
+    rankStatus: null,
   };
 
   const api = (method, path, body) =>
@@ -200,6 +201,54 @@
       updateCounts();
     } catch {
       // The list view already renders a useful error; status is supplementary.
+    }
+  };
+
+  const renderRankStatus = () => {
+    const element = $("feed-rank-status");
+    const reset = $("feed-rank-reset");
+    if (!element) return;
+    const rank = state.rankStatus;
+    if (!rank) {
+      element.textContent = "Learned ranking: unavailable";
+      if (reset) reset.disabled = true;
+      return;
+    }
+    if (!rank.learned_events) {
+      element.textContent =
+        "Learned ranking: no online updates yet. Your next save, hide, more/less, or decisive dwell starts it.";
+      if (reset) reset.disabled = true;
+      return;
+    }
+    element.textContent = `Learned ranking: based on ${fmtNumber(
+      rank.learned_events
+    )} interactions · ${Math.round(rank.blend * 100)}% blend · ${fmtNumber(
+      rank.weights
+    )} learned signals`;
+    if (reset) reset.disabled = false;
+  };
+
+  const loadRankStatus = async () => {
+    try {
+      state.rankStatus = await api("GET", "/api/v1/rank/status");
+      renderRankStatus();
+    } catch {
+      state.rankStatus = null;
+      renderRankStatus();
+    }
+  };
+
+  const resetRank = async () => {
+    if (!window.confirm("Reset learned ranking and interaction signals? Read/saved state stays.")) {
+      return;
+    }
+    try {
+      await api("POST", "/api/v1/rank/reset");
+      closeReader();
+      await Promise.all([loadRankStatus(), loadItems({ reset: true }), loadStatus()]);
+      showToast("Learned ranking reset");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
     }
   };
 
@@ -648,7 +697,16 @@
         row.append(name, value);
         features.append(row);
       });
-    box.append(eyebrow, reasons, features);
+    box.append(eyebrow, reasons);
+    if (why.learned_events > 0 && why.learned_blend > 0) {
+      const learned = document.createElement("p");
+      learned.className = "small muted feed-why-learned";
+      learned.textContent = `Blended with ${fmtNumber(
+        why.learned_events
+      )} learned interactions (${Math.round(why.learned_blend * 100)}%).`;
+      box.append(learned);
+    }
+    box.append(features);
     box.hidden = true;
     const button = $("feed-reader-why");
     if (button) {
@@ -1278,6 +1336,9 @@
 
   const openManage = () => {
     renderManageSources();
+    renderManageChannels();
+    renderRankStatus();
+    loadRankStatus();
     const modal = $("feed-manage-modal");
     if (modal) modal.hidden = false;
   };
@@ -1671,6 +1732,7 @@
     });
     $("feed-refresh")?.addEventListener("click", refreshAll);
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
+    $("feed-rank-reset")?.addEventListener("click", resetRank);
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
       await Promise.all([
@@ -1856,6 +1918,7 @@
       await loadReaderWidth();
       await Promise.all([loadSources(), loadStatus()]);
       await loadChannels();
+      await loadRankStatus();
       await loadItems({ reset: true });
       const linked = new URLSearchParams(window.location.search).get("item");
       if (linked) openItem(linked);
