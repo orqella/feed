@@ -96,7 +96,9 @@ async fn resolve_channel_id(ctx: &FetchContext<'_>, channel: &str) -> Result<Str
         format!("https://www.youtube.com/@{channel}")
     };
 
-    let response = ctx.client.get(&page, &[], 2 * 1024 * 1024).await?;
+    // Channel pages are often 2–4 MB of app shell. Read a bounded prefix;
+    // the channel id markers appear well before the end of the document.
+    let response = ctx.client.get_capped(&page, &[], 6 * 1024 * 1024).await?;
     if !response.is_success() {
         return Err(AdapterError::from(crate::http_client::HttpError::Status {
             status: response.status,

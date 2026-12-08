@@ -64,6 +64,8 @@ pub struct ConfigChannel {
     pub all_sources: bool,
     #[serde(default)]
     pub source_keys: Vec<String>,
+    #[serde(default)]
+    pub views: Vec<crate::model::ChannelViewFilter>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -345,6 +347,7 @@ pub async fn build_export(
             hidden: channel.hidden(),
             all_sources,
             source_keys,
+            views: channel.views(),
         });
     }
 
@@ -542,7 +545,7 @@ async fn ensure_folder_path(pool: &sqlx::SqlitePool, path: &[String]) -> Result<
         let existing = repo::find_folder(pool, &name, parent.as_deref()).await?;
         let folder = match existing {
             Some(folder) => folder,
-            None => repo::create_folder(pool, &name, parent.as_deref()).await?,
+            None => repo::create_folder(pool, &name, parent.as_deref(), false).await?,
         };
         parent = Some(folder.id);
     }
@@ -643,6 +646,29 @@ pub async fn import(
                 continue;
             }
         };
+        let mut views = Vec::new();
+        let mut view_ids = std::collections::HashSet::new();
+        let mut view_error = None;
+        for view in &channel.views {
+            let mut view = match view.clone().sanitize() {
+                Ok(view) => view,
+                Err(error) => {
+                    view_error = Some(error);
+                    break;
+                }
+            };
+            if view.id.trim().is_empty() || !view_ids.insert(view.id.clone()) {
+                view.id = repo::new_id();
+                view_ids.insert(view.id.clone());
+            }
+            views.push(view);
+        }
+        if let Some(error) = view_error {
+            errors.push(format!("{}: {error}", channel.name));
+            skipped_channels += 1;
+            continue;
+        }
+        views.truncate(12);
         let source_ids = if all_sources {
             Vec::new()
         } else {
@@ -676,6 +702,7 @@ pub async fn import(
                 position: None,
                 enabled: channel.enabled,
                 hidden: channel.hidden,
+                views,
                 source_ids,
             },
         )
@@ -743,6 +770,12 @@ mod tests {
                 position: None,
                 enabled: true,
                 hidden: false,
+                views: vec![crate::model::ChannelViewFilter {
+                    id: "clips".to_string(),
+                    name: "Clips".to_string(),
+                    source_labels: vec!["vtuber-clips".to_string()],
+                    ..crate::model::ChannelViewFilter::default()
+                }],
                 source_ids: vec![source.id.clone()],
             },
         )
@@ -756,6 +789,8 @@ mod tests {
         assert_eq!(file.channels.len(), 1);
         assert_eq!(file.channels[0].source_keys.len(), 1);
         assert!(!file.channels[0].all_sources);
+        assert_eq!(file.channels[0].views.len(), 1);
+        assert_eq!(file.channels[0].views[0].name, "Clips");
 
         let content = serde_json::to_string(&file).unwrap();
         let inspected = inspect(&pool, &registry, &content).await.unwrap();
@@ -785,6 +820,8 @@ mod tests {
             repo::channel_source_ids(&pool, &imported.id).await.unwrap(),
             vec![source.id]
         );
+        assert_eq!(imported.views().len(), 1);
+        assert_eq!(imported.views()[0].source_labels, vec!["vtuber-clips"]);
     }
 
     #[tokio::test]

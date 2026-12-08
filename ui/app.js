@@ -15,6 +15,7 @@
     cursor: null,
     counts: { unread: 0, total: 0 },
     channel: "for-you",
+    channelViewId: null,
     source: null,
     search: "",
     loading: false,
@@ -33,6 +34,7 @@
     searchTimer: null,
     statusTimer: null,
     readerWidth: 460,
+    railWidth: 238,
     rankStatus: null,
     readerMode: false,
     modalReturnFocus: null,
@@ -249,6 +251,12 @@
   const channelMeta = (id = state.channel) =>
     state.channels.find((channel) => channel.id === id);
 
+  const activeChannelView = () => {
+    const channel = channelMeta();
+    if (!channel?.views?.length || !state.channelViewId) return null;
+    return channel.views.find((view) => view.id === state.channelViewId) || null;
+  };
+
   const channelTitle = () => {
     if (state.source) {
       return state.sources.find((source) => source.id === state.source)?.name || "Source";
@@ -294,10 +302,61 @@
     }
   };
 
+  const renderChannelViews = () => {
+    const container = $("feed-channel-views");
+    if (!container) return;
+    const channel = channelMeta();
+    const views = channel?.views || [];
+    if (!views.length || state.source) {
+      container.hidden = true;
+      container.replaceChildren();
+      return;
+    }
+    if (
+      state.channelViewId &&
+      !views.some((view) => view.id === state.channelViewId)
+    ) {
+      state.channelViewId = null;
+    }
+    const chip = (label, viewId, title) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chip";
+      button.textContent = label;
+      button.title = title;
+      button.dataset.active = String(
+        viewId ? state.channelViewId === viewId : !state.channelViewId
+      );
+      button.setAttribute(
+        "aria-pressed",
+        String(viewId ? state.channelViewId === viewId : !state.channelViewId)
+      );
+      button.addEventListener("click", () => {
+        const next = viewId && state.channelViewId !== viewId ? viewId : null;
+        if (next === state.channelViewId) return;
+        state.channelViewId = next;
+        if (state.selected) closeReader();
+        updateHeader();
+        loadItems({ reset: true });
+      });
+      return button;
+    };
+    container.replaceChildren(
+      chip("All", null, "Show every item in this channel"),
+      ...views.map((view) => chip(view.name, view.id, `Filter: ${view.name}`))
+    );
+    container.hidden = false;
+  };
+
   const updateHeader = () => {
+    const view = activeChannelView();
     setText("feed-view-title", state.search ? `“${state.search}”` : channelTitle());
-    setText("feed-view-eyebrow", channelEyebrow());
+    setText(
+      "feed-view-eyebrow",
+      view ? `${channelEyebrow()} · ${view.name}` : channelEyebrow()
+    );
     updateModeChip();
+    renderChannelViews();
     document.querySelectorAll(".feed-channel").forEach((button) => {
       const active = !state.source && button.dataset.channel === state.channel;
       button.dataset.active = String(active);
@@ -458,10 +517,19 @@
     const current = state.channels.find((channel) => channel.id === state.channel);
     if (current?.hidden && !state.showHiddenSources) {
       state.channel = "for-you";
+      state.channelViewId = null;
       state.source = null;
     }
     if (!state.channels.some((channel) => channel.id === state.channel)) {
       state.channel = "for-you";
+      state.channelViewId = null;
+    } else if (
+      state.channelViewId &&
+      !state.channels
+        .find((channel) => channel.id === state.channel)
+        ?.views?.some((view) => view.id === state.channelViewId)
+    ) {
+      state.channelViewId = null;
     }
     renderChannels();
     renderManageChannels();
@@ -472,6 +540,7 @@
   const switchChannel = (id) => {
     if (state.selected) closeReader();
     state.channel = id;
+    state.channelViewId = null;
     state.source = null;
     state.search = "";
     const search = $("feed-search");
@@ -822,6 +891,8 @@
     state.folderMenuId = folder.id;
     state.folderMenuReturnFocus = returnFocus;
     setText("feed-folder-menu-name", folder.name);
+    const hidden = $("feed-folder-menu-hidden");
+    if (hidden) hidden.textContent = folder.hidden ? "Unhide folder" : "Hide folder";
     menu.hidden = false;
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
@@ -1118,6 +1189,7 @@
       if (state.selected) closeReader();
       state.source = state.source === source.id ? null : source.id;
       state.channel = "all";
+      state.channelViewId = null;
       state.search = "";
       const search = $("feed-search");
       if (search) search.value = "";
@@ -1156,12 +1228,19 @@
         .filter((folder) => (folder.parent_id || null) === parentId)
         .sort((left, right) => left.name.localeCompare(right.name));
       return folders.flatMap((folder) => {
+        if (folder.hidden && !state.showHiddenSources) return [];
+        const visibleCount = folderSourceCount(folder.id, visibleSources);
+        const totalCount = folderSourceCount(folder.id, state.sources);
+        // A folder whose sources are all hidden disappears with them; truly
+        // empty folders stay visible so they can still be used as targets.
+        if (totalCount > 0 && visibleCount === 0) return [];
         const collapsed = state.collapsedFolders.has(folder.id);
         const button = document.createElement("button");
         button.type = "button";
         button.className = "feed-folder-row";
         button.dataset.folder = folder.id;
         button.dataset.depth = String(depth);
+        button.dataset.hidden = String(Boolean(folder.hidden));
         button.setAttribute("aria-expanded", String(!collapsed));
 
         const chevron = document.createElement("span");
@@ -1171,10 +1250,17 @@
         const name = document.createElement("span");
         name.className = "feed-folder-name";
         name.textContent = folder.name;
+        button.append(chevron, name);
+        if (folder.hidden) {
+          const hidden = document.createElement("span");
+          hidden.className = "feed-source-hidden";
+          hidden.textContent = "hidden";
+          button.append(hidden);
+        }
         const count = document.createElement("span");
         count.className = "feed-folder-count";
-        count.textContent = fmtNumber(folderSourceCount(folder.id, visibleSources));
-        button.append(chevron, name, count);
+        count.textContent = fmtNumber(visibleCount);
+        button.append(count);
         button.setAttribute("aria-haspopup", "menu");
         let folderLongPressed = false;
         let folderPressTimer = null;
@@ -1297,6 +1383,14 @@
         setText(
           "feed-empty-text",
           "This channel's selected sources were removed or none were chosen. Edit the channel to pick sources, or check All enabled sources."
+        );
+      } else if (activeChannelView()) {
+        const view = activeChannelView();
+        setText("feed-empty-eyebrow", "Filtered view");
+        setText("feed-empty-title", view.name);
+        setText(
+          "feed-empty-text",
+          "No items match this view. Turn it off to see the whole channel."
         );
       } else if (state.search) {
         setText("feed-empty-eyebrow", "Search");
@@ -1547,6 +1641,7 @@
     params.set("limit", "30");
     if (state.source) params.set("source", state.source);
     if (state.search) params.set("q", state.search);
+    if (state.channelViewId) params.set("view", state.channelViewId);
     if (state.showHiddenSources) params.set("include_hidden_sources", "true");
     if (append && state.cursor) params.set("cursor", state.cursor);
 
@@ -1814,7 +1909,11 @@
         withVisibility(
           `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(
             state.channel
-          )}`
+          )}${
+            state.channelViewId
+              ? `&view=${encodeURIComponent(state.channelViewId)}`
+              : ""
+          }`
         )
       );
     } catch {
@@ -2351,7 +2450,10 @@
             rows.push({
               id: folder.id,
               name: folder.name,
-              label: `${"\u00a0".repeat(depth * 2)}${folder.name}`,
+              hidden: Boolean(folder.hidden),
+              label: `${"\u00a0".repeat(depth * 2)}${folder.name}${
+                folder.hidden ? " (hidden)" : ""
+              }`,
             });
           }
           walk(folder.id, depth + 1);
@@ -2390,6 +2492,8 @@
     setText("feed-folder-modal-title", folder ? folder.name : "Add folder");
     const name = $("feed-folder-name");
     if (name) name.value = folder?.name || "";
+    const hidden = $("feed-folder-hidden");
+    if (hidden) hidden.checked = Boolean(folder?.hidden);
     fillFolderSelect(
       $("feed-folder-parent"),
       folder?.parent_id || "",
@@ -2419,7 +2523,11 @@
       return;
     }
     const parent = $("feed-folder-parent")?.value || "";
-    const body = { name, parent_id: parent };
+    const body = {
+      name,
+      parent_id: parent,
+      hidden: Boolean($("feed-folder-hidden")?.checked),
+    };
     try {
       if (status) {
         status.textContent = "Saving…";
@@ -2448,6 +2556,16 @@
         status.textContent = errorMessage(error);
         status.dataset.tone = "bad";
       }
+    }
+  };
+
+  const setFolderHidden = async (id, hidden) => {
+    try {
+      await api("PATCH", `/api/v1/folders/${encodeURIComponent(id)}`, { hidden });
+      await loadSources();
+      showToast(hidden ? "Folder hidden" : "Folder shown");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
     }
   };
 
@@ -3030,6 +3148,174 @@
     }, 260);
   };
 
+  const splitViewValues = (value) =>
+    String(value || "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+
+  const viewTextField = (label, field, values, placeholder = "") => {
+    const wrapper = document.createElement("label");
+    wrapper.className = "field";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.dataset.viewField = field;
+    input.value = Array.isArray(values) ? values.join(", ") : values || "";
+    input.placeholder = placeholder;
+    wrapper.append(name, input);
+    return wrapper;
+  };
+
+  const addChannelViewRow = (view = {}) => {
+    const container = $("feed-channel-views-editor");
+    if (!container) return null;
+    $("feed-channel-views-empty")?.remove();
+    const row = document.createElement("div");
+    row.className = "feed-channel-view";
+    row.dataset.channelView = "true";
+    row.dataset.viewId = view.id || "";
+
+    const head = document.createElement("div");
+    head.className = "row spread feed-channel-view-head";
+    const name = document.createElement("input");
+    name.type = "text";
+    name.maxLength = 40;
+    name.placeholder = "View name, e.g. Music";
+    name.dataset.viewField = "name";
+    name.value = view.name || "";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button ghost";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      row.remove();
+      const host = $("feed-channel-views-editor");
+      if (host && !host.querySelector("[data-channel-view]")) {
+        const empty = document.createElement("p");
+        empty.className = "small muted";
+        empty.id = "feed-channel-views-empty";
+        empty.textContent = "No view filters yet.";
+        host.append(empty);
+      }
+    });
+    head.append(name, remove);
+
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Filter rules";
+    const grid = document.createElement("div");
+    grid.className = "feed-form-grid";
+    grid.append(
+      viewTextField(
+        "Require source labels",
+        "source_labels",
+        view.source_labels,
+        "vtuber-clips"
+      ),
+      viewTextField(
+        "Exclude source labels",
+        "exclude_source_labels",
+        view.exclude_source_labels,
+        "vtuber-news"
+      ),
+      viewTextField("Include tags", "include_tags", view.include_tags),
+      viewTextField("Exclude tags", "exclude_tags", view.exclude_tags),
+      viewTextField(
+        "Include keywords",
+        "include_keywords",
+        view.include_keywords,
+        "clip, highlights"
+      ),
+      viewTextField(
+        "Exclude keywords",
+        "exclude_keywords",
+        view.exclude_keywords,
+        "news"
+      ),
+      viewTextField("Include authors", "include_authors", view.include_authors),
+      viewTextField("Exclude authors", "exclude_authors", view.exclude_authors),
+      viewTextField("Include domains", "include_domains", view.include_domains),
+      viewTextField("Exclude domains", "exclude_domains", view.exclude_domains),
+      viewTextField("Languages", "languages", view.languages, "en, ja"),
+      (() => {
+        const wrapper = document.createElement("label");
+        wrapper.className = "field";
+        const label = document.createElement("span");
+        label.textContent = "Max age (hours)";
+        const input = document.createElement("input");
+        input.type = "number";
+        input.min = "1";
+        input.max = "8760";
+        input.step = "1";
+        input.dataset.viewField = "max_age_hours";
+        input.value = view.max_age_hours || "";
+        wrapper.append(label, input);
+        return wrapper;
+      })()
+    );
+    const media = document.createElement("label");
+    media.className = "feed-check";
+    const mediaInput = document.createElement("input");
+    mediaInput.type = "checkbox";
+    mediaInput.dataset.viewField = "media_only";
+    mediaInput.checked = Boolean(view.media_only);
+    const mediaLabel = document.createElement("span");
+    mediaLabel.textContent = "Only items with media";
+    media.append(mediaInput, mediaLabel);
+    details.append(summary, grid, media);
+    row.append(head, details);
+    container.append(row);
+    return row;
+  };
+
+  const renderChannelViewEditor = (views = []) => {
+    const container = $("feed-channel-views-editor");
+    if (!container) return;
+    container.replaceChildren();
+    if (!views.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted";
+      empty.id = "feed-channel-views-empty";
+      empty.textContent = "No view filters yet.";
+      container.append(empty);
+      return;
+    }
+    views.forEach((view) => addChannelViewRow(view));
+  };
+
+  const collectChannelViews = () => {
+    const container = $("feed-channel-views-editor");
+    if (!container) return [];
+    return [...container.querySelectorAll("[data-channel-view]")]
+      .map((row) => {
+        const field = (name) =>
+          row.querySelector(`[data-view-field="${name}"]`);
+        const text = (name) => String(field(name)?.value || "").trim();
+        return {
+          id: row.dataset.viewId || "",
+          name: text("name"),
+          source_labels: splitViewValues(text("source_labels")),
+          exclude_source_labels: splitViewValues(
+            text("exclude_source_labels")
+          ),
+          include_tags: splitViewValues(text("include_tags")),
+          exclude_tags: splitViewValues(text("exclude_tags")),
+          include_keywords: splitViewValues(text("include_keywords")),
+          exclude_keywords: splitViewValues(text("exclude_keywords")),
+          include_authors: splitViewValues(text("include_authors")),
+          exclude_authors: splitViewValues(text("exclude_authors")),
+          include_domains: splitViewValues(text("include_domains")),
+          exclude_domains: splitViewValues(text("exclude_domains")),
+          languages: splitViewValues(text("languages")),
+          media_only: Boolean(field("media_only")?.checked),
+          max_age_hours: Number(text("max_age_hours")) || null,
+        };
+      })
+      .filter((view) => view.name);
+  };
+
   const openChannelModal = (channel = null, { focusSources = false } = {}) => {
     rememberModalFocus();
     state.editChannelId = channel?.id || null;
@@ -3053,6 +3339,7 @@
     }
     const maxAge = $("feed-channel-max-age");
     if (maxAge) maxAge.value = channel?.filter?.max_age_hours ?? "";
+    renderChannelViewEditor(channel?.views || []);
     const enabled = $("feed-channel-enabled");
     if (enabled) enabled.checked = channel ? channel.enabled !== false : true;
     const hidden = $("feed-channel-hidden");
@@ -3113,6 +3400,7 @@
       source_ids: channelSourceIds(),
       enabled: Boolean($("feed-channel-enabled")?.checked),
       hidden: Boolean($("feed-channel-hidden")?.checked),
+      views: collectChannelViews(),
     };
     try {
       if (status) {
@@ -3132,6 +3420,7 @@
       closeModal("feed-channel-modal");
       if (state.selected) closeReader();
       state.channel = saved?.id || state.channel;
+      state.channelViewId = null;
       state.source = null;
       await Promise.all([loadChannels(), loadStatus()]);
       await loadItems({ reset: true });
@@ -3205,6 +3494,7 @@
         .forEach((folder) => {
           const row = document.createElement("div");
           row.className = "feed-manage-folder";
+          row.dataset.hidden = String(Boolean(folder.hidden));
           row.style.paddingLeft = `${10 + depth * 18}px`;
           const info = document.createElement("div");
           const name = document.createElement("div");
@@ -3219,6 +3509,7 @@
           const pieces = [
             `${fmtNumber(count)} source${count === 1 ? "" : "s"}`,
           ];
+          if (folder.hidden) pieces.push("hidden");
           if (subfolders) {
             pieces.push(
               `${fmtNumber(subfolders)} subfolder${subfolders === 1 ? "" : "s"}`
@@ -3237,12 +3528,19 @@
             closeModal("feed-manage-modal");
             openFolderModal(folder);
           });
+          const visibility = document.createElement("button");
+          visibility.type = "button";
+          visibility.className = "button ghost";
+          visibility.textContent = folder.hidden ? "Unhide" : "Hide";
+          visibility.addEventListener("click", async () => {
+            await setFolderHidden(folder.id, !folder.hidden);
+          });
           const remove = document.createElement("button");
           remove.type = "button";
           remove.className = "button ghost";
           remove.textContent = "Delete";
           remove.addEventListener("click", () => deleteFolder(folder.id));
-          actions.append(edit, remove);
+          actions.append(edit, visibility, remove);
           row.append(info, actions);
           rows.push(row);
           walk(folder.id, depth + 1);
@@ -3847,6 +4145,7 @@
   };
 
   const READER_WIDTH_KEY = "feed.reader_width";
+  const RAIL_WIDTH_KEY = "feed.rail_width";
   const SHOW_HIDDEN_SOURCES_KEY = "feed.show_hidden_sources";
   const BLUR_SENSITIVE_KEY = "feed.blur_sensitive_thumbnails";
   const SOURCES_EXPANDED_KEY = "feed.sources_expanded";
@@ -3950,8 +4249,83 @@
     if (toggle) toggle.checked = state.showHiddenSources;
   };
 
+  const clampRailWidth = (width) => {
+    const maximum = Math.max(
+      180,
+      Math.min(420, window.innerWidth - 520)
+    );
+    return Math.max(180, Math.min(maximum, Math.round(Number(width) || 238)));
+  };
+
+  const applyRailWidth = (width) => {
+    const clamped = clampRailWidth(width);
+    state.railWidth = clamped;
+    document.documentElement.style.setProperty(
+      "--feed-rail-width",
+      `${clamped}px`
+    );
+    const splitter = $("feed-rail-splitter");
+    if (splitter) {
+      splitter.setAttribute("aria-valuenow", String(clamped));
+      splitter.setAttribute(
+        "aria-valuemax",
+        String(
+          Math.max(180, Math.min(420, window.innerWidth - 520))
+        )
+      );
+    }
+    applyReaderWidth(state.readerWidth);
+  };
+
+  const saveRailWidth = () => {
+    window.clearTimeout(saveRailWidth.timer);
+    saveRailWidth.timer = window.setTimeout(() => {
+      window.orqella
+        .call("storage.set", { key: RAIL_WIDTH_KEY, value: state.railWidth })
+        .catch(() => {});
+    }, 250);
+  };
+
+  const loadRailWidth = async () => {
+    try {
+      const value = await window.orqella.call("storage.get", {
+        key: RAIL_WIDTH_KEY,
+      });
+      const width = Number(value);
+      if (Number.isFinite(width) && width > 0) applyRailWidth(width);
+    } catch {
+      // Storage is optional; the default width still works.
+    }
+  };
+
+  const startRailSplitterDrag = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    const splitter = $("feed-rail-splitter");
+    if (!splitter) return;
+    splitter.dataset.dragging = "true";
+    document.body.classList.add("feed-resizing");
+    const move = (moveEvent) => applyRailWidth(moveEvent.clientX);
+    const stop = () => {
+      splitter.dataset.dragging = "false";
+      document.body.classList.remove("feed-resizing");
+      window.removeEventListener("pointermove", move);
+      saveRailWidth();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
+  };
+
+  const handleRailSplitterKey = (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    applyRailWidth(state.railWidth + (event.key === "ArrowLeft" ? -20 : 20));
+    saveRailWidth();
+  };
+
   const clampReaderWidth = (width) => {
-    const available = window.innerWidth - 238 - 260;
+    const available = window.innerWidth - state.railWidth - 267;
     const maximum = Math.max(360, Math.min(900, available));
     return Math.max(320, Math.min(maximum, Math.round(Number(width) || 460)));
   };
@@ -3963,7 +4337,7 @@
     const splitter = $("feed-splitter");
     if (splitter) {
       splitter.setAttribute("aria-valuenow", String(clamped));
-      const available = window.innerWidth - 238 - 260;
+      const available = window.innerWidth - state.railWidth - 267;
       splitter.setAttribute(
         "aria-valuemax",
         String(Math.max(360, Math.min(900, available)))
@@ -4031,6 +4405,10 @@
       applyChannelSourceScope();
       updateChannelPreview();
     });
+    $("feed-channel-add-view")?.addEventListener("click", () => {
+      const row = addChannelViewRow();
+      row?.querySelector('[data-view-field="name"]')?.focus();
+    });
     $("feed-channel-delete")?.addEventListener("click", () => {
       if (state.editChannelId) deleteChannel(state.editChannelId);
     });
@@ -4051,6 +4429,13 @@
       );
       closeFolderMenu({ restoreFocus: false });
       if (folder) openFolderModal(folder);
+    });
+    $("feed-folder-menu-hidden")?.addEventListener("click", async () => {
+      const folder = state.folders.find(
+        (entry) => entry.id === state.folderMenuId
+      );
+      closeFolderMenu({ restoreFocus: false });
+      if (folder) await setFolderHidden(folder.id, !folder.hidden);
     });
     $("feed-folder-menu-delete")?.addEventListener("click", async () => {
       const id = state.folderMenuId;
@@ -4346,7 +4731,11 @@
     const splitter = $("feed-splitter");
     splitter?.addEventListener("pointerdown", startSplitterDrag);
     splitter?.addEventListener("keydown", handleSplitterKey);
+    const railSplitter = $("feed-rail-splitter");
+    railSplitter?.addEventListener("pointerdown", startRailSplitterDrag);
+    railSplitter?.addEventListener("keydown", handleRailSplitterKey);
     window.addEventListener("resize", () => {
+      applyRailWidth(state.railWidth);
       if (window.innerWidth >= 1000) applyReaderWidth(state.readerWidth);
     });
 
@@ -4620,6 +5009,7 @@
       await loadMeta();
       await Promise.all([
         loadMediaPrefix(),
+        loadRailWidth(),
         loadReaderWidth(),
         loadShowHiddenSources(),
         loadBlurSensitive(),

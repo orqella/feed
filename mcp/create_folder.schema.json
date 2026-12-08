@@ -8,8 +8,14 @@
     "parent_id": {
       "type": "string",
       "description": "Optional parent folder id from the state tool. Empty or omitted creates a top-level folder."
+    },
+    "hidden": {
+      "type": "boolean",
+      "description": "Hide the folder from the rail by default. Defaults to false."
     }
   },
-  "required": ["name"],
+  "required": [
+    "name"
+  ],
   "additionalProperties": false
 }

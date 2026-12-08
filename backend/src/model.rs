@@ -244,6 +244,95 @@ impl ChannelFilter {
     }
 }
 
+/// A named filter preset within a channel. Item rules are ANDed with the
+/// channel's base filter; source-label of the channel's base labels. It cannot
+/// change source membership.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelViewFilter {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source_labels: Vec<String>,
+    #[serde(default)]
+    pub exclude_source_labels: Vec<String>,
+    #[serde(default)]
+    pub include_tags: Vec<String>,
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    #[serde(default)]
+    pub include_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_keywords: Vec<String>,
+    #[serde(default)]
+    pub include_authors: Vec<String>,
+    #[serde(default)]
+    pub exclude_authors: Vec<String>,
+    #[serde(default)]
+    pub include_domains: Vec<String>,
+    #[serde(default)]
+    pub exclude_domains: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub media_only: bool,
+    #[serde(default)]
+    pub max_age_hours: Option<u64>,
+}
+
+impl ChannelViewFilter {
+    pub fn sanitize(mut self) -> Result<Self, String> {
+        self.name = self.name.trim().chars().take(40).collect();
+        if self.name.is_empty() {
+            return Err("view filter name is required".to_string());
+        }
+        self.source_labels = clean_channel_list(self.source_labels, 12, 80, true);
+        self.exclude_source_labels = clean_channel_list(self.exclude_source_labels, 12, 80, true);
+        self.include_tags = clean_channel_list(self.include_tags, 24, 80, false);
+        self.exclude_tags = clean_channel_list(self.exclude_tags, 24, 80, false);
+        self.include_keywords = clean_channel_list(self.include_keywords, 16, 80, false);
+        self.exclude_keywords = clean_channel_list(self.exclude_keywords, 16, 80, false);
+        self.include_authors = clean_channel_list(self.include_authors, 24, 120, false);
+        self.exclude_authors = clean_channel_list(self.exclude_authors, 24, 120, false);
+        self.include_domains = clean_domains(self.include_domains)?;
+        self.exclude_domains = clean_domains(self.exclude_domains)?;
+        self.languages = clean_channel_list(self.languages, 12, 16, true);
+        if let Some(hours) = self.max_age_hours
+            && !(1..=24 * 365).contains(&hours)
+        {
+            return Err("view filter max age must be between 1 and 8760 hours".to_string());
+        }
+        Ok(self)
+    }
+
+    /// Add this preset's item-level rules to a channel filter. Source-label
+    /// constraints are applied separately so they remain ANDed with the base
+    /// channel labels rather than joining their OR list.
+    pub fn merge_into(&self, base: &mut ChannelFilter) {
+        base.include_tags.extend(self.include_tags.iter().cloned());
+        base.exclude_tags.extend(self.exclude_tags.iter().cloned());
+        base.include_keywords
+            .extend(self.include_keywords.iter().cloned());
+        base.exclude_keywords
+            .extend(self.exclude_keywords.iter().cloned());
+        base.include_authors
+            .extend(self.include_authors.iter().cloned());
+        base.exclude_authors
+            .extend(self.exclude_authors.iter().cloned());
+        base.include_domains
+            .extend(self.include_domains.iter().cloned());
+        base.exclude_domains
+            .extend(self.exclude_domains.iter().cloned());
+        base.languages.extend(self.languages.iter().cloned());
+        base.media_only |= self.media_only;
+        base.max_age_hours = match (base.max_age_hours, self.max_age_hours) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (left, right) => left.or(right),
+        };
+    }
+}
+
 fn clean_channel_list(
     values: Vec<String>,
     max_items: usize,
@@ -313,6 +402,7 @@ pub struct ChannelRow {
     pub position: i64,
     pub enabled: i64,
     pub hidden: i64,
+    pub views_json: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -329,6 +419,10 @@ impl ChannelRow {
     pub fn hidden(&self) -> bool {
         self.hidden != 0
     }
+
+    pub fn views(&self) -> Vec<ChannelViewFilter> {
+        serde_json::from_str(&self.views_json).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -337,8 +431,15 @@ pub struct FolderRow {
     pub name: String,
     pub parent_id: Option<String>,
     pub position: i64,
+    pub hidden: i64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl FolderRow {
+    pub fn hidden(&self) -> bool {
+        self.hidden != 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -351,6 +452,7 @@ pub struct ChannelView {
     pub position: i64,
     pub enabled: bool,
     pub hidden: bool,
+    pub views: Vec<ChannelViewFilter>,
     pub source_ids: Vec<String>,
     pub unread_count: i64,
     pub total_count: i64,

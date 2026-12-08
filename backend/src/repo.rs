@@ -338,7 +338,7 @@ pub async fn update_source(
     get_source(pool, id).await
 }
 
-const FOLDER_COLUMNS: &str = "id, name, parent_id, position, created_at, updated_at";
+const FOLDER_COLUMNS: &str = "id, name, parent_id, position, hidden, created_at, updated_at";
 
 pub async fn list_folders(pool: &SqlitePool) -> sqlx::Result<Vec<FolderRow>> {
     let sql =
@@ -377,6 +377,7 @@ pub async fn create_folder(
     pool: &SqlitePool,
     name: &str,
     parent_id: Option<&str>,
+    hidden: bool,
 ) -> sqlx::Result<FolderRow> {
     let now = now_rfc3339();
     let id = new_id();
@@ -387,13 +388,15 @@ pub async fn create_folder(
     .fetch_one(pool)
     .await?;
     sqlx::query(
-        "INSERT INTO folders (id, name, parent_id, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO folders
+         (id, name, parent_id, position, hidden, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(name)
     .bind(parent_id)
     .bind(position)
+    .bind(if hidden { 1i64 } else { 0i64 })
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -406,15 +409,18 @@ pub async fn update_folder(
     id: &str,
     name: &str,
     parent_id: Option<&str>,
+    hidden: bool,
 ) -> sqlx::Result<Option<FolderRow>> {
-    let result =
-        sqlx::query("UPDATE folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
-            .bind(parent_id)
-            .bind(now_rfc3339())
-            .bind(id)
-            .execute(pool)
-            .await?;
+    let result = sqlx::query(
+        "UPDATE folders SET name = ?, parent_id = ?, hidden = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(name)
+    .bind(parent_id)
+    .bind(if hidden { 1i64 } else { 0i64 })
+    .bind(now_rfc3339())
+    .bind(id)
+    .execute(pool)
+    .await?;
     if result.rows_affected() == 0 {
         return Ok(None);
     }
@@ -515,7 +521,7 @@ pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
 }
 
 const CHANNEL_COLUMNS: &str =
-    "id, name, filter_json, sort, position, enabled, hidden, created_at, updated_at";
+    "id, name, filter_json, sort, position, enabled, hidden, views_json, created_at, updated_at";
 
 pub async fn list_channels(pool: &SqlitePool) -> sqlx::Result<Vec<ChannelRow>> {
     let sql = format!(
@@ -550,6 +556,7 @@ pub struct NewChannel {
     pub position: Option<i64>,
     pub enabled: bool,
     pub hidden: bool,
+    pub views: Vec<crate::model::ChannelViewFilter>,
     pub source_ids: Vec<String>,
 }
 
@@ -560,6 +567,7 @@ pub struct ChannelUpdate {
     pub position: i64,
     pub enabled: bool,
     pub hidden: bool,
+    pub views: Vec<crate::model::ChannelViewFilter>,
     pub source_ids: Vec<String>,
 }
 
@@ -586,6 +594,7 @@ pub async fn create_channel(pool: &SqlitePool, channel: NewChannel) -> sqlx::Res
     let now = now_rfc3339();
     let id = new_id();
     let filter_json = serde_json::to_string(&channel.filter).unwrap_or_else(|_| "{}".to_string());
+    let views_json = serde_json::to_string(&channel.views).unwrap_or_else(|_| "[]".to_string());
     let position = match channel.position {
         Some(position) => position,
         None => {
@@ -597,8 +606,8 @@ pub async fn create_channel(pool: &SqlitePool, channel: NewChannel) -> sqlx::Res
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "INSERT INTO channels
-         (id, name, filter_json, sort, position, enabled, hidden, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, name, filter_json, sort, position, enabled, hidden, views_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&channel.name)
@@ -607,6 +616,7 @@ pub async fn create_channel(pool: &SqlitePool, channel: NewChannel) -> sqlx::Res
     .bind(position)
     .bind(if channel.enabled { 1i64 } else { 0i64 })
     .bind(if channel.hidden { 1i64 } else { 0i64 })
+    .bind(views_json)
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
@@ -625,10 +635,11 @@ pub async fn update_channel(
 ) -> sqlx::Result<Option<ChannelRow>> {
     let now = now_rfc3339();
     let filter_json = serde_json::to_string(&channel.filter).unwrap_or_else(|_| "{}".to_string());
+    let views_json = serde_json::to_string(&channel.views).unwrap_or_else(|_| "[]".to_string());
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         "UPDATE channels SET name = ?, filter_json = ?, sort = ?, position = ?, enabled = ?,
-         hidden = ?, updated_at = ? WHERE id = ?",
+         hidden = ?, views_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&channel.name)
     .bind(filter_json)
@@ -636,6 +647,7 @@ pub async fn update_channel(
     .bind(channel.position)
     .bind(if channel.enabled { 1i64 } else { 0i64 })
     .bind(if channel.hidden { 1i64 } else { 0i64 })
+    .bind(views_json)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -1004,6 +1016,10 @@ pub struct ItemQuery {
     pub filter: Option<ChannelFilter>,
     /// Source membership; empty means every enabled source.
     pub channel_sources: Vec<String>,
+    /// Optional source labels required by a channel view filter. This is
+    /// ANDed with the base channel filter instead of joining its OR list.
+    pub view_source_labels: Vec<String>,
+    pub view_exclude_source_labels: Vec<String>,
     /// Include items from sources marked hidden. Used by the UI's
     /// "Show hidden sources" override.
     pub include_hidden_sources: bool,
@@ -1631,6 +1647,22 @@ fn apply_filters(
     }
     if !query.include_hidden_sources {
         builder.push(" AND s.hidden = 0");
+    }
+    if !query.view_source_labels.is_empty() {
+        builder.push(
+            " AND EXISTS (SELECT 1 FROM json_each(s.labels_json)
+             WHERE lower(json_each.value) IN ",
+        );
+        push_string_values(builder, &query.view_source_labels, true);
+        builder.push(")");
+    }
+    if !query.view_exclude_source_labels.is_empty() {
+        builder.push(
+            " AND NOT EXISTS (SELECT 1 FROM json_each(s.labels_json)
+             WHERE lower(json_each.value) IN ",
+        );
+        push_string_values(builder, &query.view_exclude_source_labels, true);
+        builder.push(")");
     }
     builder.push(" AND st.hidden_at IS NULL");
 
@@ -2937,6 +2969,7 @@ mod tests {
                 position: None,
                 enabled: true,
                 hidden: true,
+                views: Vec::new(),
                 source_ids: vec![alpha.id.clone()],
             },
         )
@@ -2959,6 +2992,7 @@ mod tests {
                 position: channel.position,
                 enabled: true,
                 hidden: false,
+                views: Vec::new(),
                 source_ids: vec![alpha.id.clone(), beta.id.clone()],
             },
         )
@@ -2984,11 +3018,17 @@ mod tests {
     #[tokio::test]
     async fn folders_nest_and_delete_moves_children_up() {
         let pool = test_pool().await;
-        let root = create_folder(&pool, "Video", None).await.unwrap();
-        let child = create_folder(&pool, "YouTube", Some(&root.id))
+        let root = create_folder(&pool, "Video", None, true).await.unwrap();
+        assert!(root.hidden());
+        let shown = update_folder(&pool, &root.id, "Video", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!shown.hidden());
+        let child = create_folder(&pool, "YouTube", Some(&root.id), false)
             .await
             .unwrap();
-        let grandchild = create_folder(&pool, "Channels", Some(&child.id))
+        let grandchild = create_folder(&pool, "Channels", Some(&child.id), false)
             .await
             .unwrap();
         assert!(
@@ -3033,10 +3073,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channel_view_filters_add_source_labels_and_item_rules() {
+        let pool = test_pool().await;
+        let creator = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Creator".to_string(),
+                config: serde_json::json!({"url": "https://creator.example/feed"}),
+                labels: vec!["vtuber".to_string(), "vtuber-creator".to_string()],
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let clips = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Clips".to_string(),
+                config: serde_json::json!({"url": "https://clips.example/feed"}),
+                labels: vec!["vtuber".to_string(), "vtuber-clips".to_string()],
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &creator.id,
+            &[channel_item(
+                "debut",
+                "https://creator.example/debut",
+                "New VTuber debut stream",
+                &[],
+                "en",
+                Vec::new(),
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &clips.id,
+            &[channel_item(
+                "clip",
+                "https://clips.example/clip",
+                "Funny clip compilation",
+                &[],
+                "en",
+                Vec::new(),
+            )],
+            false,
+        )
+        .await
+        .unwrap();
+
+        let view = crate::model::ChannelViewFilter {
+            id: "clips".to_string(),
+            name: "Clips".to_string(),
+            source_labels: vec!["vtuber-clips".to_string()],
+            ..crate::model::ChannelViewFilter::default()
+        };
+        let mut base = ChannelFilter {
+            labels: vec!["vtuber".to_string()],
+            ..ChannelFilter::default()
+        };
+        view.merge_into(&mut base);
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 10,
+            filter: Some(base),
+            view_source_labels: view.source_labels,
+            ..ItemQuery::default()
+        };
+        let page = list_items(&pool, &query, false).await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "Funny clip compilation");
+
+        let mut keyword_view = crate::model::ChannelViewFilter {
+            id: "debuts".to_string(),
+            name: "Debuts".to_string(),
+            include_keywords: vec!["debut".to_string()],
+            ..crate::model::ChannelViewFilter::default()
+        };
+        keyword_view = keyword_view.sanitize().unwrap();
+        let mut base = ChannelFilter {
+            labels: vec!["vtuber-creator".to_string()],
+            ..ChannelFilter::default()
+        };
+        keyword_view.merge_into(&mut base);
+        let query = ItemQuery {
+            channel: "all".to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 10,
+            filter: Some(base),
+            view_source_labels: keyword_view.source_labels,
+            ..ItemQuery::default()
+        };
+        let page = list_items(&pool, &query, false).await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "New VTuber debut stream");
+    }
+
+    #[tokio::test]
     async fn deleting_a_folder_tree_can_remove_sources_but_keeps_child_folders() {
         let pool = test_pool().await;
-        let root = create_folder(&pool, "Root", None).await.unwrap();
-        let child = create_folder(&pool, "Child", Some(&root.id)).await.unwrap();
+        let root = create_folder(&pool, "Root", None, false).await.unwrap();
+        let child = create_folder(&pool, "Child", Some(&root.id), false)
+            .await
+            .unwrap();
         let source = create_source(
             &pool,
             NewSource {
@@ -3175,6 +3331,7 @@ mod tests {
                 position: None,
                 enabled: true,
                 hidden: false,
+                views: Vec::new(),
                 source_ids: vec![source.id.clone()],
             },
         )

@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.13.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.14.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -165,7 +165,13 @@ slice. Built-in channels are virtual:
 - **Saved** — items with `saved_at`, independent of source health.
 
 A channel is not a folder. The same item can appear in several channels, and
-read/saved state is global. A custom channel also has a hidden flag. A hidden
+read/saved state is global. A custom channel also has a hidden flag. Its
+`views_json` stores up to 12 named view filters. A view has a stable id/name,
+optional source-label requirements, and the same item-level rules as a channel
+(tags, keywords, authors, domains, languages, media, max age). Selecting a view
+merges those item rules into the channel filter and applies source-label
+constraints separately, so source membership and the base filter remain in
+force. The view does not change the channel sort. A hidden
 channel leaves the rail by default but keeps its rules, membership, and
 position; the visibility toggle reveals it marked `hidden`. Because a channel
 is a saved view rather than an item container, hiding one does not remove
@@ -329,6 +335,7 @@ CREATE TABLE channels (
   position    INTEGER NOT NULL DEFAULT 0,
   enabled     INTEGER NOT NULL DEFAULT 1,
   hidden      INTEGER NOT NULL DEFAULT 0,
+  views_json  TEXT NOT NULL DEFAULT '[]',
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -338,6 +345,7 @@ CREATE TABLE folders (
   name        TEXT NOT NULL,
   parent_id   TEXT REFERENCES folders(id) ON DELETE CASCADE,
   position    INTEGER NOT NULL DEFAULT 0,
+  hidden      INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -832,9 +840,11 @@ Responses are JSON; errors use:
   when the recommendations setting is on.
 - `state` — `unread`, `saved`, `all`. The API defaults to unread; the page
   requests `all` because read/unread is no longer a visible mode.
+- `view` — optional named view-filter id for a custom channel. Its rules are
+  ANDed with the channel's base filter.
 - `include_hidden_sources` — include items from sources marked hidden. The UI
-  sends this while **Show hidden sources, channels, and their items** is
-  enabled.
+  sends this while **Show hidden sources, folders, channels, and their items**
+  is enabled.
 - `q` — full-text query.
 - `cursor` — opaque base64 `(published_at, id)` cursor.
 - `limit` — capped at 100 (default 30).
@@ -971,8 +981,9 @@ items plus source, item, and saved counts.
   Mastodon sensitive attachments) is a separate flag: its list thumbnail is
   blurred, with no added warning text, and clicking the thumbnail reveals it.
   Textual CWs and sensitive-media flags can coexist.
-- The reader pane has a draggable splitter on wide screens; the chosen width is
-  persisted in module storage. The source manager and source form scroll
+- The navigation rail and reader pane have draggable splitters on wide screens;
+  both widths persist in module storage and support keyboard arrow resizing.
+  The rail splitter is hidden in the single-column mobile layout. The source manager and source form scroll
   independently of their headers.
 - The list can show thumbnails from item media when both "Load images from
   source sites" and "Show feed thumbnails" are enabled. The sidecar fetches
@@ -1005,9 +1016,14 @@ items plus source, item, and saved counts.
 - Edit source: same form; changing the interval or config resets backoff.
 - Source health: last success, last error, next fetch, item count, a manual
   refresh, and an "Older" action for backfill-capable kinds.
+- Folders have an independent hidden flag. Hidden folders leave the rail by
+  default and return with the shared visibility toggle, marked `hidden`.
+  Folder branches whose sources are all hidden disappear with those sources
+  when the toggle is off; a folder with no sources stays visible. Hiding a
+  folder is organizational and never hides its items from All or other views.
 - Source folders are optional nested groups. The source editor chooses a
-  folder; Settings creates, renames, moves, and deletes folders. Folder rows
-  also have a context menu with Rename and Delete. Deleting a folder always
+  folder; Settings creates, renames, moves, hides, and deletes folders. Folder
+  rows also have a context menu with Rename, Hide/Unhide, and Delete. Deleting a folder always
   re-homes child folders; by default sources move up one level, and an optional
   confirmation checkbox deletes every source in the subtree (including items
   and saved state). The rail starts with Sources collapsed and remembers the
@@ -1023,7 +1039,13 @@ items plus source, item, and saved counts.
   feeding a built-in empty view still offers **Add source**.
 - A channel editor exposes an **All enabled sources** toggle, source
   membership, labels, include/exclude tags and keywords, authors, domains,
-  languages, media-only, max age, and sort.
+  languages, media-only, max age, and sort. It also has a **View filters**
+  section: named presets with optional required/excluded source labels and
+  item-level rules. Up to 12 presets are stored per channel.
+- While viewing a channel with presets, a chip row shows **All** plus each
+  view. Toggling one reloads the channel with the view's rules; clicking the
+  active chip or **All** clears it. The header eyebrow names the active view and
+  an empty view offers to turn it off.
 - A live preview count ("42 items") is computed before saving. With the
   all-sources toggle off and no sources checked, the preview is zero and the
   saved channel stays empty.
@@ -1037,8 +1059,8 @@ items plus source, item, and saved counts.
   negative interaction; restoring records `unhide`.
 - A whole source can be hidden from its editor. Hidden sources leave the
   sidebar by default, but keep fetching. Their items are excluded from every
-  channel, search, and count. **Show hidden sources, channels, and their
-  items** in the hidden-items section reveals their sidebar rows (marked
+  channel, search, and count. **Show hidden sources, folders, channels, and
+  their items** in the hidden-items section reveals their sidebar rows (marked
   `hidden`) and includes their content in all normal views and counts until
   the toggle is turned off. Individually hidden items remain hidden. The
   hidden-items restore list only contains individually hidden items.
@@ -1217,9 +1239,9 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - `GET /api/v1/export?format=json` remains the legacy source-definition
   export; OPML remains the RSS subscription format. The config transfer
   endpoints use `orqella-feed-config` version 1 with `sources` and `channels`
-  arrays. Channels carry filters, sort, hidden/enabled state, `all_sources`, and
-  `source_keys`; sources carry kind/config/labels/interval and an optional
-  folder path. Export auto-includes a selected explicit channel's sources.
+  arrays. Channels carry filters, sort, hidden/enabled state, `all_sources`,
+  `source_keys`, and view filters; sources carry kind/config/labels/interval
+  and an optional folder path. Export auto-includes a selected explicit channel's sources.
   Import reuses identical local sources, creates selected folders, previews
   validation errors, and gives duplicate channel names an `(imported)` suffix.
   A selected channel whose source keys were neither selected nor already local

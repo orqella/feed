@@ -32,13 +32,15 @@ button {
 
 .feed-app {
   display: grid;
-  grid-template-columns: 238px minmax(0, 1fr);
+  grid-template-columns: var(--feed-rail-width, 238px) 7px minmax(0, 1fr);
   height: 100vh;
   min-height: 0;
 }
 
 .feed-app[data-reader="open"] {
-  grid-template-columns: 238px minmax(0, 1fr) minmax(360px, 460px);
+  grid-template-columns:
+    var(--feed-rail-width, 238px) 7px minmax(0, 1fr)
+    minmax(360px, 460px);
 }
 
 .feed-splitter {
@@ -537,6 +539,24 @@ button {
   white-space: nowrap;
 }
 
+.feed-channel-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--panel) 45%, transparent);
+}
+
+.feed-channel-views .chip[data-active="true"] {
+  border-color: color-mix(in oklab, var(--mint) 55%, var(--line));
+  color: var(--mint);
+}
+
+.feed-channel-views .chip {
+  cursor: pointer;
+}
+
 .feed-list-actions {
   display: flex;
   align-items: center;
@@ -701,9 +721,17 @@ button {
 
 /* Reader */
 
+@media (min-width: 900px) {
+  .feed-rail-splitter {
+    display: block;
+  }
+}
+
 @media (min-width: 1000px) {
   .feed-app[data-reader="open"] {
-    grid-template-columns: 238px minmax(0, 1fr) 7px var(--feed-reader-width, 460px);
+    grid-template-columns:
+      var(--feed-rail-width, 238px) 7px minmax(0, 1fr) 7px
+      var(--feed-reader-width, 460px);
   }
 
   .feed-app[data-reader="open"] .feed-splitter {
@@ -1662,6 +1690,41 @@ body.feed-resizing {
   margin: 0;
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.feed-channel-views-field {
+  padding-top: 4px;
+}
+
+.feed-channel-view {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.feed-channel-view-head {
+  align-items: center;
+  gap: 8px;
+}
+
+.feed-channel-view-head input {
+  flex: 1;
+}
+
+.feed-channel-view details {
+  margin-top: 8px;
+}
+
+.feed-channel-view summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.feed-channel-view .feed-form-grid {
+  margin-top: 8px;
 }
 
 .feed-config-tools {

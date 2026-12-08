@@ -66,6 +66,8 @@
       </div>
     </aside>
 
+    <div class="feed-splitter feed-rail-splitter" id="feed-rail-splitter" role="separator" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="420" aria-valuenow="238" tabindex="0" title="Drag to resize navigation"></div>
+
     <section class="feed-list-pane" aria-label="Items">
       <header class="page-head feed-list-head">
         <div class="feed-list-title">
@@ -78,6 +80,8 @@
           <button class="button ghost feed-mobile-only" type="button" id="feed-menu-toggle">Menu</button>
         </div>
       </header>
+
+      <div class="feed-channel-views" id="feed-channel-views" hidden></div>
 
       <div class="card feed-banner" id="feed-error" hidden>
         <p class="eyebrow">Something went wrong</p>
@@ -243,7 +247,7 @@
             </p>
             <label class="feed-check feed-hidden-source-toggle">
               <input type="checkbox" id="feed-show-hidden-sources">
-              <span>Show hidden sources, channels, and their items</span>
+              <span>Show hidden sources, folders, channels, and their items</span>
             </label>
             <label class="feed-check feed-hidden-source-toggle">
               <input type="checkbox" id="feed-blur-sensitive" checked>
@@ -420,6 +424,14 @@
             <input type="checkbox" id="feed-channel-media">
             <span>Only items with media</span>
           </label>
+          <div class="field feed-channel-views-field">
+            <div class="row spread">
+              <span>View filters</span>
+              <button class="button ghost" type="button" id="feed-channel-add-view">Add filter</button>
+            </div>
+            <p class="small muted">Named toggles shown while viewing this channel. Each view adds rules on top of the channel's base filter and source membership.</p>
+            <div id="feed-channel-views-editor"></div>
+          </div>
           <p class="small muted" id="feed-channel-preview">Preview: —</p>
           <p class="small feed-form-status" id="feed-channel-status" role="status"></p>
         </div>
@@ -562,6 +574,7 @@
   <div class="feed-source-menu" id="feed-folder-menu" role="menu" hidden>
     <p class="feed-source-menu-name" id="feed-folder-menu-name"></p>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-folder-menu-rename">Rename</button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-folder-menu-hidden">Hide folder</button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-folder-menu-delete">Delete…</button>
   </div>
 

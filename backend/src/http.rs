@@ -30,7 +30,8 @@ use crate::{
     http_client::SafeClient,
     ingest::{Ingestor, TestOutcome},
     model::{
-        ChannelFilter, ChannelView, Counts, ItemDetail, ItemListResponse, ItemStateView, SourceView,
+        ChannelFilter, ChannelView, ChannelViewFilter, Counts, ItemDetail, ItemListResponse,
+        ItemStateView, SourceView,
     },
     opml, rank, readability, repo,
 };
@@ -266,6 +267,8 @@ struct CreateFolderRequest {
     name: String,
     #[serde(default)]
     parent_id: Option<String>,
+    #[serde(default)]
+    hidden: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,6 +277,8 @@ struct PatchFolderRequest {
     name: Option<String>,
     #[serde(default)]
     parent_id: Option<String>,
+    #[serde(default)]
+    hidden: Option<bool>,
 }
 
 fn clean_folder_name(raw: &str) -> Result<String, ApiError> {
@@ -331,9 +336,14 @@ async fn create_folder(
 ) -> Result<Response, ApiError> {
     let name = clean_folder_name(&body.name)?;
     let parent_id = validate_folder_parent(&state, clean_folder_parent(body.parent_id)).await?;
-    let folder = repo::create_folder(&state.pool, &name, parent_id.as_deref())
-        .await
-        .map_err(|error| ApiError::internal("folder_create_failed", error))?;
+    let folder = repo::create_folder(
+        &state.pool,
+        &name,
+        parent_id.as_deref(),
+        body.hidden.unwrap_or(false),
+    )
+    .await
+    .map_err(|error| ApiError::internal("folder_create_failed", error))?;
     Ok((StatusCode::CREATED, Json(folder)).into_response())
 }
 
@@ -346,6 +356,7 @@ async fn update_folder(
         .await
         .map_err(|error| ApiError::internal("folder_unavailable", error))?
         .ok_or_else(|| ApiError::not_found("folder_not_found", "That folder does not exist."))?;
+    let existing_hidden = existing.hidden();
     let name = match body.name.as_deref() {
         Some(name) => clean_folder_name(name)?,
         None => existing.name,
@@ -381,10 +392,16 @@ async fn update_folder(
             ));
         }
     }
-    let folder = repo::update_folder(&state.pool, &id, &name, parent_id.as_deref())
-        .await
-        .map_err(|error| ApiError::internal("folder_update_failed", error))?
-        .ok_or_else(|| ApiError::not_found("folder_not_found", "That folder does not exist."))?;
+    let folder = repo::update_folder(
+        &state.pool,
+        &id,
+        &name,
+        parent_id.as_deref(),
+        body.hidden.unwrap_or(existing_hidden),
+    )
+    .await
+    .map_err(|error| ApiError::internal("folder_update_failed", error))?
+    .ok_or_else(|| ApiError::not_found("folder_not_found", "That folder does not exist."))?;
     Ok(Json(folder))
 }
 
@@ -863,6 +880,7 @@ async fn channel_views(
             position: 0,
             enabled: true,
             hidden: false,
+            views: Vec::new(),
             source_ids: Vec::new(),
             unread_count: unread,
             total_count: counts.total,
@@ -887,6 +905,7 @@ async fn channel_views(
         let filter = row.filter();
         let enabled = row.enabled();
         let hidden = row.hidden();
+        let channel_views = row.views();
         views.push(ChannelView {
             id: row.id,
             name: row.name,
@@ -896,6 +915,7 @@ async fn channel_views(
             position: row.position,
             enabled,
             hidden,
+            views: channel_views,
             source_ids,
             unread_count: counts.unread,
             total_count: counts.total,
@@ -1022,6 +1042,30 @@ async fn validate_source_ids(
     Ok(out)
 }
 
+fn sanitize_channel_views(
+    views: Vec<ChannelViewFilter>,
+) -> Result<Vec<ChannelViewFilter>, ApiError> {
+    if views.len() > 12 {
+        return Err(ApiError::bad_request(
+            "too_many_channel_views",
+            "A channel can have at most 12 view filters.",
+        ));
+    }
+    let mut out = Vec::new();
+    let mut ids = HashSet::new();
+    for view in views {
+        let mut view = view
+            .sanitize()
+            .map_err(|message| ApiError::bad_request("invalid_channel_view", message))?;
+        if view.id.trim().is_empty() || !ids.insert(view.id.clone()) {
+            view.id = repo::new_id();
+            ids.insert(view.id.clone());
+        }
+        out.push(view);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Deserialize)]
 struct CreateChannelRequest {
     name: String,
@@ -1036,6 +1080,8 @@ struct CreateChannelRequest {
     #[serde(default)]
     hidden: Option<bool>,
     #[serde(default)]
+    views: Vec<ChannelViewFilter>,
+    #[serde(default)]
     position: Option<i64>,
 }
 
@@ -1047,6 +1093,7 @@ async fn insert_channel(
     let mut filter = sanitize_channel_filter(body.filter)?;
     let sort = channel_sort(body.sort.as_deref())?;
     let source_ids = validate_source_ids(state, body.source_ids).await?;
+    let views = sanitize_channel_views(body.views)?;
     filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let row = repo::create_channel(
         &state.pool,
@@ -1057,6 +1104,7 @@ async fn insert_channel(
             position: body.position,
             enabled: body.enabled.unwrap_or(true),
             hidden: body.hidden.unwrap_or(false),
+            views,
             source_ids,
         },
     )
@@ -1078,6 +1126,7 @@ async fn insert_channel(
     let filter = row.filter();
     let enabled = row.enabled();
     let hidden = row.hidden();
+    let channel_views = row.views();
     Ok(ChannelView {
         id: row.id,
         name: row.name,
@@ -1087,6 +1136,7 @@ async fn insert_channel(
         position: row.position,
         enabled,
         hidden,
+        views: channel_views,
         source_ids,
         unread_count: counts.unread,
         total_count: counts.total,
@@ -1118,6 +1168,8 @@ struct PatchChannelRequest {
     #[serde(default)]
     hidden: Option<bool>,
     #[serde(default)]
+    views: Option<Vec<ChannelViewFilter>>,
+    #[serde(default)]
     position: Option<i64>,
 }
 
@@ -1139,6 +1191,10 @@ async fn update_channel(
         None => existing.filter(),
     };
     let sort = channel_sort(body.sort.as_deref().or(Some(existing.sort.as_str())))?;
+    let views = match body.views {
+        Some(views) => sanitize_channel_views(views)?,
+        None => existing.views(),
+    };
     let source_ids = match body.source_ids {
         Some(ids) => validate_source_ids(&state, ids).await?,
         None => repo::channel_source_ids(&state.pool, &id)
@@ -1156,6 +1212,7 @@ async fn update_channel(
             position: body.position.unwrap_or(existing.position),
             enabled: body.enabled.unwrap_or(existing.enabled()),
             hidden: body.hidden.unwrap_or(existing.hidden()),
+            views,
             source_ids,
         },
     )
@@ -1178,6 +1235,7 @@ async fn update_channel(
     let filter = row.filter();
     let enabled = row.enabled();
     let hidden = row.hidden();
+    let channel_views = row.views();
     Ok(Json(ChannelView {
         id: row.id,
         name: row.name,
@@ -1187,6 +1245,7 @@ async fn update_channel(
         position: row.position,
         enabled,
         hidden,
+        views: channel_views,
         source_ids,
         unread_count: counts.unread,
         total_count: counts.total,
@@ -1332,6 +1391,7 @@ struct ChannelQueryInput {
     q: Option<String>,
     cursor: Option<String>,
     limit: i64,
+    view: Option<String>,
     include_hidden_sources: bool,
 }
 
@@ -1347,12 +1407,15 @@ async fn resolve_channel_query(
         q,
         cursor,
         limit,
+        view,
         include_hidden_sources,
     } = input;
     let mut channel = channel_id.clone();
 
     let mut filter = None;
     let mut channel_sources = Vec::new();
+    let mut view_source_labels = Vec::new();
+    let mut view_exclude_source_labels = Vec::new();
     let mut explicit_sources = false;
     let mut rankable = false;
     let mut count_key = None;
@@ -1369,14 +1432,28 @@ async fn resolve_channel_query(
         channel_sources = repo::channel_source_ids(&state.pool, &row.id)
             .await
             .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-        filter = Some(row.filter());
+        let mut base_filter = row.filter();
+        if let Some(view) = view
+            .as_deref()
+            .and_then(|view_id| row.views().into_iter().find(|entry| entry.id == view_id))
+        {
+            view.merge_into(&mut base_filter);
+            view_source_labels = view.source_labels;
+            view_exclude_source_labels = view.exclude_source_labels;
+        }
+        filter = Some(base_filter);
         explicit_sources = !channel_sources.is_empty()
             || filter
                 .as_ref()
                 .map(|value| !value.labels.is_empty())
                 .unwrap_or(false);
         if simple_counts {
-            count_key = Some(format!("channel:{}:{}", row.id, row.updated_at));
+            count_key = Some(format!(
+                "channel:{}:{}:{}",
+                row.id,
+                row.updated_at,
+                view.as_deref().unwrap_or("")
+            ));
         }
         sort = row.sort;
         channel = "all".to_string();
@@ -1412,6 +1489,8 @@ async fn resolve_channel_query(
             limit,
             filter,
             channel_sources,
+            view_source_labels,
+            view_exclude_source_labels,
             include_hidden_sources,
         },
         ranked,
@@ -1447,13 +1526,15 @@ fn rank_cache_key(
         .and_then(|value| serde_json::to_string(value).ok())
         .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         query.channel,
         query.source.as_deref().unwrap_or_default(),
         query.state,
         query.q.as_deref().unwrap_or_default(),
         query.sort,
         query.channel_sources.join(","),
+        query.view_source_labels.join(","),
+        query.view_exclude_source_labels.join(","),
         explicit_sources,
         learned_events,
         interactions,
@@ -1592,6 +1673,8 @@ struct WhyParams {
     #[serde(default)]
     channel: Option<String>,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
     include_hidden_sources: Option<bool>,
 }
 
@@ -1630,6 +1713,7 @@ async fn get_item_why(
             q: None,
             cursor: None,
             limit: 1,
+            view: params.view,
             include_hidden_sources: params.include_hidden_sources.unwrap_or(false),
         },
     )
@@ -1708,6 +1792,8 @@ struct ItemsParams {
     #[serde(default)]
     limit: Option<i64>,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
     include_hidden_sources: Option<bool>,
 }
 
@@ -1734,6 +1820,7 @@ async fn list_items(
             q: params.q,
             cursor: params.cursor,
             limit: params.limit.unwrap_or(30),
+            view: params.view,
             include_hidden_sources: params.include_hidden_sources.unwrap_or(false),
         },
     )
@@ -1756,6 +1843,8 @@ struct MarkAllReadRequest {
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
     include_hidden_sources: Option<bool>,
 }
 
@@ -1774,6 +1863,7 @@ async fn mark_all_read(
             q: body.q,
             cursor: None,
             limit: 1,
+            view: body.view,
             include_hidden_sources: body.include_hidden_sources.unwrap_or(false),
         },
     )
@@ -2428,6 +2518,22 @@ async fn mcp_catalog(
             "media_only": "Only items with media",
             "max_age_hours": "Maximum item age in hours, or null",
             "explicit_sources": "Set automatically when source_ids are used"
+        },
+        "channel_views": {
+            "name": "Toggle label",
+            "source_labels": ["Require any of these source labels"],
+            "exclude_source_labels": ["Reject any of these source labels"],
+            "include_tags": ["Require any listed tag"],
+            "exclude_tags": ["Reject listed tags"],
+            "include_keywords": ["Require any listed keyword"],
+            "exclude_keywords": ["Reject listed keywords"],
+            "include_authors": ["Require any listed author"],
+            "exclude_authors": ["Reject listed authors"],
+            "include_domains": ["Require any listed domain"],
+            "exclude_domains": ["Reject listed domains"],
+            "languages": ["Require any listed language code"],
+            "media_only": "Only items with media",
+            "max_age_hours": "Maximum item age in hours, or null"
         }
     })))
 }
@@ -2496,6 +2602,7 @@ async fn mcp_add_sources(
             position: existing.position,
             enabled: existing.enabled(),
             hidden: existing.hidden(),
+            views: existing.views(),
             source_ids: source_ids.clone(),
         },
     )
@@ -2514,6 +2621,8 @@ struct McpCreateFolderRequest {
     name: String,
     #[serde(default)]
     parent_id: Option<String>,
+    #[serde(default)]
+    hidden: Option<bool>,
 }
 
 async fn mcp_create_folder(
@@ -2522,9 +2631,14 @@ async fn mcp_create_folder(
 ) -> Result<Json<Value>, ApiError> {
     let name = clean_folder_name(&body.name)?;
     let parent_id = validate_folder_parent(&state, clean_folder_parent(body.parent_id)).await?;
-    let folder = repo::create_folder(&state.pool, &name, parent_id.as_deref())
-        .await
-        .map_err(|error| ApiError::internal("folder_create_failed", error))?;
+    let folder = repo::create_folder(
+        &state.pool,
+        &name,
+        parent_id.as_deref(),
+        body.hidden.unwrap_or(false),
+    )
+    .await
+    .map_err(|error| ApiError::internal("folder_create_failed", error))?;
     Ok(Json(json!({ "folder": folder })))
 }
 
@@ -3140,6 +3254,60 @@ mod tests {
         assert_eq!(json["sources"].as_array().unwrap().len(), 1);
         assert_eq!(json["sources"][0]["kind"], "rss");
     }
+    #[tokio::test]
+    async fn resolves_a_channel_view_filter() {
+        let state = test_state().await;
+        let channel = repo::create_channel(
+            &state.pool,
+            repo::NewChannel {
+                name: "VTuber".to_string(),
+                filter: ChannelFilter {
+                    labels: vec!["vtuber".to_string()],
+                    ..ChannelFilter::default()
+                },
+                sort: "new".to_string(),
+                position: None,
+                enabled: true,
+                hidden: true,
+                views: vec![ChannelViewFilter {
+                    id: "clips".to_string(),
+                    name: "Clips".to_string(),
+                    source_labels: vec!["vtuber-clips".to_string()],
+                    include_keywords: vec!["clip".to_string()],
+                    ..ChannelViewFilter::default()
+                }],
+                source_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let spec = resolve_channel_query(
+            &state,
+            ChannelQueryInput {
+                channel_id: channel.id,
+                state_name: "all".to_string(),
+                sort: "new".to_string(),
+                source: None,
+                q: None,
+                cursor: None,
+                limit: 10,
+                view: Some("clips".to_string()),
+                include_hidden_sources: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(spec.query.view_source_labels, vec!["vtuber-clips"]);
+        assert!(
+            spec.query
+                .filter
+                .as_ref()
+                .unwrap()
+                .include_keywords
+                .contains(&"clip".to_string())
+        );
+    }
+
     #[tokio::test]
     async fn creates_nested_folders_and_assigns_sources() {
         let app = router(test_state().await);

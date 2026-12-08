@@ -2,6 +2,26 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.14.0
+
+- Add **channel view filters**: named filter presets configured inside a
+  channel and shown as toggle chips while viewing it. Each preset can require
+  or exclude source labels and add the same item-level rules as a channel
+  (tags, keywords, authors, domains, languages, media, max age). Views are
+  ANDed with the channel's base filter and never change source membership.
+- Persist views in `channels.views_json`, expose them through `/api/v1/items`
+  and `/api/v1/items/:id/why` with a `view` parameter, include them in config
+  export/import, and expose them in the MCP channel-creation schema.
+- Make folders hideable from their editor, context menu, or manager. Hidden
+  folders use the same visibility toggle as sources/channels; folder branches
+  whose sources are all hidden still disappear, while truly empty folders stay
+  visible.
+- Add a persisted draggable splitter for the left navigation rail, including
+  keyboard resizing, so deep folder trees have room.
+- Add a local hidden VTuber setup: nested folders, a curated agency/talent/
+  indie/clip/news/community source roster, and one hidden `VTuber` channel with
+  Debuts, Streams, Music, Clips, News, Indie, Community, JP, and Global views.
+
 ## 0.13.0
 
 - Add `examples/feed-config-starter.json` and an example walkthrough: three
