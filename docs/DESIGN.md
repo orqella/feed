@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.8.3. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.8.4. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -945,7 +945,11 @@ You items plus counts.
 - **Mark all read** applies the active channel, source, or search filter after
   confirmation. Destructive actions use the in-page confirmation dialog
   because sandboxed module iframes do not expose native `confirm()`.
-- Hidden items can be listed and restored from **Sources → Hidden items**.
+- Hiding is a reversible per-item state, not a folder or deletion. A hidden
+  item stays in `items`, keeps its read/saved state, is excluded from every
+  channel/count, and is listed in **Sources → Hidden items** (latest 100) for
+  restore. The hide toast offers Undo for a few seconds. Hiding records a
+  negative interaction; restoring records `unhide`.
 - Custom channels can be reordered with up/down controls in the manager,
   stored in `channels.position`. Built-in counts and custom channels are cached
   for 30 seconds.

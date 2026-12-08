@@ -216,8 +216,13 @@
       <div class="feed-manage-section">
         <div class="row spread">
           <div>
-            <p class="eyebrow">Hidden items</p>
-            <p class="small muted">Hidden items are excluded from every channel until restored.</p>
+            <p class="eyebrow" id="feed-hidden-heading">Hidden items</p>
+            <p class="small muted">
+              Hiding removes an item from every channel but does not delete it.
+              Read and saved state stay. Use the brief Undo toast after hiding,
+              or restore it here. Hiding also teaches the ranker to show less
+              like it.
+            </p>
           </div>
           <button class="button ghost" type="button" id="feed-hidden-refresh">Refresh</button>
         </div>

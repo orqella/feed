@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.8.4
+
+- Clarify hidden-item behavior in the manager and docs.
+- Record `unhide` when an item is restored from Undo or the hidden manager, so
+  the ranking signal is not left one-sided.
+
 ## 0.8.3
 
 - Add JSON mapping templates (`title_template`, `url_template`) and a

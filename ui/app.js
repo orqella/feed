@@ -986,14 +986,17 @@
       }
     });
   };
+  const recordInteraction = (id, kind, surface = "reader") =>
+    api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
+      kind,
+      surface,
+    }).catch(() => {});
+
   const hideItem = async (id) => {
     const item = state.items.find((entry) => entry.id === id) || state.selected;
     const result = await setState(id, { hidden: true });
     if (result) {
-      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
-        kind: "hide",
-        surface: "reader",
-      }).catch(() => {});
+      recordInteraction(id, "hide");
       state.items = state.items.filter((entry) => entry.id !== id);
       if (state.selected?.id === id) closeReader();
       adjustRemovedCounts(item);
@@ -1004,6 +1007,7 @@
         run: async () => {
           const restored = await setState(id, { hidden: false });
           if (restored) {
+            recordInteraction(id, "unhide");
             await loadItems({ reset: true });
             showToast("Item restored");
           }
@@ -1967,6 +1971,10 @@
   const renderHiddenItems = (items) => {
     const list = $("feed-hidden-list");
     if (!list) return;
+    setText(
+      "feed-hidden-heading",
+      items.length ? `Hidden items (${items.length}${items.length === 100 ? "+" : ""})` : "Hidden items"
+    );
     if (!items.length) {
       const empty = document.createElement("p");
       empty.className = "small muted";
@@ -1999,6 +2007,7 @@
             await api("POST", `/api/v1/items/${encodeURIComponent(item.id)}/state`, {
               hidden: false,
             });
+            recordInteraction(item.id, "unhide");
             await Promise.all([
               loadHiddenItems(),
               loadSources(),

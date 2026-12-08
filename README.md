@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.8.3.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.8.4.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub, and declarative custom JSON APIs ingest into a local SQLite store.
 > The page has a list/reader, source management, OPML/JSON import/export,
@@ -99,7 +99,10 @@ languages, media-only, and max age. Deleting every selected source leaves the
 channel empty rather than silently expanding it to every source.
 The editor shows a live preview count before saving. Channel unread counts are
 cached for 30 seconds. The same item can appear in several channels; read,
-saved, and hidden state is global.
+saved, and hidden state is global. Hiding is a reversible removal, not
+deletion: the item stays stored with its read/saved state, disappears from
+every channel, and can be restored from **Sources → Hidden items** or the
+brief Undo toast. Hiding also contributes a negative ranking signal.
 
 ### Ranking and online learning
 
