@@ -9,6 +9,7 @@
     meta: null,
     status: null,
     sources: [],
+    channels: [],
     items: [],
     cursor: null,
     counts: { unread: 0, total: 0 },
@@ -21,7 +22,10 @@
     openedAt: 0,
     readTimer: null,
     editSourceId: null,
+    editChannelId: null,
     currentKind: null,
+    presets: new Map(),
+    channelPreviewTimer: null,
     impressionIds: new Set(),
     searchTimer: null,
     statusTimer: null,
@@ -120,10 +124,15 @@
     });
   };
 
+  const channelMeta = (id = state.channel) =>
+    state.channels.find((channel) => channel.id === id);
+
   const channelTitle = () => {
     if (state.source) {
       return state.sources.find((source) => source.id === state.source)?.name || "Source";
     }
+    const channel = channelMeta();
+    if (channel) return channel.name;
     if (state.channel === "saved") return "Saved";
     if (state.channel === "all") return "All items";
     return "For You";
@@ -134,13 +143,20 @@
     if (state.source) return "Source";
     if (state.channel === "saved") return "Saved for later";
     if (state.channel === "all") return "Everything";
-    return "Your feed";
+    if (state.channel === "for-you") return "Your feed";
+    return "Channel";
   };
+
+  const channelUnread = (channel) =>
+    channel?.id === "saved" ? channel?.total_count : channel?.unread_count;
 
   const updateModeChip = () => {
     const chip = $("feed-mode-chip");
     if (!chip) return;
-    if (state.meta?.features?.recommendations) {
+    const channel = channelMeta();
+    if (channel?.sort === "top") {
+      chip.textContent = "Top engagement";
+    } else if (state.meta?.features?.recommendations) {
       chip.textContent = "Ranked locally";
     } else {
       chip.textContent = "Chronological";
@@ -160,23 +176,13 @@
   };
 
   const updateCounts = () => {
-    const statusStorage = state.status?.storage || {};
-    const source = state.sources.find((item) => item.id === state.source);
-    const filtered = Boolean(state.search || source || state.channel === "saved");
-    const unread = filtered
-      ? (state.counts.unread ?? 0)
-      : (statusStorage.unread ?? state.counts.unread ?? 0);
-    const total = filtered
-      ? (state.counts.total ?? 0)
-      : (statusStorage.items ?? state.counts.total ?? 0);
+    const active = channelMeta();
+    const unread = state.counts.unread ?? channelUnread(active) ?? 0;
+    const total = state.counts.total ?? active?.total_count ?? 0;
     setText("feed-unread-count", `${fmtNumber(unread)} unread · ${fmtNumber(total)} total`);
-    const channelCounts = {
-      "for-you": unread,
-      all: unread,
-      saved: statusStorage.saved ?? 0,
-    };
     document.querySelectorAll("[data-count]").forEach((element) => {
-      element.textContent = fmtNumber(channelCounts[element.dataset.count] ?? 0);
+      const channel = channelMeta(element.dataset.count);
+      element.textContent = fmtNumber(channelUnread(channel) ?? 0);
     });
   };
 
@@ -191,6 +197,9 @@
 
   const loadMeta = async () => {
     state.meta = await api("GET", "/api/v1/meta");
+    state.presets = new Map(
+      (state.meta?.source_presets || []).map((group) => [group.kind, group.presets || []])
+    );
     updateModeChip();
     populateKindSelect();
   };
@@ -200,6 +209,64 @@
     state.sources = Array.isArray(payload?.sources) ? payload.sources : [];
     renderSources();
     renderManageSources();
+    renderManageChannels();
+    updateCounts();
+  };
+
+  const loadChannels = async () => {
+    const payload = await api("GET", "/api/v1/channels");
+    state.channels = Array.isArray(payload?.channels) ? payload.channels : [];
+    if (!state.channels.some((channel) => channel.id === state.channel)) {
+      state.channel = "for-you";
+    }
+    renderChannels();
+    renderManageChannels();
+    updateHeader();
+    updateCounts();
+  };
+
+  const switchChannel = (id) => {
+    state.channel = id;
+    state.source = null;
+    state.search = "";
+    const search = $("feed-search");
+    if (search) search.value = "";
+    updateHeader();
+    closeRail();
+    loadItems({ reset: true });
+  };
+
+  const renderChannels = () => {
+    const list = $("feed-channel-list");
+    if (!list) return;
+    const channels = state.channels.length
+      ? state.channels
+      : [
+          { id: "for-you", name: "For You", builtin: true, unread_count: 0 },
+          { id: "all", name: "All", builtin: true, unread_count: 0 },
+          { id: "saved", name: "Saved", builtin: true, total_count: 0 },
+        ];
+    list.replaceChildren(
+      ...channels.map((channel) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-channel";
+        button.dataset.channel = channel.id;
+        button.dataset.builtin = String(Boolean(channel.builtin));
+        button.dataset.enabled = String(channel.enabled !== false);
+        button.dataset.active = String(!state.source && channel.id === state.channel);
+
+        const name = document.createElement("span");
+        name.textContent = channel.name;
+        const count = document.createElement("span");
+        count.className = "feed-channel-count";
+        count.dataset.count = channel.id;
+        count.textContent = fmtNumber(channelUnread(channel) ?? 0);
+        button.append(name, count);
+        button.addEventListener("click", () => switchChannel(channel.id));
+        return button;
+      })
+    );
     updateCounts();
   };
 
@@ -220,6 +287,7 @@
       button.dataset.source = source.id;
       button.dataset.kind = source.kind;
       button.dataset.error = String(Boolean(source.last_error));
+      button.dataset.attention = String(Boolean(source.needs_attention));
       button.dataset.active = String(source.id === state.source);
 
       const dot = document.createElement("span");
@@ -235,7 +303,15 @@
       count.className = "feed-source-count";
       count.textContent = fmtNumber(source.unread_count);
 
-      button.append(dot, name, count);
+      button.append(dot, name);
+      if (source.needs_attention) {
+        const attention = document.createElement("span");
+        attention.className = "feed-attention";
+        attention.textContent = "!";
+        attention.title = source.last_error || "Needs attention";
+        button.append(attention);
+      }
+      button.append(count);
       button.addEventListener("click", () => {
         state.source = state.source === source.id ? null : source.id;
         state.channel = "all";
@@ -591,6 +667,18 @@
       content.append(pre);
     }
 
+    if (detail.content_warning) {
+      const details = document.createElement("details");
+      details.className = "feed-cw";
+      const summary = document.createElement("summary");
+      summary.textContent = `Content warning: ${detail.content_warning}`;
+      const panel = document.createElement("div");
+      panel.className = "feed-cw-body";
+      while (content.firstChild) panel.append(content.firstChild);
+      details.append(summary, panel);
+      content.append(details);
+    }
+
     const mediaHost = $("feed-reader-media");
     if (mediaHost) {
       const media = Array.isArray(detail.media) ? detail.media : [];
@@ -700,7 +788,7 @@
         )
       );
       await new Promise((resolve) => window.setTimeout(resolve, 500));
-      await Promise.all([loadSources(), loadItems({ reset: true }), loadStatus()]);
+      await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
       showToast("Refresh queued");
     } catch (error) {
       showToast(errorMessage(error), "bad");
@@ -723,10 +811,46 @@
 
   const kindMeta = (kind) => (state.meta?.source_kinds || []).find((entry) => entry.kind === kind);
 
+  const renderSourcePresets = (kind) => {
+    const container = $("feed-source-presets");
+    if (!container) return;
+    const presets = state.presets.get(kind) || [];
+    container.replaceChildren(
+      ...presets.map((preset) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-preset";
+        button.textContent = preset.label;
+        button.addEventListener("click", () => applySourcePreset(preset));
+        return button;
+      })
+    );
+    container.hidden = presets.length === 0;
+  };
+
+  const applySourcePreset = (preset) => {
+    if (!state.currentKind) return;
+    buildSourceFields(state.currentKind, preset.config || {});
+    const name = $("feed-source-name");
+    if (name && preset.name) name.value = preset.name;
+    const interval = $("feed-source-interval");
+    if (interval) {
+      const seconds =
+        preset.interval_seconds || kindMeta(state.currentKind)?.default_interval_seconds || 900;
+      interval.value = String(Math.max(1, Math.round(seconds / 60)));
+    }
+    const status = $("feed-source-status");
+    if (status) {
+      status.textContent = `Preset applied: ${preset.label}`;
+      status.dataset.tone = "good";
+    }
+  };
+
   const buildSourceFields = (kind, config = {}) => {
     const container = $("feed-source-fields");
     if (!container) return;
     const meta = kindMeta(kind);
+    renderSourcePresets(kind);
     container.replaceChildren();
     if (!meta) return;
     for (const field of meta.fields || []) {
@@ -885,7 +1009,7 @@
         await api("POST", "/api/v1/sources", body);
       }
       closeModal("feed-source-modal");
-      await Promise.all([loadSources(), loadItems({ reset: true }), loadStatus()]);
+      await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
       showToast(state.editSourceId ? "Source updated" : "Source added");
       state.editSourceId = null;
     } catch (error) {
@@ -942,6 +1066,7 @@
         const row = document.createElement("div");
         row.className = "feed-manage-source";
         row.dataset.error = String(Boolean(source.last_error));
+        row.dataset.attention = String(Boolean(source.needs_attention));
 
         const info = document.createElement("div");
         const name = document.createElement("div");
@@ -962,6 +1087,7 @@
           `${fmtNumber(source.unread_count)} unread / ${fmtNumber(source.item_count)} items`,
         ];
         if (!source.enabled) pieces.push("paused");
+        if (source.needs_attention) pieces.push("needs attention");
         if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
         if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
         if (source.last_error) pieces.push(source.last_error);
@@ -970,6 +1096,38 @@
 
         const actions = document.createElement("div");
         actions.className = "feed-manage-source-actions";
+
+        const kind = kindMeta(source.kind);
+        const supportsOlder =
+          kind?.supports_backfill &&
+          !(source.kind === "huggingface" && source.config?.mode !== "daily_papers");
+        if (supportsOlder) {
+          const older = document.createElement("button");
+          older.type = "button";
+          older.className = "button ghost";
+          older.textContent = "Older";
+          older.title = "Fetch one older upstream page";
+          older.addEventListener("click", async () => {
+            older.disabled = true;
+            try {
+              await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/backfill`);
+              showToast("Fetching older items…");
+              window.setTimeout(async () => {
+                await Promise.all([
+                  loadSources(),
+                  loadChannels(),
+                  loadItems({ reset: true }),
+                  loadStatus(),
+                ]);
+              }, 1800);
+            } catch (error) {
+              showToast(errorMessage(error), "bad");
+            } finally {
+              older.disabled = false;
+            }
+          });
+          actions.append(older);
+        }
 
         const edit = document.createElement("button");
         edit.type = "button";
@@ -990,7 +1148,7 @@
             await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/refresh`);
             showToast("Refresh queued");
             window.setTimeout(async () => {
-              await Promise.all([loadSources(), loadStatus()]);
+              await Promise.all([loadSources(), loadChannels(), loadStatus()]);
             }, 1200);
           } catch (error) {
             showToast(errorMessage(error), "bad");
@@ -1008,7 +1166,7 @@
             await api("PATCH", `/api/v1/sources/${encodeURIComponent(source.id)}`, {
               enabled: !source.enabled,
             });
-            await Promise.all([loadSources(), loadItems({ reset: true })]);
+            await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true })]);
             showToast(source.enabled ? "Source paused" : "Source resumed");
           } catch (error) {
             showToast(errorMessage(error), "bad");
@@ -1024,7 +1182,7 @@
           try {
             await api("DELETE", `/api/v1/sources/${encodeURIComponent(source.id)}`);
             if (state.source === source.id) state.source = null;
-            await Promise.all([loadSources(), loadItems({ reset: true }), loadStatus()]);
+            await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
             showToast("Source deleted");
           } catch (error) {
             showToast(errorMessage(error), "bad");
@@ -1042,6 +1200,273 @@
     renderManageSources();
     const modal = $("feed-manage-modal");
     if (modal) modal.hidden = false;
+  };
+
+
+  const splitList = (id) =>
+    String($(id)?.value || "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+
+  const fillList = (id, values = []) => {
+    const input = $(id);
+    if (input) input.value = (values || []).join(", ");
+  };
+
+  const collectChannelFilter = () => ({
+    labels: splitList("feed-channel-labels"),
+    include_tags: splitList("feed-channel-include-tags"),
+    exclude_tags: splitList("feed-channel-exclude-tags"),
+    include_keywords: splitList("feed-channel-include-keywords"),
+    exclude_keywords: splitList("feed-channel-exclude-keywords"),
+    include_authors: splitList("feed-channel-include-authors"),
+    exclude_authors: splitList("feed-channel-exclude-authors"),
+    include_domains: splitList("feed-channel-include-domains"),
+    exclude_domains: splitList("feed-channel-exclude-domains"),
+    languages: splitList("feed-channel-languages"),
+    media_only: Boolean($("feed-channel-media")?.checked),
+    max_age_hours: Number($("feed-channel-max-age")?.value) || null,
+  });
+
+  const channelSourceIds = () =>
+    [...document.querySelectorAll("[data-channel-source]:checked")].map((input) => input.value);
+
+  const renderChannelSourcePicker = (selected = []) => {
+    const container = $("feed-channel-sources");
+    if (!container) return;
+    const chosen = new Set(selected);
+    if (!state.sources.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No sources yet. Add a source first.";
+      container.replaceChildren(empty);
+      return;
+    }
+    container.replaceChildren(
+      ...state.sources.map((source) => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.dataset.channelSource = "true";
+        input.value = source.id;
+        input.checked = chosen.has(source.id);
+        const name = document.createElement("span");
+        name.textContent = source.name;
+        name.title = source.name;
+        label.append(input, name);
+        return label;
+      })
+    );
+  };
+
+  const updateChannelPreview = () => {
+    const preview = $("feed-channel-preview");
+    if (!preview) return;
+    preview.textContent = "Preview: checking…";
+    window.clearTimeout(state.channelPreviewTimer);
+    state.channelPreviewTimer = window.setTimeout(async () => {
+      try {
+        const counts = await api("POST", "/api/v1/channels/preview", {
+          filter: collectChannelFilter(),
+          source_ids: channelSourceIds(),
+        });
+        preview.textContent = `Preview: ${fmtNumber(counts.unread)} unread · ${fmtNumber(counts.total)} total`;
+      } catch (error) {
+        preview.textContent = `Preview: ${errorMessage(error)}`;
+      }
+    }, 260);
+  };
+
+  const openChannelModal = (channel = null) => {
+    state.editChannelId = channel?.id || null;
+    setText("feed-channel-modal-eyebrow", channel ? "Edit channel" : "New channel");
+    setText("feed-channel-modal-title", channel ? channel.name : "Add channel");
+    const name = $("feed-channel-name");
+    if (name) name.value = channel?.name || "";
+    const sort = $("feed-channel-sort");
+    if (sort) sort.value = channel?.sort === "top" ? "top" : "new";
+    const maxAge = $("feed-channel-max-age");
+    if (maxAge) maxAge.value = channel?.filter?.max_age_hours ?? "";
+    const enabled = $("feed-channel-enabled");
+    if (enabled) enabled.checked = channel ? channel.enabled !== false : true;
+    const media = $("feed-channel-media");
+    if (media) media.checked = Boolean(channel?.filter?.media_only);
+    fillList("feed-channel-labels", channel?.filter?.labels);
+    fillList("feed-channel-include-tags", channel?.filter?.include_tags);
+    fillList("feed-channel-exclude-tags", channel?.filter?.exclude_tags);
+    fillList("feed-channel-include-keywords", channel?.filter?.include_keywords);
+    fillList("feed-channel-exclude-keywords", channel?.filter?.exclude_keywords);
+    fillList("feed-channel-include-authors", channel?.filter?.include_authors);
+    fillList("feed-channel-exclude-authors", channel?.filter?.exclude_authors);
+    fillList("feed-channel-include-domains", channel?.filter?.include_domains);
+    fillList("feed-channel-exclude-domains", channel?.filter?.exclude_domains);
+    fillList("feed-channel-languages", channel?.filter?.languages);
+    renderChannelSourcePicker(channel?.source_ids || []);
+    const remove = $("feed-channel-delete");
+    if (remove) remove.hidden = !channel;
+    const status = $("feed-channel-status");
+    if (status) {
+      status.textContent = "";
+      status.dataset.tone = "";
+    }
+    const modal = $("feed-channel-modal");
+    if (modal) modal.hidden = false;
+    updateChannelPreview();
+    $("feed-channel-name")?.focus();
+  };
+
+  const saveChannel = async (event) => {
+    event.preventDefault();
+    const name = String($("feed-channel-name")?.value || "").trim();
+    const status = $("feed-channel-status");
+    if (!name) {
+      if (status) {
+        status.textContent = "A channel name is required.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
+    const body = {
+      name,
+      filter: collectChannelFilter(),
+      sort: $("feed-channel-sort")?.value || "new",
+      source_ids: channelSourceIds(),
+      enabled: Boolean($("feed-channel-enabled")?.checked),
+    };
+    try {
+      if (status) {
+        status.textContent = "Saving…";
+        status.dataset.tone = "";
+      }
+      let saved;
+      if (state.editChannelId) {
+        saved = await api(
+          "PATCH",
+          `/api/v1/channels/${encodeURIComponent(state.editChannelId)}`,
+          body
+        );
+      } else {
+        saved = await api("POST", "/api/v1/channels", body);
+      }
+      closeModal("feed-channel-modal");
+      state.channel = saved?.id || state.channel;
+      state.source = null;
+      await Promise.all([loadChannels(), loadStatus()]);
+      await loadItems({ reset: true });
+      showToast(state.editChannelId ? "Channel updated" : "Channel added");
+      state.editChannelId = null;
+    } catch (error) {
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+    }
+  };
+
+  const deleteChannel = async (id) => {
+    const channel = channelMeta(id);
+    if (!channel) return;
+    if (!window.confirm(`Delete the “${channel.name}” channel? Items are not deleted.`)) return;
+    try {
+      await api("DELETE", `/api/v1/channels/${encodeURIComponent(id)}`);
+      if (state.channel === id) {
+        state.channel = "for-you";
+        state.source = null;
+        await loadItems({ reset: true });
+      }
+      closeModal("feed-channel-modal");
+      await loadChannels();
+      showToast("Channel deleted");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const moveChannel = async (id, delta) => {
+    const custom = state.channels.filter((channel) => !channel.builtin);
+    const index = custom.findIndex((channel) => channel.id === id);
+    const next = index + delta;
+    if (index < 0 || next < 0 || next >= custom.length) return;
+    [custom[index], custom[next]] = [custom[next], custom[index]];
+    try {
+      await api("POST", "/api/v1/channels/reorder", {
+        ids: custom.map((channel) => channel.id),
+      });
+      await loadChannels();
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const renderManageChannels = () => {
+    const container = $("feed-manage-channels");
+    if (!container) return;
+    const custom = state.channels.filter((channel) => !channel.builtin);
+    if (!custom.length) {
+      const empty = document.createElement("p");
+      empty.className = "small muted";
+      empty.textContent = "No custom channels yet. Add one to combine sources and filters.";
+      container.replaceChildren(empty);
+      return;
+    }
+    container.replaceChildren(
+      ...custom.map((channel, index) => {
+        const row = document.createElement("div");
+        row.className = "feed-manage-channel";
+        const info = document.createElement("div");
+        const name = document.createElement("div");
+        name.className = "feed-manage-channel-name";
+        name.textContent = channel.name;
+        const meta = document.createElement("p");
+        meta.className = "feed-manage-channel-meta";
+        const pieces = [
+          channel.sort === "top" ? "top" : "newest",
+          channel.enabled === false ? "paused" : "enabled",
+          `${fmtNumber(channel.unread_count)} unread / ${fmtNumber(channel.total_count)} items`,
+        ];
+        if (channel.source_ids?.length) {
+          pieces.push(`${channel.source_ids.length} source${channel.source_ids.length === 1 ? "" : "s"}`);
+        } else {
+          pieces.push("all sources");
+        }
+        meta.textContent = pieces.join(" · ");
+        info.append(name, meta);
+
+        const actions = document.createElement("div");
+        actions.className = "feed-manage-channel-actions";
+        const up = document.createElement("button");
+        up.type = "button";
+        up.className = "button ghost feed-channel-order";
+        up.textContent = "↑";
+        up.title = "Move up";
+        up.disabled = index === 0;
+        up.addEventListener("click", () => moveChannel(channel.id, -1));
+        const down = document.createElement("button");
+        down.type = "button";
+        down.className = "button ghost feed-channel-order";
+        down.textContent = "↓";
+        down.title = "Move down";
+        down.disabled = index === custom.length - 1;
+        down.addEventListener("click", () => moveChannel(channel.id, 1));
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "button ghost";
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => {
+          closeModal("feed-manage-modal");
+          openChannelModal(channel);
+        });
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "button ghost";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", () => deleteChannel(channel.id));
+        actions.append(up, down, edit, remove);
+        row.append(info, actions);
+        return row;
+      })
+    );
   };
 
   const exportOpml = async () => {
@@ -1065,7 +1490,7 @@
     const content = await file.text();
     try {
       const result = await api("POST", "/api/v1/import", { format: "opml", content });
-      await Promise.all([loadSources(), loadItems({ reset: true }), loadStatus()]);
+      await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
       showToast(`Imported ${result?.imported ?? 0}, skipped ${result?.skipped ?? 0}`);
     } catch (error) {
       showToast(errorMessage(error), "bad");
@@ -1136,17 +1561,16 @@
   };
 
   const wireEvents = () => {
-    document.querySelectorAll(".feed-channel").forEach((button) => {
-      button.addEventListener("click", () => {
-        state.channel = button.dataset.channel;
-        state.source = null;
-        state.search = "";
-        const search = $("feed-search");
-        if (search) search.value = "";
-        updateHeader();
-        closeRail();
-        loadItems({ reset: true });
-      });
+    $("feed-add-channel")?.addEventListener("click", () => openChannelModal());
+    $("feed-manage-add-channel")?.addEventListener("click", () => {
+      closeModal("feed-manage-modal");
+      openChannelModal();
+    });
+    $("feed-channel-form")?.addEventListener("submit", saveChannel);
+    $("feed-channel-form")?.addEventListener("input", updateChannelPreview);
+    $("feed-channel-form")?.addEventListener("change", updateChannelPreview);
+    $("feed-channel-delete")?.addEventListener("click", () => {
+      if (state.editChannelId) deleteChannel(state.editChannelId);
     });
 
     $("feed-add-source")?.addEventListener("click", () => openSourceModal());
@@ -1161,7 +1585,13 @@
     $("feed-manage-refresh")?.addEventListener("click", refreshAll);
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
-      await Promise.all([loadMeta(), loadSources(), loadItems({ reset: true }), loadStatus()]);
+      await Promise.all([
+        loadMeta(),
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
     });
 
     const search = $("feed-search");
@@ -1314,6 +1744,7 @@
       await loadMeta();
       await loadReaderWidth();
       await Promise.all([loadSources(), loadStatus()]);
+      await loadChannels();
       await loadItems({ reset: true });
       const linked = new URLSearchParams(window.location.search).get("item");
       if (linked) openItem(linked);

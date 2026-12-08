@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, conditional_json,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, conditional_json,
     optional_text, require_text,
 };
 use crate::model::{Media, NormalizedItem};
@@ -23,6 +23,8 @@ pub struct BlueskyAdapter;
 struct FeedResponse {
     #[serde(default)]
     feed: Vec<FeedItem>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,7 +146,7 @@ impl Adapter for BlueskyAdapter {
             .get("mode")
             .and_then(Value::as_str)
             .unwrap_or("feed");
-        let url = if mode == "author" {
+        let mut url = if mode == "author" {
             let actor = require_text(ctx.config, "actor")?;
             let mut url = url::Url::parse(&format!("{API}/app.bsky.feed.getAuthorFeed"))
                 .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
@@ -169,7 +171,19 @@ impl Adapter for BlueskyAdapter {
             url
         };
 
-        let Some((payload, response)) = conditional_json::<FeedResponse>(ctx, url.as_str()).await?
+        let mut warnings = Vec::new();
+        if ctx.mode == FetchMode::Backfill {
+            if let Some(cursor) = ctx
+                .backfill
+                .and_then(|value| value.get("cursor"))
+                .and_then(Value::as_str)
+            {
+                url.query_pairs_mut().append_pair("cursor", cursor);
+            }
+        }
+
+        let Some((mut payload, mut response)) =
+            conditional_json::<FeedResponse>(ctx, url.as_str()).await?
         else {
             return Ok(FetchResult {
                 next_cursor: None,
@@ -180,6 +194,46 @@ impl Adapter for BlueskyAdapter {
             });
         };
 
+        if ctx.mode == FetchMode::Backfill
+            && ctx
+                .backfill
+                .and_then(|value| value.get("cursor"))
+                .and_then(Value::as_str)
+                .is_none()
+        {
+            if let Some(seed) = payload.cursor.clone() {
+                url.query_pairs_mut().append_pair("cursor", &seed);
+                let second_ctx = FetchContext {
+                    client: ctx.client,
+                    config: ctx.config,
+                    cursor: None,
+                    backfill: None,
+                    oldest_external_id: None,
+                    mode: FetchMode::Scheduled,
+                    etag: None,
+                    last_modified: None,
+                    max_items: ctx.max_items,
+                };
+                match conditional_json::<FeedResponse>(&second_ctx, url.as_str()).await? {
+                    Some((older, older_response)) => {
+                        payload = older;
+                        response = older_response;
+                    }
+                    None => warnings.push(
+                        "Could not fetch older Bluesky posts right now; try again.".to_string(),
+                    ),
+                }
+            } else {
+                warnings.push(
+                    "Bluesky returned no backfill cursor; refresh the source first.".to_string(),
+                );
+            }
+        }
+
+        let next_backfill = payload
+            .cursor
+            .as_ref()
+            .map(|cursor| serde_json::json!({ "cursor": cursor }));
         let items = payload
             .feed
             .into_iter()
@@ -188,11 +242,12 @@ impl Adapter for BlueskyAdapter {
             .collect();
         Ok(FetchResult {
             items,
+            next_backfill,
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
             not_modified: false,
-            warnings: Vec::new(),
+            warnings,
         })
     }
 
@@ -202,6 +257,10 @@ impl Adapter for BlueskyAdapter {
 
     fn min_interval_seconds(&self) -> u64 {
         300
+    }
+
+    fn supports_backfill(&self) -> bool {
+        true
     }
 }
 
@@ -248,6 +307,7 @@ fn map_post(post: PostView, mode: &str) -> Option<NormalizedItem> {
         author_url: Some(format!("https://bsky.app/profile/{}", post.author.handle)),
         published_at,
         summary_html: None,
+        content_warning: None,
         content_html: None,
         content_text: Some(text),
         language: post.record.langs.first().cloned(),

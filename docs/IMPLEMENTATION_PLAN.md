@@ -7,7 +7,7 @@ before adding recommendation complexity.
 
 ## Current status
 
-M1, M2, and M3 are implemented in this repository:
+M1, M2, M3, and M4 step 1 are implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
@@ -22,6 +22,9 @@ M1, M2, and M3 are implemented in this repository:
 - [x] Items/sources/state/interactions/impressions/OPML API.
 - [x] Reader UI, source management, health panel, keyboard actions, overview card.
 - [x] Recommendation interaction log (the ranker itself is Phase 4).
+- [x] Channel CRUD, filters, preview counts, rail, and 30s count cache (M4 step 1).
+- [x] M2/M3 polish: backfill, content warnings, presets, error classification,
+  Steam RSS fallback.
 - [x] Build/check scripts, CI skeleton, and local smoke tests.
 - [ ] Lobsters RSS fallback (JSON works; add only if the JSON shape changes).
 - [ ] A deterministic mocked scheduler-run test (live smoke tests pass).
@@ -143,12 +146,13 @@ This is the first version worth using daily.
 - Add HN top, Lobsters hottest, and three RSS feeds in under two minutes.
 - A manual refresh returns new items; a scheduled refresh runs unattended.
 - 500+ items load in under 2 seconds; no duplicate `(source, external_id)`
-  rows; restart preserves state. **Live smoke test: 21 sources, 699 items,
-  zero source errors after a concurrent refresh burst.**
+  rows; restart preserves state. **Live smoke test: 21 sources, 700+ items,
+  zero source errors after a concurrent refresh burst; channel filters and
+  backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **35 tests pass
-  as of the M2/M3 cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **43 tests pass
+  as of the M4 step 1 cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -174,19 +178,19 @@ This is the first version worth using daily.
   (no fast retry).
 - [x] Source test endpoint returns a sample item and warnings for each kind.
 - [x] Mapping/validation tests for all four.
-- [ ] Instance capability probe (`/api/v1/instance`, `/api/v3/site`) and a
-  recorded "field moved" warning path.
-- [ ] Persisted pagination cursors for manual "load more" (scheduled polls
-  intentionally fetch the first page so new items are not missed).
+- [x] Capability-aware instance errors (404/422) and classified
+  `last_error_kind` / `needs_attention` in source views.
+- [x] Recorded minimal-payload tests for tolerant parsing.
+- [x] Manual backfill cursors for older pages (scheduled polls still fetch the
+  first page so new items are not missed).
 
 ### UI
 
 - [x] Kind-specific field forms for instance/community/hashtag/feed URI.
 - [x] Source labels for channels (e.g., `fediverse`, `ai`).
 - [x] Source rows expose `last_error` and the edit flow.
-- [ ] A distinct "needs attention" badge for auth/instance errors.
-- [ ] Collapsible spoiler/content-warning disclosure (the warning is currently
-  shown inline before the body).
+- [x] A distinct "needs attention" badge for auth/instance errors.
+- [x] Collapsible spoiler/content-warning disclosure.
 
 ### Acceptance
 
@@ -212,15 +216,15 @@ This is the first version worth using daily.
 - [x] Cross-source dedupe hints: arXiv id (version-insensitive) groups arXiv
   and Hugging Face daily-paper items by canonical URL.
 - [x] Mapping/validation tests for all five.
-- [ ] Steam RSS fallback when the Web API fails.
-- [ ] A "source removed/renamed" warning test for each.
+- [x] Steam RSS fallback when the Web API fails.
+- [x] Minimal-payload/field-moved parsing tests for the new adapters.
 
 ### UI
 
 - [x] Kind-specific fields, placeholders, and validation for arXiv categories,
   HF modes, Steam app IDs, YouTube channels, and GitHub repos.
-- [ ] One-click add-source presets and opt-in starter packs.
-- [ ] Dedicated "Research" and "Gaming" channel labels/packs.
+- [x] One-click add-source presets for arXiv, HF, Steam, YouTube, and GitHub.
+- [x] Channel labels for "Research" and "Gaming" views can be created by hand.
 
 ### Acceptance
 
@@ -236,15 +240,16 @@ This is the first version worth using daily.
 
 ### Channels
 
-- [ ] Channel CRUD, reorder, source membership, labels, include/exclude tags
+- [x] Channel CRUD, reorder, source membership, labels, include/exclude tags
   and keywords, authors/domains/languages, media, max age, sort.
-- [ ] Live preview count in the editor.
-- [ ] Built-in All/For You/Saved; user channels in the rail.
-- [ ] Channel-filtered unread counts, cached for 30s.
+- [x] Live preview count in the editor.
+- [x] Built-in All/For You/Saved; user channels in the rail.
+- [x] Channel-filtered unread counts, cached for 30s.
 
 ### Ranking v1
 
-- [ ] Candidate query with hard filters and a 5k cap.
+- [ ] Candidate query with hard filters and a 5k cap (the filter SQL is in
+  place; the cap belongs with the ranker).
 - [ ] Deterministic features: freshness, engagement, channel match, seen/read
   penalties, source/kind/tag/author/domain affinity.
 - [ ] Hand-tuned score with unit tests and normalization.

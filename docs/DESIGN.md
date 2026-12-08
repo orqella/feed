@@ -1,9 +1,10 @@
 # Feed — design
 
-Status: v0.3.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
-management) and M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
-Steam, YouTube, GitHub) are implemented. Personalization (M4) remains the
-target described later in this document. The implementation plan is in
+Status: v0.4.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
+Steam, YouTube, GitHub), and M4 step 1 (channels and filtering) are implemented.
+The learned ranker remains the target described later in this document. The
+implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -129,21 +130,24 @@ holds everything else:
   "exclude_tags": ["crypto"],
   "include_keywords": ["compiler"],
   "exclude_keywords": ["hiring"],
-  "authors": [],
-  "domains": [],
+  "include_authors": [],
+  "exclude_authors": [],
+  "include_domains": ["arxiv.org"],
+  "exclude_domains": [],
   "languages": ["en"],
-  "media": "any",
-  "max_age_hours": 168,
-  "sort": "recommended"
+  "media_only": false,
+  "max_age_hours": 168
 }
 ```
 
+The `sort` lives on the channel row (`new` or `top`), not in the filter JSON.
 If `channel_sources` has no rows, the channel applies to all enabled sources.
-Channels are cheap rows; the list query applies the filters in SQL and then
-ranks the candidate set. Built-in channels are virtual:
+Channels are cheap rows; the list query applies the filters in SQL and orders
+the result. M4 step 1 is chronological/top; the learned ranker is the next
+slice. Built-in channels are virtual:
 
 - **All** — every enabled source, chronological or recommended.
-- **For You** — every enabled source, ranked, with exploration and diversity.
+- **For You** — every enabled source; chronological until the ranker lands.
 - **Saved** — items with `saved_at`, independent of source health.
 
 A channel is not a folder. The same item can appear in several channels, and
@@ -152,10 +156,10 @@ read/saved state is global.
 ### 3.4 First run
 
 The page starts with no sources and a short explanation. The user can add a
-source, import OPML, or choose a starter pack (Tech news, AI research,
-Fediverse, Gaming). Starter packs are opt-in; nothing is fetched before the
-user adds a source. Each pack is a list of pre-filled source forms that the
-user can edit before saving.
+source, import OPML, or choose a preset in the add-source form (arXiv
+categories, Hugging Face modes, Steam apps, YouTube channels, and GitHub
+repos). Presets only pre-fill the form; nothing is fetched before the user
+saves.
 
 ## 4. Architecture
 
@@ -737,7 +741,7 @@ Responses are JSON; errors use:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness + version; 503 if the DB is unavailable |
-| GET | `/api/v1/meta` | Version, features, source-kind catalog, starter packs |
+| GET | `/api/v1/meta` | Version, features, source-kind catalog, presets |
 | GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
 | GET | `/api/v1/items` | Paginated items; filters and sort |
 | GET | `/api/v1/items/:id` | Full item, sanitized content, group members |
@@ -752,12 +756,14 @@ Responses are JSON; errors use:
 | PATCH | `/api/v1/sources/:id` | Edit name/config/labels/interval/enabled |
 | DELETE | `/api/v1/sources/:id` | Delete source and its items |
 | POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
+| POST | `/api/v1/sources/:id/backfill` | Fetch one older upstream page |
 | POST | `/api/v1/sources/test` | Validate a config without saving |
 | GET | `/api/v1/channels` | Built-ins + user channels with counts |
 | POST | `/api/v1/channels` | Create a channel |
 | PATCH | `/api/v1/channels/:id` | Edit a channel |
 | DELETE | `/api/v1/channels/:id` | Delete a channel |
 | POST | `/api/v1/channels/reorder` | Reorder user channels |
+| POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
 | POST | `/api/v1/rank/reset` | Clear learned weights |
 | POST | `/api/v1/maintenance/prune` | Run retention now |
 | GET | `/api/v1/export?format=json\|opml` | Consistent data export |
@@ -821,8 +827,13 @@ cursor when the channel changes.
 - `POST /api/v1/sources/test` fetches one page with a 15s timeout, does not
   write items, and returns a sample title plus any warning. This is the "Test"
   button in the add-source form.
-- A source with `last_error` shows a badge in the UI; editing the config clears
-  the error and resets backoff.
+- `POST /api/v1/sources/:id/backfill` fetches one older upstream page for
+  Bluesky, Mastodon, Lemmy, PieFed, and Hugging Face daily papers. Scheduled
+  polls still fetch the first page, so backfill cannot miss new items.
+- A recurring source failure records `last_error_kind`; auth and invalid-config
+  errors (or two consecutive failures) set `needs_attention` in the source
+  view. The UI shows a badge; editing the config clears the error and resets
+  backoff.
 
 ## 10. UI
 
@@ -859,6 +870,8 @@ same API and shows the top three unread For You items plus counts.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader shows the original link, source, author, published time, tags,
   score/comments (if available), and a "Why this?" disclosure.
+- A content warning is stored separately from the body and rendered as a
+  collapsed disclosure; the body is not visible until the user opens it.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
   persisted in module storage. The source manager and source form scroll
   independently of their headers.
@@ -872,13 +885,13 @@ same API and shows the top three unread For You items plus counts.
 
 ### 10.3 Source management
 
-- Add source: a modal with a kind picker and the fields from `/api/v1/meta`.
-  The form validates locally for required fields, then calls `sources/test`
-  before saving. The user can save anyway if the test fails (with the error
-  shown), because instances can be temporarily down.
+- Add source: a modal with a kind picker, presets, and the fields from
+  `/api/v1/meta`. The form validates locally for required fields, then calls
+  `sources/test` before saving. The user can save anyway if the test fails
+  (with the error shown), because instances can be temporarily down.
 - Edit source: same form; changing the interval or config resets backoff.
-- Source health: last success, last error, next fetch, item count, and a
-  manual refresh.
+- Source health: last success, last error, next fetch, item count, a manual
+  refresh, and an "Older" action for backfill-capable kinds.
 - Delete source: confirmation explains that its items are deleted; saved items
   from that source are also deleted (there is no cross-source copy).
 
@@ -886,9 +899,11 @@ same API and shows the top three unread For You items plus counts.
 
 - Built-ins cannot be edited or deleted.
 - A channel editor exposes source membership, labels, include/exclude tags and
-  keywords, language, media type, max age, and sort.
+  keywords, authors, domains, languages, media-only, max age, and sort.
 - A live preview count ("42 unread") is computed before saving.
-- Channel order is drag-and-drop, stored in `channels.position`.
+- Custom channels can be reordered with up/down controls in the manager,
+  stored in `channels.position`. Built-in counts and custom channels are cached
+  for 30 seconds.
 
 ### 10.5 Empty, error, and offline states
 

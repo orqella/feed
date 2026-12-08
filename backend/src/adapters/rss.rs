@@ -74,6 +74,7 @@ impl Adapter for RssAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -237,6 +238,7 @@ fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
         author_url,
         published_at,
         summary_html,
+        content_warning: None,
         content_html,
         content_text,
         language: entry.language,

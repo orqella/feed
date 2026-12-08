@@ -121,6 +121,7 @@ impl HackerNewsAdapter {
                     author_url: None,
                     published_at,
                     summary_html: hit.story_text,
+                    content_warning: None,
                     content_html: None,
                     content_text: None,
                     language: Some("en".to_string()),
@@ -136,6 +137,7 @@ impl HackerNewsAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: http.etag,
             last_modified: http.last_modified,
@@ -185,6 +187,7 @@ impl HackerNewsAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: http.etag,
             last_modified: http.last_modified,
@@ -224,6 +227,7 @@ fn map_item(item: HnItem, list: &str) -> Option<NormalizedItem> {
         author_url,
         published_at,
         summary_html: item.text,
+        content_warning: None,
         content_html: None,
         content_text: None,
         language: Some("en".to_string()),

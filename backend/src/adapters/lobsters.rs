@@ -126,6 +126,7 @@ impl Adapter for LobstersAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -161,6 +162,7 @@ fn map_story(story: Story) -> NormalizedItem {
             .map(|author| format!("https://lobste.rs/~{author}")),
         published_at,
         summary_html: non_empty(&story.description),
+        content_warning: None,
         content_html: None,
         content_text: non_empty(&story.description_plain),
         language: Some("en".to_string()),

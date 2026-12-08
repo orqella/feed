@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, conditional_json,
-    optional_text,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, conditional_json,
+    optional_text, rss::RssAdapter,
 };
 use crate::model::NormalizedItem;
 
@@ -94,15 +94,22 @@ impl Adapter for SteamAdapter {
             }
         }
 
-        let Some((payload, response)) = conditional_json::<Response>(ctx, url.as_str()).await?
-        else {
-            return Ok(FetchResult {
-                next_cursor: None,
-                not_modified: true,
-                etag: ctx.etag.map(ToOwned::to_owned),
-                last_modified: ctx.last_modified.map(ToOwned::to_owned),
-                ..FetchResult::default()
-            });
+        let api_result = conditional_json::<Response>(ctx, url.as_str()).await;
+        let (payload, response) = match api_result {
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                return Ok(FetchResult {
+                    next_cursor: None,
+                    not_modified: true,
+                    etag: ctx.etag.map(ToOwned::to_owned),
+                    last_modified: ctx.last_modified.map(ToOwned::to_owned),
+                    ..FetchResult::default()
+                });
+            }
+            Err(error) if steam_fallback_allowed(&error) => {
+                return steam_rss_fallback(ctx, app_id, &error).await;
+            }
+            Err(error) => return Err(error),
         };
 
         let items = payload
@@ -114,6 +121,7 @@ impl Adapter for SteamAdapter {
             .collect();
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -129,6 +137,48 @@ impl Adapter for SteamAdapter {
     fn min_interval_seconds(&self) -> u64 {
         600
     }
+}
+
+fn steam_fallback_allowed(error: &AdapterError) -> bool {
+    !matches!(
+        error,
+        AdapterError::InvalidConfig(_) | AdapterError::RateLimited { .. }
+    )
+}
+
+async fn steam_rss_fallback(
+    ctx: &FetchContext<'_>,
+    app_id: u64,
+    api_error: &AdapterError,
+) -> Result<FetchResult, AdapterError> {
+    let url = format!("https://store.steampowered.com/feeds/news/app/{app_id}/?cc=US&l=english");
+    let config = json!({ "url": url });
+    let fallback_ctx = FetchContext {
+        client: ctx.client,
+        config: &config,
+        cursor: None,
+        backfill: None,
+        oldest_external_id: None,
+        mode: FetchMode::Scheduled,
+        etag: None,
+        last_modified: None,
+        max_items: ctx.max_items,
+    };
+    let mut result = RssAdapter.fetch(&fallback_ctx).await?;
+    result.items.truncate(ctx.max_items);
+    for item in &mut result.items {
+        if !item.tags.iter().any(|tag| tag == "steam") {
+            item.tags.push("steam".to_string());
+        }
+        item.tags.push(app_id.to_string());
+    }
+    // Do not mix RSS cache validators with the Steam Web API's validators.
+    result.etag = None;
+    result.last_modified = None;
+    result.warnings.push(format!(
+        "Steam Web API failed ({api_error}); used the public RSS feed."
+    ));
+    Ok(result)
 }
 
 fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
@@ -156,6 +206,7 @@ fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
         author_url: None,
         published_at,
         summary_html: None,
+        content_warning: None,
         content_html: None,
         content_text: Some(news.contents),
         language: None,
@@ -171,6 +222,16 @@ fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_minimal_payload() {
+        let payload = serde_json::json!({
+            "appnews": { "newsitems": [{ "gid": "1", "title": "Minimal" }] }
+        });
+        let response: Response = serde_json::from_value(payload).expect("minimal response");
+        assert_eq!(response.appnews.newsitems.len(), 1);
+        assert_eq!(response.appnews.newsitems[0].title, "Minimal");
+    }
 
     #[test]
     fn maps_a_news_item() {

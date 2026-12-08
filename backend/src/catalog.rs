@@ -8,6 +8,7 @@ pub struct SourceKindMeta {
     pub description: &'static str,
     pub auth: &'static str,
     pub available: bool,
+    pub supports_backfill: bool,
     pub phase: u8,
     pub default_interval_seconds: u64,
     pub min_interval_seconds: u64,
@@ -36,6 +37,21 @@ pub struct SourceField {
 pub struct FieldOption {
     pub value: &'static str,
     pub label: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcePreset {
+    pub label: &'static str,
+    pub name: &'static str,
+    pub config: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcePresetGroup {
+    pub kind: &'static str,
+    pub presets: Vec<SourcePreset>,
 }
 
 fn text(key: &'static str, label: &'static str, required: bool) -> SourceField {
@@ -119,6 +135,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "HN front page, new/best/Ask/Show/Jobs, or a search query.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 1,
             default_interval_seconds: 300,
             min_interval_seconds: 120,
@@ -149,6 +166,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "Hottest, newest, or a tagged Lobsters feed.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 1,
             default_interval_seconds: 600,
             min_interval_seconds: 300,
@@ -169,6 +187,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "Any public feed URL. The universal fallback.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 1,
             default_interval_seconds: 1800,
             min_interval_seconds: 600,
@@ -184,6 +203,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "A public custom feed or one author's feed.",
             auth: "none",
             available: true,
+            supports_backfill: true,
             phase: 2,
             default_interval_seconds: 600,
             min_interval_seconds: 300,
@@ -221,6 +241,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "A hashtag, public timeline, or trending statuses on one instance.",
             auth: "none",
             available: true,
+            supports_backfill: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -247,6 +268,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "One community on a Lemmy instance.",
             auth: "none",
             available: true,
+            supports_backfill: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -275,6 +297,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "One community or topic on a PieFed instance.",
             auth: "none",
             available: true,
+            supports_backfill: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
@@ -311,6 +334,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "Trending models from Civitai, with an optional civitai.red mirror.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 1,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -362,6 +386,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "News and announcements for one Steam app.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 3,
             default_interval_seconds: 1800,
             min_interval_seconds: 600,
@@ -383,6 +408,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "A category or search query from the arXiv API.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 3,
             default_interval_seconds: 86400,
             min_interval_seconds: 3600,
@@ -401,6 +427,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "Trending models, datasets, spaces, or daily papers.",
             auth: "none",
             available: true,
+            supports_backfill: true,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -427,6 +454,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "The latest videos from one channel, via the public channel feed.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -445,6 +473,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             description: "Releases, tags, or commits from a public repository.",
             auth: "none",
             available: true,
+            supports_backfill: false,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
@@ -462,6 +491,127 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                     ],
                 ),
                 with_placeholder(text("branch", "Branch", false), "main"),
+            ],
+        },
+    ]
+}
+
+/// Small, editable starting points shown above the generic source form.
+pub fn presets() -> Vec<SourcePresetGroup> {
+    vec![
+        SourcePresetGroup {
+            kind: "arxiv",
+            presets: vec![
+                SourcePreset {
+                    label: "cs.AI",
+                    name: "arXiv · cs.AI",
+                    config: json!({ "query": "cat:cs.AI", "max_results": 50 }),
+                    interval_seconds: Some(86_400),
+                },
+                SourcePreset {
+                    label: "cs.CL",
+                    name: "arXiv · cs.CL",
+                    config: json!({ "query": "cat:cs.CL", "max_results": 50 }),
+                    interval_seconds: Some(86_400),
+                },
+                SourcePreset {
+                    label: "cs.LG",
+                    name: "arXiv · cs.LG",
+                    config: json!({ "query": "cat:cs.LG", "max_results": 50 }),
+                    interval_seconds: Some(86_400),
+                },
+            ],
+        },
+        SourcePresetGroup {
+            kind: "huggingface",
+            presets: vec![
+                SourcePreset {
+                    label: "Daily papers",
+                    name: "Hugging Face · Daily Papers",
+                    config: json!({ "mode": "daily_papers", "limit": 50 }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "Trending models",
+                    name: "Hugging Face · Trending Models",
+                    config: json!({ "mode": "models", "limit": 50 }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "Trending datasets",
+                    name: "Hugging Face · Trending Datasets",
+                    config: json!({ "mode": "datasets", "limit": 50 }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "Trending spaces",
+                    name: "Hugging Face · Trending Spaces",
+                    config: json!({ "mode": "spaces", "limit": 50 }),
+                    interval_seconds: Some(3_600),
+                },
+            ],
+        },
+        SourcePresetGroup {
+            kind: "steam",
+            presets: vec![
+                SourcePreset {
+                    label: "Team Fortress 2",
+                    name: "Steam · Team Fortress 2",
+                    config: json!({ "app_id": 440 }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Dota 2",
+                    name: "Steam · Dota 2",
+                    config: json!({ "app_id": 570 }),
+                    interval_seconds: Some(1_800),
+                },
+                SourcePreset {
+                    label: "Counter-Strike 2",
+                    name: "Steam · Counter-Strike 2",
+                    config: json!({ "app_id": 730 }),
+                    interval_seconds: Some(1_800),
+                },
+            ],
+        },
+        SourcePresetGroup {
+            kind: "youtube",
+            presets: vec![
+                SourcePreset {
+                    label: "Fireship",
+                    name: "YouTube · Fireship",
+                    config: json!({ "channel": "https://www.youtube.com/@Fireship" }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "Computerphile",
+                    name: "YouTube · Computerphile",
+                    config: json!({ "channel": "https://www.youtube.com/@Computerphile" }),
+                    interval_seconds: Some(3_600),
+                },
+            ],
+        },
+        SourcePresetGroup {
+            kind: "github",
+            presets: vec![
+                SourcePreset {
+                    label: "rust-lang/rust",
+                    name: "GitHub · rust-lang/rust",
+                    config: json!({ "repo": "rust-lang/rust", "feed": "releases" }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "astral-sh/uv",
+                    name: "GitHub · astral-sh/uv",
+                    config: json!({ "repo": "astral-sh/uv", "feed": "releases" }),
+                    interval_seconds: Some(3_600),
+                },
+                SourcePreset {
+                    label: "oven-sh/bun",
+                    name: "GitHub · oven-sh/bun",
+                    config: json!({ "repo": "oven-sh/bun", "feed": "releases" }),
+                    interval_seconds: Some(3_600),
+                },
             ],
         },
     ]

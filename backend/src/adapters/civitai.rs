@@ -216,6 +216,7 @@ impl Adapter for CivitaiAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             // A top list starts at the top on every run; do not persist the
             // API cursor or a new model above the cursor would be missed.
@@ -291,6 +292,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
         author_url,
         published_at,
         summary_html: Some(model.description),
+        content_warning: None,
         content_html: None,
         content_text: None,
         language: None,

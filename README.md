@@ -7,13 +7,14 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.3.0 M2/M3 reader.** Hacker News, Lobsters, generic RSS/Atom,
-> Civitai, Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam,
-> YouTube, and GitHub ingest into a local SQLite store; the page has a
-> list/reader, source management, OPML import/export, search, save/read/hide
-> state, a resizable reader pane, thumbnails, and a working overview card.
-> Feeds that supply Markdown are rendered as formatted HTML. Personal ranking
-> is still Phase 4. The plan is in
+> **Status: v0.4.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
+> GitHub ingest into a local SQLite store. The page has a list/reader, source
+> management, OPML import/export, search, save/read/hide state, a resizable
+> reader pane, thumbnails, and a working overview card. **Channels** add
+> built-in and user-defined views with source membership, labels, tags,
+> keywords, authors, domains, languages, media, and max-age filters, plus live
+> preview counts. Personal ranking is still the next phase. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -63,6 +64,20 @@ iframe. There is no Feed account, cloud service, or telemetry.
 
 The detailed endpoint, auth, quota, and caveat table is
 [`docs/SOURCES.md`](docs/SOURCES.md).
+
+## Channels
+
+A channel is a saved view, not a folder. The built-ins are:
+
+- **For You** — every enabled source (chronological until the M4 ranker lands)
+- **All** — every enabled source
+- **Saved** — items you saved, independent of source health
+
+User channels add source membership and any combination of labels, include or
+exclude tags/keywords, authors, domains, languages, media-only, and max age.
+The editor shows a live preview count before saving. Channel unread counts are
+cached for 30 seconds. The same item can appear in several channels; read,
+saved, and hidden state is global.
 
 ## Suggested starter pack
 

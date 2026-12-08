@@ -88,10 +88,20 @@ pub struct ValidatedConfig {
     pub labels: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchMode {
+    Scheduled,
+    Backfill,
+}
+
 pub struct FetchContext<'a> {
     pub client: &'a SafeClient,
     pub config: &'a Value,
     pub cursor: Option<&'a Value>,
+    pub backfill: Option<&'a Value>,
+    /// Oldest stored external id for this source, used as a backfill fallback.
+    pub oldest_external_id: Option<&'a str>,
+    pub mode: FetchMode,
     pub etag: Option<&'a str>,
     pub last_modified: Option<&'a str>,
     pub max_items: usize,
@@ -101,6 +111,7 @@ pub struct FetchContext<'a> {
 pub struct FetchResult {
     pub items: Vec<NormalizedItem>,
     pub next_cursor: Option<Value>,
+    pub next_backfill: Option<Value>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub not_modified: bool,
@@ -114,6 +125,11 @@ pub trait Adapter: Send + Sync {
     async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError>;
     fn default_interval_seconds(&self) -> u64;
     fn min_interval_seconds(&self) -> u64;
+
+    /// Whether `POST /sources/{id}/backfill` can request older upstream pages.
+    fn supports_backfill(&self) -> bool {
+        false
+    }
 }
 
 pub struct AdapterRegistry {

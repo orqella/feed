@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, conditional_json,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, conditional_json,
     normalize_instance, optional_bool, optional_text,
 };
 use crate::{
@@ -165,6 +165,26 @@ impl Adapter for MastodonAdapter {
                 pairs.append_pair("limit", "40");
                 pairs.append_pair("local", if local { "true" } else { "false" });
             }
+            if ctx.mode == FetchMode::Backfill {
+                let max_id = ctx
+                    .backfill
+                    .and_then(|cursor| cursor.get("max_id"))
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        ctx.oldest_external_id
+                            .and_then(|value| value.split_once('@').map(|(id, _)| id))
+                    });
+                let Some(max_id) = max_id else {
+                    return Ok(FetchResult {
+                        warnings: vec![
+                            "This source has no stored posts yet; refresh it before fetching older posts."
+                                .to_string(),
+                        ],
+                        ..FetchResult::default()
+                    });
+                };
+                pairs.append_pair("max_id", max_id);
+            }
         }
 
         let statuses = conditional_json::<Vec<Status>>(ctx, url.as_str())
@@ -173,6 +193,12 @@ impl Adapter for MastodonAdapter {
                 AdapterError::Permanent(message) if message.contains("422") => {
                     AdapterError::Auth(
                         "this instance requires authentication for that timeline; use a hashtag feed or another instance"
+                            .to_string(),
+                    )
+                }
+                AdapterError::Permanent(message) if message.contains("404") => {
+                    AdapterError::InvalidConfig(
+                        "this instance does not expose the Mastodon timelines API; check the instance URL"
                             .to_string(),
                     )
                 }
@@ -188,6 +214,7 @@ impl Adapter for MastodonAdapter {
             });
         };
 
+        let oldest = statuses.last().map(|status| status.id.clone());
         let host = url.host_str().unwrap_or("mastodon").to_string();
         let items = statuses
             .into_iter()
@@ -198,6 +225,7 @@ impl Adapter for MastodonAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: oldest.map(|id| serde_json::json!({ "max_id": id })),
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -212,6 +240,10 @@ impl Adapter for MastodonAdapter {
 
     fn min_interval_seconds(&self) -> u64 {
         300
+    }
+
+    fn supports_backfill(&self) -> bool {
+        true
     }
 }
 
@@ -254,14 +286,10 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
                 })
         })
         .collect();
-    let content_html = if status.spoiler_text.trim().is_empty() {
-        status.content
+    let content_warning = if status.spoiler_text.trim().is_empty() {
+        None
     } else {
-        format!(
-            "<p><strong>Content warning: {}</strong></p>{}",
-            escape(&status.spoiler_text),
-            status.content
-        )
+        Some(status.spoiler_text.clone())
     };
     let author = status
         .account
@@ -278,7 +306,8 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
         author_url: status.account.url,
         published_at,
         summary_html: None,
-        content_html: Some(content_html),
+        content_warning,
+        content_html: Some(status.content),
         content_text: Some(text),
         language: status.language,
         tags,
@@ -292,17 +321,25 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
     })
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_minimal_status_and_content_warning() {
+        let payload = serde_json::json!([{
+            "id": "1",
+            "content": "<p>Body</p>",
+            "url": "https://example.social/@alice/1",
+            "account": { "acct": "alice" },
+            "spoiler_text": "Spoilers"
+        }]);
+        let statuses: Vec<Status> = serde_json::from_value(payload).expect("minimal statuses");
+        let item =
+            map_status(statuses.into_iter().next().unwrap(), "example.social").expect("status");
+        assert_eq!(item.content_warning.as_deref(), Some("Spoilers"));
+        assert_eq!(item.content_html.as_deref(), Some("<p>Body</p>"));
+    }
 
     #[test]
     fn maps_a_status() {

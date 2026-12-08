@@ -26,6 +26,11 @@ pub fn prepare(mut item: NormalizedItem, source_kind: &str) -> PreparedItem {
         .language
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    item.content_warning = item
+        .content_warning
+        .map(|value| clean_title(&value))
+        .filter(|value| !value.is_empty() && value != "(untitled)")
+        .map(|value| truncate(value, 1000));
 
     let base = item.url.as_deref().filter(|value| is_http_url(value));
     item.summary_html = item
@@ -419,6 +424,7 @@ mod tests {
                 author_url: None,
                 published_at: None,
                 summary_html: None,
+                content_warning: None,
                 content_html: None,
                 content_text: Some("A **bold** move".to_string()),
                 language: None,
@@ -488,6 +494,7 @@ mod tests {
                 author_url: None,
                 published_at: None,
                 summary_html: None,
+                content_warning: None,
                 content_html: None,
                 content_text: None,
                 language: None,
@@ -509,6 +516,7 @@ mod tests {
                 author_url: None,
                 published_at: None,
                 summary_html: None,
+                content_warning: None,
                 content_html: None,
                 content_text: None,
                 language: None,

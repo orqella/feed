@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,9 +19,11 @@ pub struct SourceRow {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub cursor_json: Option<String>,
+    pub backfill_cursor_json: Option<String>,
     pub last_fetch_at: Option<String>,
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
+    pub last_error_kind: Option<String>,
     pub consecutive_failures: i64,
     pub created_at: String,
 }
@@ -31,6 +35,12 @@ impl SourceRow {
 
     pub fn cursor(&self) -> Option<Value> {
         self.cursor_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+    }
+
+    pub fn backfill_cursor(&self) -> Option<Value> {
+        self.backfill_cursor_json
             .as_deref()
             .and_then(|raw| serde_json::from_str(raw).ok())
     }
@@ -56,6 +66,8 @@ pub struct NormalizedItem {
     pub author_url: Option<String>,
     pub published_at: Option<DateTime<Utc>>,
     pub summary_html: Option<String>,
+    /// A content warning/spoiler label that should gate the body in the reader.
+    pub content_warning: Option<String>,
     pub content_html: Option<String>,
     pub content_text: Option<String>,
     pub language: Option<String>,
@@ -114,6 +126,7 @@ pub struct ItemDetail {
     pub summary: ItemSummary,
     pub content_html: Option<String>,
     pub content_text: Option<String>,
+    pub content_warning: Option<String>,
     pub media: Vec<Media>,
     pub also_on: Vec<AlsoOn>,
 }
@@ -153,8 +166,161 @@ pub struct SourceView {
     pub last_fetch_at: Option<String>,
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
+    pub last_error_kind: Option<String>,
+    pub needs_attention: bool,
     pub consecutive_failures: i64,
     pub item_count: i64,
     pub unread_count: i64,
     pub created_at: String,
+}
+
+/// A channel is a saved view over the item store. `filter` contains the
+/// content rules; source membership lives in `channel_sources`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelFilter {
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub include_tags: Vec<String>,
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    #[serde(default)]
+    pub include_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_keywords: Vec<String>,
+    #[serde(default)]
+    pub include_authors: Vec<String>,
+    #[serde(default)]
+    pub exclude_authors: Vec<String>,
+    #[serde(default)]
+    pub include_domains: Vec<String>,
+    #[serde(default)]
+    pub exclude_domains: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub media_only: bool,
+    #[serde(default)]
+    pub max_age_hours: Option<u64>,
+}
+
+impl ChannelFilter {
+    /// Trim, de-duplicate, and bound the free-form lists. Invalid domains and
+    /// absurd max-age values are rejected so the query stays cheap and safe.
+    pub fn sanitize(mut self) -> Result<Self, String> {
+        self.labels = clean_channel_list(self.labels, 24, 80, false);
+        self.include_tags = clean_channel_list(self.include_tags, 24, 80, false);
+        self.exclude_tags = clean_channel_list(self.exclude_tags, 24, 80, false);
+        self.include_keywords = clean_channel_list(self.include_keywords, 16, 80, false);
+        self.exclude_keywords = clean_channel_list(self.exclude_keywords, 16, 80, false);
+        self.include_authors = clean_channel_list(self.include_authors, 24, 120, false);
+        self.exclude_authors = clean_channel_list(self.exclude_authors, 24, 120, false);
+        self.languages = clean_channel_list(self.languages, 12, 16, true);
+        self.include_domains = clean_domains(self.include_domains)?;
+        self.exclude_domains = clean_domains(self.exclude_domains)?;
+        if let Some(hours) = self.max_age_hours
+            && !(1..=24 * 365).contains(&hours)
+        {
+            return Err("max age must be between 1 and 8760 hours".to_string());
+        }
+        Ok(self)
+    }
+}
+
+fn clean_channel_list(
+    values: Vec<String>,
+    max_items: usize,
+    max_len: usize,
+    lowercase: bool,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let value = value.chars().take(max_len).collect::<String>();
+        let key = value.to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(if lowercase {
+            value.to_lowercase()
+        } else {
+            value
+        });
+        if out.len() >= max_items {
+            break;
+        }
+    }
+    out
+}
+
+fn clean_domains(values: Vec<String>) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for value in values {
+        let mut domain = value.trim().trim_end_matches('/').to_lowercase();
+        for prefix in ["https://", "http://"] {
+            if let Some(rest) = domain.strip_prefix(prefix) {
+                domain = rest.to_string();
+                break;
+            }
+        }
+        if let Some(rest) = domain.strip_prefix("www.") {
+            domain = rest.to_string();
+        }
+        if domain.is_empty()
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || !domain
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+        {
+            return Err(format!("`{value}` is not a valid domain"));
+        }
+        if seen.insert(domain.clone()) {
+            out.push(domain);
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ChannelRow {
+    pub id: String,
+    pub name: String,
+    pub filter_json: String,
+    pub sort: String,
+    pub position: i64,
+    pub enabled: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl ChannelRow {
+    pub fn filter(&self) -> ChannelFilter {
+        serde_json::from_str(&self.filter_json).unwrap_or_default()
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled != 0
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelView {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub filter: Option<ChannelFilter>,
+    pub sort: String,
+    pub position: i64,
+    pub enabled: bool,
+    pub source_ids: Vec<String>,
+    pub unread_count: i64,
+    pub total_count: i64,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
 }

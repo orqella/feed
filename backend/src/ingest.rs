@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use crate::{
-    adapters::{AdapterError, AdapterRegistry, FetchContext},
+    adapters::{AdapterError, AdapterRegistry, FetchContext, FetchMode},
     http_client::{HostLimiter, SafeClient},
     model::SourceRow,
     normalize,
@@ -98,6 +98,21 @@ impl Ingestor {
         source_id: &str,
         manual: bool,
     ) -> Result<RefreshOutcome, IngestError> {
+        self.refresh_with_mode(source_id, manual, false).await
+    }
+
+    /// Fetch one older upstream page. Scheduled polls still fetch the first
+    /// page, so new items are never missed while backfilling.
+    pub async fn backfill_source(&self, source_id: &str) -> Result<RefreshOutcome, IngestError> {
+        self.refresh_with_mode(source_id, true, true).await
+    }
+
+    async fn refresh_with_mode(
+        &self,
+        source_id: &str,
+        manual: bool,
+        backfill: bool,
+    ) -> Result<RefreshOutcome, IngestError> {
         let Some(source) = repo::get_source(&self.pool, source_id).await? else {
             return Err(IngestError::NotFound);
         };
@@ -118,7 +133,7 @@ impl Ingestor {
             }
         }
 
-        let result = self.refresh_locked(&source, manual).await;
+        let result = self.refresh_locked(&source, manual, backfill).await;
         self.locks.lock().await.remove(&source.id);
         if let Err(error) = &result {
             if matches!(error, IngestError::Database(_)) {
@@ -129,6 +144,7 @@ impl Ingestor {
                     &source.id,
                     &next_fetch_at,
                     &error.to_string(),
+                    ingest_error_kind(error),
                 )
                 .await;
             }
@@ -146,22 +162,54 @@ impl Ingestor {
         &self,
         source: &SourceRow,
         _manual: bool,
+        backfill: bool,
     ) -> Result<RefreshOutcome, IngestError> {
         let adapter = self
             .registry
             .get(&source.kind)
             .ok_or_else(|| IngestError::Other(format!("unknown source kind `{}`", source.kind)))?;
         let validated = adapter.validate(&source.config())?;
-        let minimum = Duration::from_secs(adapter.min_interval_seconds().max(1));
-        self.limiter.wait(&validated.host, minimum).await;
+        // A user-requested older page should not wait for the scheduled
+        // interval, but still leave a polite gap between upstream requests.
+        let minimum = if backfill {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(adapter.min_interval_seconds().max(1))
+        };
+        // Backfill has its own host bucket: a user clicking "Older" should
+        // not wait out the scheduled source interval that is already set.
+        let limiter_host = if backfill {
+            format!("{}#backfill", validated.host)
+        } else {
+            validated.host.clone()
+        };
+        self.limiter.wait(&limiter_host, minimum).await;
 
         let run_id = repo::start_fetch_run(&self.pool, &source.id).await?;
         let started = Instant::now();
+        if backfill && !adapter.supports_backfill() {
+            return Err(IngestError::Other(
+                "this source kind does not support fetching older pages".to_string(),
+            ));
+        }
         let cursor = source.cursor();
+        let backfill_cursor = source.backfill_cursor();
+        let oldest_external_id = if backfill && backfill_cursor.is_none() {
+            repo::oldest_item_external_id(&self.pool, &source.id).await?
+        } else {
+            None
+        };
         let ctx = FetchContext {
             client: &self.client,
             config: &validated.config,
             cursor: cursor.as_ref(),
+            backfill: backfill_cursor.as_ref(),
+            oldest_external_id: oldest_external_id.as_deref(),
+            mode: if backfill {
+                FetchMode::Backfill
+            } else {
+                FetchMode::Scheduled
+            },
             etag: source.etag.as_deref(),
             last_modified: source.last_modified.as_deref(),
             max_items: self.settings.max_items,
@@ -187,6 +235,10 @@ impl Ingestor {
                     .next_cursor
                     .as_ref()
                     .and_then(|value| serde_json::to_string(value).ok());
+                let backfill_cursor_json = fetch
+                    .next_backfill
+                    .as_ref()
+                    .and_then(|value| serde_json::to_string(value).ok());
                 if fetch.not_modified {
                     repo::mark_fetch_not_modified(
                         &self.pool,
@@ -197,6 +249,7 @@ impl Ingestor {
                             .last_modified
                             .as_deref()
                             .or(source.last_modified.as_deref()),
+                        backfill_cursor_json.as_deref(),
                     )
                     .await?;
                 } else {
@@ -211,6 +264,7 @@ impl Ingestor {
                                 .as_deref()
                                 .or(source.last_modified.as_deref()),
                             cursor_json: cursor_json.as_deref(),
+                            backfill_cursor_json: backfill_cursor_json.as_deref(),
                         },
                     )
                     .await?;
@@ -255,6 +309,7 @@ impl Ingestor {
                     &source.id,
                     &next_fetch_at,
                     &error.to_string(),
+                    adapter_error_kind(&error),
                 )
                 .await?;
                 repo::finish_fetch_run(
@@ -289,6 +344,9 @@ impl Ingestor {
             client: &self.client,
             config: &validated.config,
             cursor: None,
+            backfill: None,
+            oldest_external_id: None,
+            mode: crate::adapters::FetchMode::Scheduled,
             etag: None,
             last_modified: None,
             max_items: 1,
@@ -406,4 +464,25 @@ fn parse_retry_after(value: &str) -> Option<u64> {
     chrono::DateTime::parse_from_rfc2822(value.trim())
         .ok()
         .map(|date| (date.with_timezone(&Utc) - Utc::now()).num_seconds().max(0) as u64)
+}
+
+fn adapter_error_kind(error: &AdapterError) -> &'static str {
+    match error {
+        AdapterError::InvalidConfig(_) => "invalid_config",
+        AdapterError::Auth(_) => "auth",
+        AdapterError::RateLimited { .. } => "rate_limited",
+        AdapterError::Transient(_) => "transient",
+        AdapterError::Parse(_) => "parse",
+        AdapterError::Permanent(_) => "permanent",
+    }
+}
+
+fn ingest_error_kind(error: &IngestError) -> &'static str {
+    match error {
+        IngestError::Adapter(error) => adapter_error_kind(error),
+        IngestError::Database(_) => "database",
+        IngestError::NotFound => "not_found",
+        IngestError::Busy => "busy",
+        IngestError::Other(_) => "internal",
+    }
 }

@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use tokio::sync::Mutex;
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 use crate::{
@@ -23,7 +24,9 @@ use crate::{
     config::{ModuleConfig, Settings},
     db::{self, StatusSnapshot},
     ingest::{Ingestor, TestOutcome},
-    model::{ItemDetail, ItemListResponse, ItemStateView, SourceView},
+    model::{
+        ChannelFilter, ChannelView, Counts, ItemDetail, ItemListResponse, ItemStateView, SourceView,
+    },
     opml, repo,
 };
 
@@ -43,6 +46,7 @@ pub struct AppState {
     pub registry: Arc<AdapterRegistry>,
     pub ingestor: Arc<Ingestor>,
     pub fts_enabled: bool,
+    channel_counts: Arc<Mutex<HashMap<String, (Instant, Counts)>>>,
 }
 
 impl AppState {
@@ -65,6 +69,7 @@ impl AppState {
             registry,
             ingestor,
             fts_enabled,
+            channel_counts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -90,6 +95,14 @@ pub fn router(state: AppState) -> Router {
             get(get_source).patch(update_source).delete(delete_source),
         )
         .route("/api/v1/sources/{id}/refresh", post(refresh_source))
+        .route("/api/v1/sources/{id}/backfill", post(backfill_source))
+        .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route("/api/v1/channels/preview", post(preview_channel))
+        .route("/api/v1/channels/reorder", post(reorder_channels))
+        .route(
+            "/api/v1/channels/{id}",
+            axum::routing::patch(update_channel).delete(delete_channel),
+        )
         .route("/api/v1/export", get(export))
         .route("/api/v1/import", post(import))
         .route("/api/v1/maintenance/prune", post(prune))
@@ -169,6 +182,7 @@ struct MetaResponse {
     api_version: &'static str,
     node_scope: &'static str,
     source_kinds: Vec<catalog::SourceKindMeta>,
+    source_presets: Vec<catalog::SourcePresetGroup>,
     builtin_channels: Vec<&'static str>,
     features: Features,
 }
@@ -180,7 +194,8 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         api_version: API_VERSION,
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
-        builtin_channels: vec!["all", "for-you", "saved"],
+        source_presets: catalog::presets(),
+        builtin_channels: vec!["for-you", "all", "saved"],
         features: Features {
             ingestion: true,
             recommendations: false,
@@ -449,6 +464,36 @@ async fn refresh_source(
     Ok((StatusCode::ACCEPTED, Json(json!({ "queued": true }))))
 }
 
+async fn backfill_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let source = repo::get_source(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("source_unavailable", error))?;
+    let Some(source) = source else {
+        return Err(ApiError::not_found(
+            "source_not_found",
+            "That source does not exist.",
+        ));
+    };
+    let adapter = state
+        .registry
+        .get(&source.kind)
+        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
+    if !adapter.supports_backfill() {
+        return Err(ApiError::bad_request(
+            "backfill_unsupported",
+            "This source kind does not fetch older pages.",
+        ));
+    }
+    let ingestor = state.ingestor.clone();
+    tokio::spawn(async move {
+        let _ = ingestor.backfill_source(&id).await;
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": true }))))
+}
+
 #[derive(Debug, Deserialize)]
 struct TestSourceRequest {
     kind: String,
@@ -468,6 +513,406 @@ async fn test_source(
             crate::ingest::IngestError::Adapter(error) => api_error_from_adapter(error),
             other => ApiError::internal("source_test_failed", other),
         })
+}
+
+#[derive(Serialize)]
+struct ChannelsResponse {
+    channels: Vec<ChannelView>,
+}
+
+async fn list_channels(State(state): State<AppState>) -> Result<Json<ChannelsResponse>, ApiError> {
+    Ok(Json(ChannelsResponse {
+        channels: channel_views(&state).await?,
+    }))
+}
+
+async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
+    let mut views = Vec::new();
+    for (id, name, sort) in [
+        ("for-you", "For You", "new"),
+        ("all", "All", "new"),
+        ("saved", "Saved", "saved"),
+    ] {
+        let query = repo::ItemQuery {
+            channel: id.to_string(),
+            state: "all".to_string(),
+            sort: "new".to_string(),
+            limit: 30,
+            ..repo::ItemQuery::default()
+        };
+        let counts = cached_channel_counts(state, format!("builtin:{id}"), query).await?;
+        let unread = if id == "saved" {
+            counts.total
+        } else {
+            counts.unread
+        };
+        views.push(ChannelView {
+            id: id.to_string(),
+            name: name.to_string(),
+            builtin: true,
+            filter: None,
+            sort: sort.to_string(),
+            position: 0,
+            enabled: true,
+            source_ids: Vec::new(),
+            unread_count: unread,
+            total_count: counts.total,
+            created_at: None,
+            updated_at: None,
+        });
+    }
+
+    for row in repo::list_channels(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("channels_unavailable", error))?
+    {
+        let source_ids = repo::channel_source_ids(&state.pool, &row.id)
+            .await
+            .map_err(|error| ApiError::internal("channels_unavailable", error))?;
+        let query = channel_query(&row, &source_ids, "all");
+        let key = format!("channel:{}:{}", row.id, row.updated_at);
+        let counts = cached_channel_counts(state, key, query).await?;
+        let filter = row.filter();
+        let enabled = row.enabled();
+        views.push(ChannelView {
+            id: row.id,
+            name: row.name,
+            builtin: false,
+            filter: Some(filter),
+            sort: row.sort,
+            position: row.position,
+            enabled,
+            source_ids,
+            unread_count: counts.unread,
+            total_count: counts.total,
+            created_at: Some(row.created_at),
+            updated_at: Some(row.updated_at),
+        });
+    }
+    Ok(views)
+}
+
+fn channel_query(
+    row: &crate::model::ChannelRow,
+    source_ids: &[String],
+    state_name: &str,
+) -> repo::ItemQuery {
+    repo::ItemQuery {
+        channel: "all".to_string(),
+        state: state_name.to_string(),
+        sort: if row.sort == "top" { "top" } else { "new" }.to_string(),
+        limit: 30,
+        filter: Some(row.filter()),
+        channel_sources: source_ids.to_vec(),
+        ..repo::ItemQuery::default()
+    }
+}
+
+async fn cached_channel_counts(
+    state: &AppState,
+    key: String,
+    query: repo::ItemQuery,
+) -> Result<Counts, ApiError> {
+    {
+        let cache = state.channel_counts.lock().await;
+        if let Some((at, counts)) = cache.get(&key)
+            && at.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(counts.clone());
+        }
+    }
+    let total = repo::count_items(&state.pool, &query, state.fts_enabled, None)
+        .await
+        .map_err(|error| ApiError::internal("channel_counts_unavailable", error))?;
+    let mut unread_query = query;
+    unread_query.state = "unread".to_string();
+    let unread = repo::count_items(&state.pool, &unread_query, state.fts_enabled, None)
+        .await
+        .map_err(|error| ApiError::internal("channel_counts_unavailable", error))?;
+    let counts = Counts { unread, total };
+    let mut cache = state.channel_counts.lock().await;
+    cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+    cache.insert(key, (Instant::now(), counts.clone()));
+    Ok(counts)
+}
+
+fn channel_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request(
+            "channel_name_required",
+            "A channel name is required.",
+        ));
+    }
+    if name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "channel_name_too_long",
+            "Channel names are limited to 80 characters.",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn channel_sort(raw: Option<&str>) -> Result<String, ApiError> {
+    match raw.unwrap_or("new") {
+        "new" | "recommended" => Ok("new".to_string()),
+        "top" => Ok("top".to_string()),
+        _ => Err(ApiError::bad_request(
+            "invalid_channel_sort",
+            "Channel sort must be new or top.",
+        )),
+    }
+}
+
+fn sanitize_channel_filter(filter: ChannelFilter) -> Result<ChannelFilter, ApiError> {
+    filter
+        .sanitize()
+        .map_err(|message| ApiError::bad_request("invalid_channel_filter", message))
+}
+
+async fn validate_source_ids(
+    state: &AppState,
+    source_ids: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    let existing: HashSet<String> = repo::list_sources(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("sources_unavailable", error))?
+        .into_iter()
+        .map(|source| source.id)
+        .collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in source_ids {
+        let id = id.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        if !existing.contains(&id) {
+            return Err(ApiError::bad_request(
+                "unknown_source",
+                "A selected channel source does not exist.",
+            ));
+        }
+        out.push(id);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateChannelRequest {
+    name: String,
+    #[serde(default)]
+    filter: ChannelFilter,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    source_ids: Vec<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    position: Option<i64>,
+}
+
+async fn create_channel(
+    State(state): State<AppState>,
+    Json(body): Json<CreateChannelRequest>,
+) -> Result<Response, ApiError> {
+    let name = channel_name(&body.name)?;
+    let filter = sanitize_channel_filter(body.filter)?;
+    let sort = channel_sort(body.sort.as_deref())?;
+    let source_ids = validate_source_ids(&state, body.source_ids).await?;
+    let row = repo::create_channel(
+        &state.pool,
+        repo::NewChannel {
+            name,
+            filter,
+            sort,
+            position: body.position,
+            enabled: body.enabled.unwrap_or(true),
+            source_ids,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("channel_create_failed", error))?;
+    let source_ids = repo::channel_source_ids(&state.pool, &row.id)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+    let query = channel_query(&row, &source_ids, "all");
+    let counts = cached_channel_counts(
+        &state,
+        format!("channel:{}:{}", row.id, row.updated_at),
+        query,
+    )
+    .await?;
+    let filter = row.filter();
+    let enabled = row.enabled();
+    let view = ChannelView {
+        id: row.id,
+        name: row.name,
+        builtin: false,
+        filter: Some(filter),
+        sort: row.sort,
+        position: row.position,
+        enabled,
+        source_ids,
+        unread_count: counts.unread,
+        total_count: counts.total,
+        created_at: Some(row.created_at),
+        updated_at: Some(row.updated_at),
+    };
+    Ok((StatusCode::CREATED, Json(view)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchChannelRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    filter: Option<ChannelFilter>,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    source_ids: Option<Vec<String>>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    position: Option<i64>,
+}
+
+async fn update_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchChannelRequest>,
+) -> Result<Json<ChannelView>, ApiError> {
+    let existing = repo::get_channel(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("channel_not_found", "That channel does not exist."))?;
+    let name = match body.name.as_deref() {
+        Some(name) => channel_name(name)?,
+        None => existing.name.clone(),
+    };
+    let filter = match body.filter {
+        Some(filter) => sanitize_channel_filter(filter)?,
+        None => existing.filter(),
+    };
+    let sort = channel_sort(body.sort.as_deref().or(Some(existing.sort.as_str())))?;
+    let source_ids = match body.source_ids {
+        Some(ids) => validate_source_ids(&state, ids).await?,
+        None => repo::channel_source_ids(&state.pool, &id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?,
+    };
+    let row = repo::update_channel(
+        &state.pool,
+        &id,
+        repo::ChannelUpdate {
+            name,
+            filter,
+            sort,
+            position: body.position.unwrap_or(existing.position),
+            enabled: body.enabled.unwrap_or(existing.enabled()),
+            source_ids,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::internal("channel_update_failed", error))?
+    .ok_or_else(|| ApiError::not_found("channel_not_found", "That channel does not exist."))?;
+    let source_ids = repo::channel_source_ids(&state.pool, &row.id)
+        .await
+        .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+    let query = channel_query(&row, &source_ids, "all");
+    let counts = cached_channel_counts(
+        &state,
+        format!("channel:{}:{}", row.id, row.updated_at),
+        query,
+    )
+    .await?;
+    let filter = row.filter();
+    let enabled = row.enabled();
+    Ok(Json(ChannelView {
+        id: row.id,
+        name: row.name,
+        builtin: false,
+        filter: Some(filter),
+        sort: row.sort,
+        position: row.position,
+        enabled,
+        source_ids,
+        unread_count: counts.unread,
+        total_count: counts.total,
+        created_at: Some(row.created_at),
+        updated_at: Some(row.updated_at),
+    }))
+}
+
+async fn delete_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = repo::delete_channel(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("channel_delete_failed", error))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(
+            "channel_not_found",
+            "That channel does not exist.",
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReorderChannelsRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+async fn reorder_channels(
+    State(state): State<AppState>,
+    Json(body): Json<ReorderChannelsRequest>,
+) -> Result<Json<ChannelsResponse>, ApiError> {
+    repo::reorder_channels(&state.pool, &body.ids)
+        .await
+        .map_err(|error| ApiError::internal("channel_reorder_failed", error))?;
+    Ok(Json(ChannelsResponse {
+        channels: channel_views(&state).await?,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewChannelRequest {
+    #[serde(default)]
+    filter: ChannelFilter,
+    #[serde(default)]
+    source_ids: Vec<String>,
+}
+
+async fn preview_channel(
+    State(state): State<AppState>,
+    Json(body): Json<PreviewChannelRequest>,
+) -> Result<Json<Counts>, ApiError> {
+    let filter = sanitize_channel_filter(body.filter)?;
+    let source_ids = validate_source_ids(&state, body.source_ids).await?;
+    let query = repo::ItemQuery {
+        channel: "all".to_string(),
+        state: "all".to_string(),
+        sort: "new".to_string(),
+        limit: 30,
+        filter: Some(filter),
+        channel_sources: source_ids,
+        ..repo::ItemQuery::default()
+    };
+    let total = repo::count_items(&state.pool, &query, state.fts_enabled, None)
+        .await
+        .map_err(|error| ApiError::internal("channel_preview_failed", error))?;
+    let mut unread_query = query;
+    unread_query.state = "unread".to_string();
+    let unread = repo::count_items(&state.pool, &unread_query, state.fts_enabled, None)
+        .await
+        .map_err(|error| ApiError::internal("channel_preview_failed", error))?;
+    Ok(Json(Counts { unread, total }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -492,18 +937,47 @@ async fn list_items(
     State(state): State<AppState>,
     Query(params): Query<ItemsParams>,
 ) -> Result<Json<ItemListResponse>, ApiError> {
-    let channel = params.channel.unwrap_or_else(|| "all".to_string());
-    let state_name = params
-        .state
-        .unwrap_or_else(|| if channel == "saved" { "all" } else { "unread" }.to_string());
+    let channel_id = params.channel.unwrap_or_else(|| "all".to_string());
+    let mut channel = channel_id.clone();
+    let mut sort = params.sort.unwrap_or_else(|| "new".to_string());
+    let mut filter = None;
+    let mut channel_sources = Vec::new();
+    if !matches!(channel_id.as_str(), "all" | "for-you" | "saved") {
+        let row = repo::get_channel(&state.pool, &channel_id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?
+            .ok_or_else(|| {
+                ApiError::not_found("channel_not_found", "That channel does not exist.")
+            })?;
+        channel_sources = repo::channel_source_ids(&state.pool, &row.id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+        channel = "all".to_string();
+        sort = if row.sort == "top" {
+            "top".to_string()
+        } else {
+            "new".to_string()
+        };
+        filter = Some(row.filter());
+    }
+    let state_name = params.state.unwrap_or_else(|| {
+        if channel_id == "saved" {
+            "all"
+        } else {
+            "unread"
+        }
+        .to_string()
+    });
     let query = repo::ItemQuery {
         channel,
         source: params.source,
         state: state_name,
         q: params.q,
-        sort: params.sort.unwrap_or_else(|| "new".to_string()),
+        sort,
         cursor: params.cursor,
         limit: params.limit.unwrap_or(30),
+        filter,
+        channel_sources,
     };
     let response = repo::list_items(&state.pool, &query, state.fts_enabled)
         .await
@@ -992,5 +1466,149 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["sources"].as_array().unwrap().len(), 1);
         assert_eq!(json["sources"][0]["kind"], "rss");
+    }
+    #[tokio::test]
+    async fn creates_previews_and_deletes_a_channel() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let source_payload = serde_json::json!({
+            "kind": "rss",
+            "name": "Example feed",
+            "config": { "url": "https://example.com/feed.xml" }
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(source_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let source_id = source["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let channel_payload = serde_json::json!({
+            "name": "Rust",
+            "filter": {
+                "include_tags": ["rust"],
+                "exclude_keywords": ["crypto"],
+                "media_only": false,
+                "max_age_hours": 24
+            },
+            "sort": "top",
+            "source_ids": [source_id]
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/channels")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(channel_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let channel: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let channel_id = channel["id"].as_str().unwrap().to_string();
+        assert_eq!(channel["name"], "Rust");
+        assert_eq!(channel["sort"], "top");
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/channels")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let channels: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(channels["channels"].as_array().unwrap().len(), 4);
+
+        let (name, value) = token_header();
+        let preview_payload = serde_json::json!({
+            "filter": { "include_tags": ["rust"] },
+            "source_ids": [source_id]
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/channels/preview")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(preview_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items?channel={channel_id}&state=all"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (name, value) = token_header();
+        let patch_payload = serde_json::json!({ "name": "Rust and AI" });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/channels/{channel_id}"))
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(patch_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let channel: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(channel["name"], "Rust and AI");
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/channels/{channel_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 }

@@ -3,7 +3,7 @@
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
 what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.3.0;
+2026-12-07. Every ingestion kind in the summary is implemented as of v0.4.0;
 later sections keep the research notes and any deliberate follow-ups.
 
 ## Ground rules
@@ -224,6 +224,9 @@ Validate that it starts with `at://` and contains `/app.bsky.feed.generator/`.
 
 - Public AppView is cached and per-IP rate-limited without a published exact
   budget; 10-minute intervals and a small page size are appropriate.
+- `getFeed` and `getAuthorFeed` return a pagination cursor. The adapter stores
+  it for the user-triggered "Older" action; scheduled polls always request the
+  first page.
 - Author feeds can include reposts and replies; expose filters
   (`posts_no_replies`, etc.) in the source form.
 - Search, home timeline, notifications, and follow graphs need auth; defer.
@@ -272,8 +275,9 @@ instance and surface a clear error.
   `X-RateLimit-*` and `Retry-After`.
 - Public timeline can be noisy; prefer hashtag or local feeds.
 - Home timeline requires a user token; defer to an authenticated phase.
-- Content warnings: store `spoiler_text` and hide the body behind a disclosure
-  in the UI.
+- Content warnings: store `spoiler_text` separately and hide the body behind a
+  disclosure in the UI. The adapter does not inline the warning into the body.
+- Backfill uses the oldest status id as `max_id`; a scheduled fetch stores it.
 - Different server software (Glitch, Hometown, GoToSocial) may implement a
   subset; validate the endpoint and version rather than assuming Mastodon.
 
@@ -318,6 +322,8 @@ while v3 worked, which confirms v3 as the safe default.
 
 - One source per community is the sane default. Instance-wide `type_=All` is
   noisy and can be huge; expose it as an advanced option only.
+- A 404 from `/api/v3/post/list` is reported as an instance/API mismatch, not
+  a generic HTTP failure. Backfill increments the `page` query parameter.
 - Federated posts can be removed/deleted upstream; honor `removed`/`deleted`.
 - Instance API versions and rate limits vary. Probe `/api/v3/site` and cache.
 - `auth` is optional for public listings; do not send credentials in v1.
@@ -362,6 +368,8 @@ versioning.
 
 - The API is alpha and field names can change; pin a fixture and keep the
   adapter tolerant of missing optional fields.
+- A 404 from `/api/alpha/post/list` is reported as an instance/API mismatch.
+  Backfill increments the `page` query parameter.
 - Some instances/topics may require auth for subscriptions; public lists are
   anonymous.
 - Do not reuse the Lemmy config/validation just because the shape looks
@@ -404,7 +412,9 @@ Fallback RSS:
 - Duplicate announcements can appear across feed types (community, updates,
   blog). Prefer `steam_community_announcements` and `steam_updates`, and dedupe
   by title+gid.
-- The API is stable but undocumented in places; keep the RSS fallback.
+- The API is stable but undocumented in places. The adapter falls back to the
+  public store RSS feed when the Web API fails for a reason other than an
+  explicit rate limit or invalid config.
 - Respect Steam's terms; one request per app per 30 minutes is plenty.
 
 Docs: https://steamcommunity.com/dev (Web API overview),
@@ -535,7 +545,7 @@ authors, categories, and links.
 - Datasets: `https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=50`.
 - Spaces: `https://huggingface.co/api/spaces?sort=trendingScore&direction=-1&limit=50`.
 - Daily papers: `https://huggingface.co/api/daily_papers?limit=50`
-  (supports `date`, `page`, `limit`).
+  (supports `date` and `limit`; observed `page`/`offset` are ignored).
 - Paper detail: `https://huggingface.co/api/papers/{arxiv_id}`.
 - Blog RSS: `https://huggingface.co/blog/feed.xml` (use the RSS adapter).
 
@@ -563,6 +573,8 @@ not require one.
 - Dedupe HF daily papers against arXiv by arXiv id. Implemented through the
   adapter's `dedupe_url` hint, which leaves the HF discussion link as the
   item's open target.
+- Backfill steps backwards one calendar day at a time using `date`; the
+  scheduled fetch records the latest daily batch date in the backfill cursor.
 
 Docs: https://huggingface.co/docs/hub/en/api,
 https://huggingface.co/docs/hub/en/api-endpoints (OpenAPI playground link)

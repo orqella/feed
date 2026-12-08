@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, conditional_json,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, conditional_json,
     optional_text, optional_u64,
 };
 use crate::model::{Media, NormalizedItem};
@@ -56,6 +56,8 @@ struct DailyPaper {
     upvotes: i64,
     #[serde(default, rename = "publishedAt")]
     published_at: Option<String>,
+    #[serde(default, rename = "submittedOnDailyAt")]
+    submitted_on_daily_at: Option<String>,
     #[serde(default)]
     ai_keywords: Vec<String>,
     #[serde(default)]
@@ -130,12 +132,41 @@ impl Adapter for HuggingFaceAdapter {
             .unwrap_or("models");
         let query = optional_text(ctx.config, "query");
         let limit = optional_u64(ctx.config, "limit", 50).clamp(1, 100);
+        if ctx.mode == FetchMode::Backfill && mode != "daily_papers" {
+            return Ok(FetchResult {
+                warnings: vec![
+                    "Fetching older pages is only available for Hugging Face daily papers."
+                        .to_string(),
+                ],
+                ..FetchResult::default()
+            });
+        }
 
         if mode == "daily_papers" {
+            // The public endpoint ignores page/offset; it pages backwards by
+            // calendar day. Scheduled polls ask for the latest day, while a
+            // backfill asks for the day before the last fetched one.
+            let today = Utc::now().date_naive();
+            let requested_date = if ctx.mode == FetchMode::Backfill {
+                let previous = ctx
+                    .backfill
+                    .and_then(|cursor| cursor.get("date"))
+                    .and_then(Value::as_str)
+                    .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+                    .unwrap_or(today);
+                Some(previous - chrono::Duration::days(1))
+            } else {
+                None
+            };
             let mut url = url::Url::parse("https://huggingface.co/api/daily_papers")
                 .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
-            url.query_pairs_mut()
-                .append_pair("limit", &limit.to_string());
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("limit", &limit.to_string());
+                if let Some(date) = requested_date {
+                    pairs.append_pair("date", &date.format("%Y-%m-%d").to_string());
+                }
+            }
             let Some((payload, response)) =
                 conditional_json::<Vec<DailyPaperItem>>(ctx, url.as_str()).await?
             else {
@@ -147,18 +178,36 @@ impl Adapter for HuggingFaceAdapter {
                     ..FetchResult::default()
                 });
             };
-            let items = payload
+            let items_date = requested_date
+                .or_else(|| {
+                    payload.iter().find_map(|item| {
+                        item.paper
+                            .submitted_on_daily_at
+                            .as_deref()
+                            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                            .map(|value| value.date_naive())
+                    })
+                })
+                .unwrap_or(today - chrono::Duration::days(1));
+            let date_text = items_date.format("%Y-%m-%d").to_string();
+            let items: Vec<_> = payload
                 .into_iter()
                 .take(ctx.max_items)
                 .filter_map(map_paper)
                 .collect();
+            let warnings = if ctx.mode == FetchMode::Backfill && items.is_empty() {
+                vec![format!("No Hugging Face daily papers on {date_text}.")]
+            } else {
+                Vec::new()
+            };
             return Ok(FetchResult {
                 items,
+                next_backfill: Some(serde_json::json!({ "date": date_text })),
                 next_cursor: None,
                 etag: response.etag,
                 last_modified: response.last_modified,
                 not_modified: false,
-                warnings: Vec::new(),
+                warnings,
             });
         }
 
@@ -196,6 +245,7 @@ impl Adapter for HuggingFaceAdapter {
             .collect();
         Ok(FetchResult {
             items,
+            next_backfill: None,
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -210,6 +260,10 @@ impl Adapter for HuggingFaceAdapter {
 
     fn min_interval_seconds(&self) -> u64 {
         900
+    }
+
+    fn supports_backfill(&self) -> bool {
+        true
     }
 }
 
@@ -241,6 +295,7 @@ fn map_hf_item(item: HfItem, path: &str) -> Option<NormalizedItem> {
         author_url: None,
         published_at,
         summary_html: None,
+        content_warning: None,
         content_html: None,
         content_text: Some(details.join(" · ")),
         language: None,
@@ -302,6 +357,7 @@ fn map_paper(item: DailyPaperItem) -> Option<NormalizedItem> {
         author_url: paper.project_page,
         published_at,
         summary_html: None,
+        content_warning: None,
         content_html: None,
         content_text: Some(paper.summary),
         language: None,
@@ -330,6 +386,16 @@ fn base_arxiv_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_minimal_daily_paper_payload() {
+        let payload = serde_json::json!([{
+            "paper": { "id": "2601.00001", "title": "Minimal" }
+        }]);
+        let items: Vec<DailyPaperItem> = serde_json::from_value(payload).expect("minimal papers");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].paper.title, "Minimal");
+    }
 
     #[test]
     fn maps_a_model() {
@@ -362,6 +428,7 @@ mod tests {
                 }],
                 upvotes: 5,
                 published_at: Some("2026-12-01T00:00:00Z".to_string()),
+                submitted_on_daily_at: Some("2026-12-07T00:00:00Z".to_string()),
                 ai_keywords: vec!["agents".to_string()],
                 project_page: None,
             },

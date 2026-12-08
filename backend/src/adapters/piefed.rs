@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, conditional_json,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, conditional_json,
     normalize_instance, optional_bool, optional_text,
 };
 use crate::model::{Media, NormalizedItem};
@@ -170,6 +170,15 @@ impl Adapter for PieFedAdapter {
             .and_then(Value::as_str)
             .unwrap_or("Hot");
         let include_nsfw = optional_bool(ctx.config, "include_nsfw", false);
+        let mut page = 1u64;
+        if ctx.mode == FetchMode::Backfill {
+            page = ctx
+                .backfill
+                .and_then(|cursor| cursor.get("page"))
+                .and_then(Value::as_u64)
+                .map(|previous| previous.saturating_add(1))
+                .unwrap_or(2);
+        }
 
         let mut url = url::Url::parse(&format!("{instance}/api/alpha/post/list"))
             .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
@@ -178,7 +187,8 @@ impl Adapter for PieFedAdapter {
             pairs
                 .append_pair("type_", "All")
                 .append_pair("sort", sort)
-                .append_pair("limit", "50");
+                .append_pair("limit", "50")
+                .append_pair("page", &page.to_string());
             if let Some(community) = community {
                 pairs.append_pair("community_name", &community);
             }
@@ -190,8 +200,18 @@ impl Adapter for PieFedAdapter {
             }
         }
 
-        let Some((payload, response)) = conditional_json::<Response>(ctx, url.as_str()).await?
-        else {
+        let response = conditional_json::<Response>(ctx, url.as_str())
+            .await
+            .map_err(|error| match error {
+                AdapterError::Permanent(message) if message.contains("404") => {
+                    AdapterError::InvalidConfig(
+                        "this instance does not expose the PieFed alpha API at /api/alpha/post/list; check the instance URL"
+                            .to_string(),
+                    )
+                }
+                other => other,
+            })?;
+        let Some((payload, response)) = response else {
             return Ok(FetchResult {
                 next_cursor: None,
                 not_modified: true,
@@ -212,6 +232,7 @@ impl Adapter for PieFedAdapter {
 
         Ok(FetchResult {
             items,
+            next_backfill: Some(serde_json::json!({ "page": page })),
             next_cursor: None,
             etag: response.etag,
             last_modified: response.last_modified,
@@ -226,6 +247,10 @@ impl Adapter for PieFedAdapter {
 
     fn min_interval_seconds(&self) -> u64 {
         300
+    }
+
+    fn supports_backfill(&self) -> bool {
+        true
     }
 }
 
@@ -292,6 +317,7 @@ fn map_post(view: PostView, instance: &str) -> Option<NormalizedItem> {
         author_url: view.creator.actor_id,
         published_at,
         summary_html: None,
+        content_warning: None,
         content_html: None,
         content_text: post.body,
         language: None,
@@ -316,6 +342,21 @@ fn non_empty(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_minimal_payload_with_null_tags() {
+        let payload = serde_json::json!({
+            "posts": [{
+                "post": { "id": 1, "title": "Minimal", "tags": null },
+                "creator": { "user_name": "alice" },
+                "community": { "name": "technology" },
+                "counts": { "score": 0, "comments": 0 }
+            }]
+        });
+        let response: Response = serde_json::from_value(payload).expect("minimal response");
+        assert_eq!(response.posts.len(), 1);
+        assert!(response.posts[0].post.tags.is_none());
+    }
 
     #[test]
     fn maps_a_post() {
