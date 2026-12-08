@@ -1,0 +1,45 @@
+# Changelog
+
+Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
+
+## 0.7.0
+
+- Opt-in reader mode with SSRF-safe article fetch and a 2 MB cap
+- JSON source import/export alongside OPML
+- SQLite `VACUUM INTO` backups and a prune-now maintenance panel
+- About/privacy copy covering reader mode, backups, and remote images
+- Keyboard/modal focus improvements and small-screen layout polish
+- Release artifact workflow, packaging script, and release checklist
+
+## 0.6.0
+
+- Local logistic ranking with save/hide/more/less/dwell learning
+- Weight bias, clamping, 180-day lazy decay, blend ramp, and reset
+- Learned-event indicator and Why-this blend report
+- `feed-server eval` replay with P@10, R@50, NDCG@20, AUC, diversity, coverage
+
+## 0.5.0
+
+- Deterministic ranker with a 5,000-candidate cap
+- Freshness, engagement, channel fit, affinity, seen/read penalties
+- Diversity caps, exploration slots, and Why-this explanations
+- More/less-like controls and stable ranked pagination
+
+## 0.4.0
+
+- Channel CRUD, source membership, filters, preview counts, and reordering
+- Upstream backfill for Bluesky, Mastodon, Lemmy, PieFed, and HF daily papers
+- Content warnings, source presets, needs-attention badges, Steam RSS fallback
+
+## 0.3.0
+
+- Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, GitHub
+- Cursor persistence and arXiv/HF cross-source dedupe
+
+## 0.2.5
+
+- Markdown/HTML reader rendering, thumbnails, resizable reader, source scrolling
+
+## 0.2.0
+
+- M1 reader: Hacker News, Lobsters, RSS/Atom/JSON Feed, Civitai, OPML, FTS

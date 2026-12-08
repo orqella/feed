@@ -1,11 +1,12 @@
 # Feed — design
 
-Status: v0.6.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.7.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
-Steam, YouTube, GitHub), M4 step 1 (channels and filtering), M4 step 2
-(deterministic ranking v1), and M4 step 3 (online learning + replay) are
-implemented. Optional embeddings and M5 release polish remain. The
-implementation plan is in
+Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
+replay), and M5 product/release polish (reader mode, JSON import, backups,
+accessibility, release workflow) are implemented. Optional embeddings and
+hosted signed artifacts remain external follow-ups. The implementation plan is
+in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -69,8 +70,8 @@ place; release packaging and polish are the remaining major phase.
 
 - Posting, replying, voting, or any write-back to source platforms.
 - Reading private/authenticated timelines. Anonymous public access only.
-- Full-text article extraction by default. Reader mode is an opt-in later
-  feature because it introduces SSRF and copyright questions.
+- Full-text article extraction by default. Reader mode is opt-in and fetches
+  only when the user clicks it, through the safe client and a size cap.
 - Multi-user accounts or sync between Feed installations. Orqella machine
   access is the only sharing mechanism.
 - A hosted recommendation service or cross-user collaborative filtering.
@@ -865,8 +866,13 @@ same API and shows the top three unread For You items plus counts.
   score/comments (if available), and a "Why this?" disclosure.
 - The "Why this?" endpoint returns the deterministic feature contributions and
   reasons; the UI shows the top contributions on demand.
-- More/less-like controls post interactions that feed the next affinity
-  snapshot. The learned update itself is the next M4 slice.
+- More/less-like controls post interactions that feed the affinity snapshot
+  and the online logistic update.
+- **Reader mode** fetches the original page through the safe client, prefers
+  `<article>`/`<main>`, strips page chrome, and sanitizes the result. It is not
+  stored. The UI warns that the page host sees the request.
+- The AI/About panel explains reader mode, remote images, backups, and the
+  absence of telemetry.
 - A content warning is stored separately from the body and rendered as a
   collapsed disclosure; the body is not visible until the user opens it.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
@@ -1018,12 +1024,14 @@ security goal.
 
 ### 12.4 Backup and restore
 
-- Preferred export: `GET /api/v1/export?format=json` or
-  `VACUUM INTO 'data/feed-export-<date>.db'`.
-- Orqella backups include `data/`; the DB is in WAL mode, so a live copy can
-  miss the WAL. The module runs a checkpoint before the backup if the daemon
-  signals it; otherwise document stopping the sidecar for a raw copy.
-- Restore: stop the sidecar, replace `data/feed.db`, start; migrations run.
+- `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`;
+  the UI exposes it in **Sources → Maintenance**.
+- `GET /api/v1/export?format=json` exports source definitions; OPML remains the
+  RSS subscription format. JSON import restores all source kinds.
+- Orqella backups include `data/`; the DB is in WAL mode, so a live raw copy
+  can miss the WAL. Use the backup action or stop the sidecar first.
+- Restore: stop the sidecar, remove stale `-wal`/`-shm`, replace
+  `data/feed.db`, start; migrations run.
 - Keep the last pre-migration copy until the new version has started cleanly.
 
 ### 12.5 Resource expectations

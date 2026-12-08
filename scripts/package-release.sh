@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' module.toml | head -1)"
+target="$(rustc -vV | sed -n 's/^host: //p')"
+case "$target" in
+  x86_64-unknown-linux-gnu) platform="linux-x86_64" ;;
+  aarch64-unknown-linux-gnu) platform="linux-aarch64" ;;
+  x86_64-apple-darwin) platform="macos-x86_64" ;;
+  aarch64-apple-darwin) platform="macos-aarch64" ;;
+  x86_64-pc-windows-msvc) platform="windows-x86_64" ;;
+  *) platform="$target" ;;
+esac
+
+binary="backend/target/release/feed-server"
+artifact="feed-server-$platform"
+[ -f "${binary}.exe" ] && binary="${binary}.exe" && artifact="${artifact}.exe"
+
+cargo build --manifest-path backend/Cargo.toml --release
+mkdir -p dist
+cp "$binary" "dist/$artifact"
+(
+  cd dist
+  sha256sum "$artifact" > "$artifact.sha256"
+)
+digest="$(awk '{print $1}' "dist/$artifact.sha256")"
+base="${RELEASE_BASE_URL:-https://github.com/orqella/orqella-feed/releases/download/v$version}"
+
+cat <<EOF
+Built dist/$artifact
+
+Add this to module.toml before publishing:
+
+[[backend.artifacts]]
+platform = "$platform"
+url = "$base/$artifact"
+sha256 = "$digest"
+EOF

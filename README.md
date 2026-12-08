@@ -7,7 +7,7 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.6.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.7.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub ingest into a local SQLite store. The page has a list/reader, source
 > management, OPML import/export, search, save/read/hide state, a resizable
@@ -17,7 +17,9 @@ iframe. There is no Feed account, cloud service, or telemetry.
 > preview counts. **For You is ranked locally** with explainable determinism,
 > diversity caps, exploration, a "Why this?" view, and an online logistic layer
 > that learns from saves, hides, more/less-like, and dwell. The offline replay
-> harness is built in. Embeddings remain optional and later. The plan is in
+> harness is built in. **Reader mode**, JSON/OPML import-export, SQLite backups,
+> maintenance controls, and a release workflow are in place. Embeddings remain
+> optional and later. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -44,8 +46,9 @@ iframe. There is no Feed account, cloud service, or telemetry.
   are a later option, not a prerequisite.
 - **Local recommendations.** An explainable, online linear ranker learns from
   opens, dwell, saves, and hides. Keyword/tag features come first; optional
-  local embeddings are a later, separately packaged feature. M1–M3 ship
-  chronological ordering and the interaction log the ranker will learn from.
+  local embeddings are a later, separately packaged feature. The installed
+  ranker ships deterministic explanations plus a local online layer; optional
+  embeddings are not required for a useful feed.
 
 ## Sources
 
@@ -66,7 +69,8 @@ iframe. There is no Feed account, cloud service, or telemetry.
 | GitHub | Releases/tags/commits Atom | Public repositories only |
 
 The detailed endpoint, auth, quota, and caveat table is
-[`docs/SOURCES.md`](docs/SOURCES.md).
+[`docs/SOURCES.md`](docs/SOURCES.md). Release steps, signing, and the artifact
+matrix are in [`docs/RELEASE.md`](docs/RELEASE.md).
 
 ## Channels
 
@@ -108,6 +112,23 @@ FEED_DATA_DIR=... backend/bin/feed-server eval --json
 The replay compares chronological, engagement, and learned ranking on a
 time-based train/test split and reports P@10, R@50, NDCG@20, AUC, diversity,
 and coverage.
+
+### Reader mode
+
+**Reader mode** is an opt-in button in the reader. It fetches the original
+article through the same SSRF-safe client (2 MB cap), strips page chrome,
+prefers `<article>`/`<main>`, and sanitizes the result with the same allow-list
+as feed bodies. Fetching the page reveals your IP to that site; the UI says so.
+There is no PDF/browser automation and no storage of the fetched article.
+
+### Backup and restore
+
+**Sources → Maintenance → Create backup** runs SQLite `VACUUM INTO` and writes a
+consistent file under `data/backups/`. The module can also prune expired items
+from the same panel; retention is controlled by the module config. To restore,
+stop the module, replace `data/feed.db` with the backup, and start it again.
+Sources, reading state, channels, interactions, and learned weights all travel
+with the file.
 
 ## Suggested starter pack
 
@@ -154,11 +175,31 @@ The daemon starts the sidecar in the module directory and sets
 `ORQELLA_MODULE_PORT`, `ORQELLA_MODULE_TOKEN`, `ORQELLA_MODULE_CONFIG`, and
 `HOME=<module>/data/home`. Runtime data lives in `data/`; it is ignored by git.
 
+## First run in five minutes
+
+1. Open **Feed** from the Orqella app launcher.
+2. Click **Sources → Add source**, pick a kind, and use a preset or fill the
+   form. **Test** fetches one page without saving.
+3. Switch between **For You**, **All**, **Saved**, or a custom channel.
+4. Open an item; **Reader mode** extracts the original article, and **Why
+   this?** explains the ranking.
+5. Save/hide/more/less or dwell to start local learning. Reset it from
+   **Sources**.
+
+Nothing is fetched until you add a source. The page works with the sidecar
+stopped and shows a clear recovery card.
+
 ## Development
 
 ```bash
 # Build the Rust sidecar into backend/bin/feed-server
 ./scripts/build-backend.sh
+
+# Build a release binary + SHA-256 and print a manifest artifact entry
+./scripts/package-release.sh
+
+# Offline ranking replay against the module database
+FEED_DATA_DIR=data backend/bin/feed-server eval
 
 # Validate the module manifest and files
 orqella module check .
@@ -191,7 +232,8 @@ cargo test --manifest-path backend/Cargo.toml
   systemd-resolved's `/run/systemd/resolve`; it still only reads its module
   directory and network. Other first-party modules make the same tradeoff.
 - Feed HTML and Markdown are rendered to sanitized HTML before they reach the
-  iframe.
+  iframe. Reader mode uses the same allow-list and never stores the fetched
+  article.
 - Remote images are off by default; turning them on reveals your IP to the
   source's image host. The separate "Show feed thumbnails" setting only works
   when remote images are enabled. Links always open the original page.
@@ -205,6 +247,9 @@ cargo test --manifest-path backend/Cargo.toml
 - [`docs/SOURCES.md`](docs/SOURCES.md) — per-source API notes and caveats.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — milestones,
   tasks, acceptance criteria, risks, and release packaging.
+- [`docs/RELEASE.md`](docs/RELEASE.md) — artifact matrix, signing, clean-machine
+  install, and backup/restore steps.
+- [`CHANGELOG.md`](CHANGELOG.md) — release history.
 - [`AGENTS.md`](AGENTS.md) — conventions for agents editing this repository.
 
 ## License

@@ -889,7 +889,7 @@ pub async fn list_items(
     let mut builder = QueryBuilder::<Sqlite>::new(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
-                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json,
+                substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, st.read_at, st.saved_at, st.hidden_at,
                 COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
                 i.dedupe_key
@@ -971,7 +971,7 @@ pub async fn candidate_rows(
     let mut builder = QueryBuilder::<Sqlite>::new(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
-                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json,
+                substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, st.read_at, st.saved_at,
                 st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
@@ -1011,6 +1011,12 @@ pub async fn interest_weights(pool: &SqlitePool) -> sqlx::Result<Vec<InterestWei
     )
     .fetch_all(pool)
     .await
+}
+
+pub async fn interaction_count(pool: &SqlitePool) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM interactions")
+        .fetch_one(pool)
+        .await
 }
 
 pub async fn learned_event_count(pool: &SqlitePool) -> sqlx::Result<i64> {
@@ -1424,7 +1430,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
     let row = sqlx::query_as::<_, ItemDetailRow>(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
-                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json, i.score,
+                substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json, i.score,
                 i.comments_count, st.read_at, st.saved_at, st.hidden_at,
                 COALESCE(st.seen_count, 0) AS seen_count, COALESCE(st.dwell_ms, 0) AS dwell_ms,
                 i.content_html, i.content_text, i.content_warning, i.media_json, i.dedupe_key

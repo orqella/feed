@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{ACCEPT, ETAG, HeaderMap, LAST_MODIFIED, LOCATION, RETRY_AFTER};
+use reqwest::header::{
+    ACCEPT, CONTENT_TYPE, ETAG, HeaderMap, LAST_MODIFIED, LOCATION, RETRY_AFTER,
+};
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 use url::{Host, Url};
@@ -38,6 +40,7 @@ pub struct HttpResponse {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub retry_after: Option<String>,
+    pub content_type: Option<String>,
 }
 
 impl HttpResponse {
@@ -120,6 +123,7 @@ impl SafeClient {
             let etag = header_string(&response_headers, ETAG);
             let last_modified = header_string(&response_headers, LAST_MODIFIED);
             let retry_after = header_string(&response_headers, RETRY_AFTER);
+            let content_type = header_string(&response_headers, CONTENT_TYPE);
 
             if let Some(length) = response.content_length()
                 && length > max_bytes as u64
@@ -134,6 +138,7 @@ impl SafeClient {
                     etag,
                     last_modified,
                     retry_after,
+                    content_type,
                 });
             }
 
@@ -151,6 +156,7 @@ impl SafeClient {
                 etag,
                 last_modified,
                 retry_after,
+                content_type,
             });
         }
 

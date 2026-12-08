@@ -3,3 +3,14 @@
 /backend/bin/
 *.log
 .DS_Store
+/dist/
+
+# Added by Orqella
+.venv/
+node_modules/
+target/
+__pycache__/
+/sidecar.log
+/.config/
+/.cache/
+/.local/

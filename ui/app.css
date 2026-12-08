@@ -1418,3 +1418,92 @@ body.feed-resizing {
 .feed-why-learned {
   margin: 8px 0 0;
 }
+
+.feed-reader-note {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+/* Keyboard and screen-reader affordances */
+
+.feed-skip {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 8px 12px;
+  border: 1px solid var(--mint);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--ink);
+  transform: translateY(-160%);
+  transition: transform 120ms ease;
+}
+
+.feed-skip:focus {
+  transform: translateY(0);
+}
+
+.button:focus-visible,
+.feed-channel:focus-visible,
+.feed-source-row:focus-visible,
+.feed-item:focus-visible,
+.icon-button:focus-visible,
+.feed-preset:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+
+@media (max-width: 430px) {
+  .feed-list-head {
+    padding: 12px 12px 10px;
+  }
+
+  .feed-list-actions .chip {
+    font-size: 0.68rem;
+  }
+
+  .feed-reader-actions {
+    gap: 4px;
+  }
+
+  .feed-reader-actions .button {
+    flex: 1 1 auto;
+    min-height: 34px;
+    text-align: center;
+  }
+
+  .feed-reader-inner {
+    padding: 14px 14px 48px;
+  }
+
+  .feed-reader-head h2 {
+    font-size: 1.25rem;
+  }
+
+  .feed-item {
+    padding: 12px 12px 12px 12px;
+  }
+
+  .feed-modal-backdrop {
+    padding: 0;
+  }
+
+  .feed-modal,
+  .feed-modal-wide {
+    width: 100%;
+    height: 100vh;
+    max-height: 100vh;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+
+  .feed-channel,
+  .feed-source-row {
+    min-height: 38px;
+  }
+}

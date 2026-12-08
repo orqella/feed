@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <a class="feed-skip" href="#feed-list">Skip to items</a>
   <div class="feed-app" id="feed-app">
     <aside class="feed-rail" id="feed-rail" aria-label="Feed navigation">
       <div class="feed-brand">
@@ -117,7 +118,8 @@
             <button class="button ghost" type="button" id="feed-reader-hide">Hide</button>
             <button class="button ghost" type="button" id="feed-reader-more">More like this</button>
             <button class="button ghost" type="button" id="feed-reader-less">Less like this</button>
-            <button class="button ghost" type="button" id="feed-reader-why" hidden>Why this?</button>
+            <button class="button ghost" type="button" id="feed-reader-why" aria-controls="feed-reader-why-box" aria-expanded="false" hidden>Why this?</button>
+            <button class="button ghost" type="button" id="feed-reader-mode" title="Fetches the original page; that site will see your IP.">Reader mode</button>
             <a class="button ghost" id="feed-reader-open" href="#" target="_blank" rel="noopener noreferrer">Open original</a>
           </div>
           <div class="feed-tags" id="feed-reader-tags"></div>
@@ -212,24 +214,46 @@
       <div class="feed-manage-section">
         <div class="row spread">
           <div>
-            <p class="eyebrow">OPML</p>
-            <p class="small muted">Import RSS subscriptions or copy an export of the RSS sources in this module.</p>
+            <p class="eyebrow">Export / import</p>
+            <p class="small muted">OPML imports RSS subscriptions. JSON exports or restores every source kind and its config.</p>
           </div>
           <div class="row">
-            <button class="button ghost" type="button" id="feed-opml-export">Show OPML</button>
+            <button class="button ghost" type="button" id="feed-opml-export">Export OPML</button>
+            <button class="button ghost" type="button" id="feed-json-export">Export JSON</button>
             <button class="button ghost" type="button" id="feed-opml-import">Import file</button>
-            <input type="file" id="feed-opml-file" accept=".opml,.xml,text/xml,application/xml" hidden>
+            <input type="file" id="feed-opml-file" accept=".opml,.xml,.json,text/xml,application/xml,application/json" hidden>
           </div>
         </div>
-        <textarea id="feed-opml-text" class="mono feed-opml-text" rows="5" readonly placeholder="OPML export appears here."></textarea>
+        <textarea id="feed-opml-text" class="mono feed-opml-text" rows="5" readonly placeholder="Export appears here."></textarea>
+      </div>
+      <div class="feed-manage-section">
+        <div class="row spread">
+          <div>
+            <p class="eyebrow">Maintenance</p>
+            <p class="small muted" id="feed-maintenance-description">Create a consistent SQLite backup or remove expired items now.</p>
+          </div>
+          <div class="row">
+            <button class="button ghost" type="button" id="feed-manage-backup">Create backup</button>
+            <button class="button ghost" type="button" id="feed-manage-prune">Prune now</button>
+          </div>
+        </div>
+        <p class="small muted" id="feed-maintenance-status" role="status" aria-live="polite"></p>
       </div>
       <div class="feed-manage-section feed-about">
         <p class="eyebrow">How it works</p>
         <p class="small muted">
           Sources are fetched by a Rust sidecar on this machine. Items and reading
           state live in <span class="mono">data/feed.db</span>. Remote images are
-          off by default. No account, analytics, or recommendation service is
-          contacted.
+          off by default. Reader mode fetches the original article when you click
+          it, so that site sees your IP just like opening it directly. No
+          account, analytics, or recommendation service is contacted.
+        </p>
+        <p class="small muted">
+          Backups are written under <span class="mono">data/backups/</span> with
+          SQLite <span class="mono">VACUUM INTO</span>. To restore, stop the
+          module, replace <span class="mono">data/feed.db</span> with the backup,
+          and start it again. Saved/read state and learned weights travel with
+          the file.
         </p>
         <div class="feed-rank-box">
           <p class="small muted" id="feed-rank-status">Learned ranking: checking…</p>

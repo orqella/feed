@@ -74,6 +74,23 @@ async fn ensure_search(pool: &SqlitePool) {
     .await;
 }
 
+pub async fn backup(pool: &SqlitePool, path: &Path) -> Result<u64> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("could not create {}", parent.display()))?;
+    }
+    if path.exists() {
+        anyhow::bail!("backup destination already exists: {}", path.display());
+    }
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{escaped}'")))
+        .execute(pool)
+        .await
+        .with_context(|| format!("could not create backup {}", path.display()))?;
+    let bytes = std::fs::metadata(path)?.len();
+    Ok(bytes)
+}
+
 pub async fn ping(pool: &SqlitePool) -> Result<()> {
     sqlx::query_scalar::<_, i64>("SELECT 1")
         .fetch_one(pool)

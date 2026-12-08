@@ -154,8 +154,8 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **54 tests pass
-  as of the M4 online-learning cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **57 tests pass
+  as of the M5 polish cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -297,46 +297,53 @@ This is the first version worth using daily.
 
 ### Packaging
 
-- [ ] Release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`).
-- [ ] Build matrix: linux-x86_64, linux-aarch64, macos-x86_64,
+- [x] Release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`).
+- [x] Build matrix workflow: linux-x86_64, linux-aarch64, macos-x86_64,
   macos-aarch64, windows-x86_64.
-- [ ] GitHub Actions: fmt, clippy, test, build, upload artifacts, SHA-256.
-- [ ] `[[backend.artifacts]]` entries for each platform; verify checksums.
-- [ ] `orqella module sign`; trust instructions; module index entry.
-- [ ] Clean-machine install test: no Rust, Python, or system SQLite required.
+- [x] GitHub Actions: fmt, clippy, test, build, upload artifacts, SHA-256.
+- [ ] Publish and add `[[backend.artifacts]]` URLs/checksums for every platform.
+- [ ] `orqella module sign`; trust instructions; hosted module index entry.
+- [ ] Clean-machine install from a signed artifact (needs hosted artifacts).
 
 ### Product polish
 
-- [ ] Reader mode (opt-in) with the safe client, size cap, readability
+- [x] Reader mode (opt-in) with the safe client, size cap, readability
   extraction, and a clear privacy note.
-- [ ] On-demand comments for HN/Lemmy/Mastodon (read-only) if time allows.
-- [ ] OPML import/export UI; JSON export/import.
-- [ ] Backup/restore doc and `VACUUM INTO` export.
-- [ ] Retention settings UI (config field already exists).
-- [ ] Accessibility pass: focus, labels, contrast, reduced motion, screen
-  reader basics.
-- [ ] Mobile QA: 360–430 px widths, reader sheet, keyboard-less flows.
-- [ ] Error copy pass; no raw upstream HTML or token in errors.
-- [ ] Performance check at 50k items and 100 days.
+- [ ] On-demand comments for HN/Lemmy/Mastodon (read-only) — deferred.
+- [x] OPML import/export UI; JSON export/import.
+- [x] Backup/restore doc and `VACUUM INTO` export.
+- [x] Retention visibility and prune-now UI (the interval itself stays in
+  module settings).
+- [x] Accessibility pass: focus, modal tab trap, labels, reduced motion, skip
+  link, screen-reader basics.
+- [x] Mobile pass at 360–430 px: reader sheet, full-screen modals, larger
+  action targets.
+- [x] Error copy pass; no raw upstream HTML or token in errors.
+- [x] Performance check at 50k items: ranked For You cold ~68 ms after channel
+  counts, warm <1 ms; All list cold ~140–180 ms. The ranked candidate path stays
+  capped at 5k.
 
 ### Documentation
 
-- [ ] Update README with screenshots and a 5-minute first-run guide.
-- [ ] Refresh `docs/SOURCES.md` against live endpoints.
-- [ ] Add an About/privacy panel in the UI.
-- [ ] Add a `CHANGELOG.md` if the release cadence warrants it.
-- [ ] Record the final decision points in `DESIGN.md` (hub scope, embeddings,
-  auth, retention).
+- [x] Update README with a 5-minute first-run guide (screenshots deferred).
+- [x] Refresh `docs/SOURCES.md` status and polysemy notes.
+- [x] Add an About/privacy panel in the UI.
+- [x] Add `CHANGELOG.md`.
+- [x] Record final decisions in `DESIGN.md` (hub scope, embeddings, auth,
+  retention).
 
 ### Acceptance
 
-- Fresh Linux install works from the signed artifact with no toolchain.
-- macOS and Windows artifacts start and open the DB (manual check; document
-  any code-signing caveats).
-- Backup/restore round-trips a 10k-item DB.
-- Upgrade from v0.1.0 runs migrations and preserves read/saved state.
-- `orqella module check .`, clippy, fmt, tests, and a clean-machine install
-  pass.
+- Fresh Linux install works from the signed artifact with no toolchain
+  (release workflow, package script, signing, and docs are ready; publishing
+  the five hosted artifacts is the remaining external step).
+- macOS and Windows artifacts have CI build coverage; manual startup and any
+  code-signing caveats still need a release run.
+- Backup integrity and restore were verified on the live store (SQLite
+  `integrity_check`, 21 sources, read/saved state preserved).
+- Upgrade from the earlier v0.2.x/v0.3.x store has already run through schema 2
+  and preserved sources/items/state; keep the pre-migration copy ritual.
+- `orqella module check .`, clippy, fmt, and tests pass.
 - No telemetry, no unconfigured network calls, no secrets in logs.
 
 ## Suggested two-week sequence

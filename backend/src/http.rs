@@ -24,15 +24,19 @@ use crate::{
     catalog,
     config::{ModuleConfig, Settings},
     db::{self, StatusSnapshot},
+    http_client::SafeClient,
     ingest::{Ingestor, TestOutcome},
     model::{
         ChannelFilter, ChannelView, Counts, ItemDetail, ItemListResponse, ItemStateView, SourceView,
     },
-    opml, rank, repo,
+    opml, rank, readability, repo,
 };
 
 const API_VERSION: &str = "1";
 const MAX_BODY_BYTES: usize = 256 * 1024;
+
+type RankedItems = Arc<Vec<rank::ScoredItem>>;
+type RankCache = Arc<Mutex<HashMap<String, (Instant, RankedItems)>>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,7 +51,9 @@ pub struct AppState {
     pub registry: Arc<AdapterRegistry>,
     pub ingestor: Arc<Ingestor>,
     pub fts_enabled: bool,
+    reader_client: SafeClient,
     channel_counts: Arc<Mutex<HashMap<String, (Instant, Counts)>>>,
+    rank_cache: RankCache,
 }
 
 impl AppState {
@@ -70,7 +76,12 @@ impl AppState {
             registry,
             ingestor,
             fts_enabled,
+            reader_client: SafeClient::new(format!(
+                "Feed/{} (+https://orqella.io; Orqella module)",
+                env!("CARGO_PKG_VERSION")
+            )),
             channel_counts: Arc::new(Mutex::new(HashMap::new())),
+            rank_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -87,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/items", get(list_items))
         .route("/api/v1/items/{id}", get(get_item))
         .route("/api/v1/items/{id}/why", get(get_item_why))
+        .route("/api/v1/items/{id}/reader", post(get_item_reader))
         .route("/api/v1/items/{id}/state", post(set_item_state))
         .route("/api/v1/items/{id}/interactions", post(record_interaction))
         .route("/api/v1/impressions", post(record_impressions))
@@ -110,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/export", get(export))
         .route("/api/v1/import", post(import))
         .route("/api/v1/maintenance/prune", post(prune))
+        .route("/api/v1/maintenance/backup", post(backup))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), require_token))
         .layer(TraceLayer::new_for_http())
@@ -176,6 +189,7 @@ struct Features {
     fts5: bool,
     embeddings: bool,
     online_learning: bool,
+    reader_mode: bool,
     remote_images: bool,
     thumbnails: bool,
 }
@@ -208,6 +222,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             fts5: state.fts_enabled,
             embeddings: false,
             online_learning: true,
+            reader_mode: true,
             remote_images: state.config.load_remote_images,
             thumbnails: state.config.show_thumbnails && state.config.load_remote_images,
         },
@@ -987,6 +1002,7 @@ struct ChannelQuerySpec {
     query: repo::ItemQuery,
     ranked: bool,
     explicit_sources: bool,
+    count_key: Option<String>,
 }
 
 struct ChannelQueryInput {
@@ -1018,6 +1034,9 @@ async fn resolve_channel_query(
     let mut channel_sources = Vec::new();
     let mut explicit_sources = false;
     let mut rankable = false;
+    let mut count_key = None;
+    let simple_counts =
+        source.is_none() && q.as_deref().unwrap_or("").trim().is_empty() && state_name == "all";
 
     if !matches!(channel_id.as_str(), "all" | "for-you" | "saved") {
         let row = repo::get_channel(&state.pool, &channel_id)
@@ -1035,6 +1054,9 @@ async fn resolve_channel_query(
                 .as_ref()
                 .map(|value| !value.labels.is_empty())
                 .unwrap_or(false);
+        if simple_counts {
+            count_key = Some(format!("channel:{}:{}", row.id, row.updated_at));
+        }
         sort = row.sort;
         channel = "all".to_string();
         rankable = true;
@@ -1042,6 +1064,9 @@ async fn resolve_channel_query(
         sort = "recommended".to_string();
         filter = Some(for_you_filter());
         rankable = true;
+    }
+    if simple_counts && count_key.is_none() {
+        count_key = Some(format!("builtin:{channel_id}"));
     }
 
     let ranked = rankable && state.config.recommendations && sort == "recommended";
@@ -1063,6 +1088,7 @@ async fn resolve_channel_query(
         },
         ranked,
         explicit_sources,
+        count_key,
     })
 }
 
@@ -1079,11 +1105,48 @@ fn decode_ranked_cursor(raw: Option<&str>) -> i64 {
         .max(0)
 }
 
+fn rank_cache_key(
+    query: &repo::ItemQuery,
+    explicit_sources: bool,
+    learned_events: i64,
+    interactions: i64,
+) -> String {
+    let filter = query
+        .filter
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok())
+        .unwrap_or_default();
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        query.channel,
+        query.source.as_deref().unwrap_or_default(),
+        query.state,
+        query.q.as_deref().unwrap_or_default(),
+        query.sort,
+        query.channel_sources.join(","),
+        explicit_sources,
+        learned_events,
+        interactions,
+        filter
+    )
+}
+
 async fn ranked_items_for_query(
     state: &AppState,
     query: &repo::ItemQuery,
     explicit_sources: bool,
-) -> Result<Vec<rank::ScoredItem>, ApiError> {
+    learned_events: i64,
+    interactions: i64,
+) -> Result<Arc<Vec<rank::ScoredItem>>, ApiError> {
+    let key = rank_cache_key(query, explicit_sources, learned_events, interactions);
+    {
+        let cache = state.rank_cache.lock().await;
+        if let Some((at, ranked)) = cache.get(&key)
+            && at.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(ranked.clone());
+        }
+    }
     let candidates =
         repo::candidate_rows(&state.pool, query, state.fts_enabled, rank::CANDIDATE_LIMIT)
             .await
@@ -1095,9 +1158,6 @@ async fn ranked_items_for_query(
     let learned_rows = repo::interest_weights(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let learned_events = repo::learned_event_count(&state.pool)
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let learned = rank::LearnedModel::from_rows(&learned_rows, learned_events, Utc::now());
     let context = rank::RankContext {
         affinity: &affinity,
@@ -1105,14 +1165,39 @@ async fn ranked_items_for_query(
         now: Utc::now(),
         explicit_sources,
     };
-    Ok(rank::diversify(rank::rank(candidates, &context)))
+    let ranked = Arc::new(rank::diversify(rank::rank(candidates, &context)));
+    let mut cache = state.rank_cache.lock().await;
+    cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(120));
+    if cache.len() >= 8
+        && let Some(key) = cache
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(key, _)| key.clone())
+    {
+        cache.remove(&key);
+    }
+    cache.insert(key, (Instant::now(), ranked.clone()));
+    Ok(ranked)
 }
 
 async fn ranked_list_response(
     state: &AppState,
     spec: &ChannelQuerySpec,
 ) -> Result<ItemListResponse, ApiError> {
-    let ranked = ranked_items_for_query(state, &spec.query, spec.explicit_sources).await?;
+    let learned_events = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let interactions = repo::interaction_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let ranked = ranked_items_for_query(
+        state,
+        &spec.query,
+        spec.explicit_sources,
+        learned_events,
+        interactions,
+    )
+    .await?;
     let offset = decode_ranked_cursor(spec.query.cursor.as_deref()) as usize;
     let limit = spec.query.limit.clamp(1, 100) as usize;
     let start = offset.min(ranked.len());
@@ -1126,16 +1211,22 @@ async fn ranked_list_response(
     } else {
         None
     };
-    let total = repo::count_items(&state.pool, &spec.query, state.fts_enabled, None)
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let unread = repo::count_items(&state.pool, &spec.query, state.fts_enabled, Some("unread"))
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let count_key = spec.count_key.clone().unwrap_or_else(|| {
+        format!(
+            "rank-count:{}",
+            rank_cache_key(
+                &spec.query,
+                spec.explicit_sources,
+                learned_events,
+                interactions
+            )
+        )
+    });
+    let counts = cached_channel_counts(state, count_key, spec.query.clone()).await?;
     Ok(ItemListResponse {
         items,
         next_cursor,
-        counts: Counts { unread, total },
+        counts,
         generated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     })
 }
@@ -1190,9 +1281,22 @@ async fn get_item_why(
             "This channel is not ranked; switch to For You or a recommended channel.",
         ));
     }
-    let ranked = ranked_items_for_query(&state, &spec.query, spec.explicit_sources).await?;
+    let learned_events_for_rank = repo::learned_event_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let interactions = repo::interaction_count(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let ranked = ranked_items_for_query(
+        &state,
+        &spec.query,
+        spec.explicit_sources,
+        learned_events_for_rank,
+        interactions,
+    )
+    .await?;
     let item = ranked
-        .into_iter()
+        .iter()
         .find(|entry| entry.candidate.id == id)
         .ok_or_else(|| {
             ApiError::not_found(
@@ -1200,19 +1304,16 @@ async fn get_item_why(
                 "This item is not in the channel's ranked candidates.",
             )
         })?;
-    let learned_events = repo::learned_event_count(&state.pool)
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     Ok(Json(WhyResponse {
         item_id: item.candidate.id.clone(),
         score: item.summary_score(),
         exploration: item.exploration,
         learned_blend: item.learned_blend,
-        learned_events,
+        learned_events: learned_events_for_rank,
         reasons: item.reasons(),
         features: item
             .contributions
-            .into_iter()
+            .iter()
             .map(|entry| WhyFeature {
                 name: entry.name,
                 value: (entry.value * 1000.0).round() / 1000.0,
@@ -1284,6 +1385,80 @@ async fn get_item(
         .map_err(|error| ApiError::internal("item_unavailable", error))?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("item_not_found", "That item does not exist."))
+}
+
+#[derive(Serialize)]
+struct ReaderResponse {
+    url: String,
+    host: String,
+    title: Option<String>,
+    content_html: String,
+    content_text: String,
+    truncated: bool,
+}
+
+async fn get_item_reader(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ReaderResponse>, ApiError> {
+    let detail = repo::get_item(&state.pool, &id)
+        .await
+        .map_err(|error| ApiError::internal("item_unavailable", error))?
+        .ok_or_else(|| ApiError::not_found("item_not_found", "That item does not exist."))?;
+    let url = detail
+        .summary
+        .url
+        .clone()
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "reader_url_missing",
+                "This item has no web page to extract.",
+            )
+        })?;
+    let host = url::Url::parse(&url)
+        .ok()
+        .and_then(|value| value.host_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "unknown".to_string());
+    let response = state
+        .reader_client
+        .get(
+            &url,
+            &[("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")],
+            2 * 1024 * 1024,
+        )
+        .await
+        .map_err(|error| api_error_from_adapter(AdapterError::from(error)))?;
+    if !response.is_success() {
+        return Err(ApiError::bad_request(
+            "reader_unavailable",
+            "The original page did not return a readable response.",
+        ));
+    }
+    if let Some(content_type) = response.content_type.as_deref()
+        && !content_type.to_ascii_lowercase().contains("html")
+    {
+        return Err(ApiError::bad_request(
+            "reader_unsupported",
+            "The original page is not an HTML article.",
+        ));
+    }
+    let html = String::from_utf8_lossy(&response.body);
+    let article = readability::extract(&html, &url, response.body.len() >= 2 * 1024 * 1024)
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "reader_unavailable",
+                "A readable article body was not found on the original page.",
+            )
+        })?;
+    Ok(Json(ReaderResponse {
+        url,
+        host,
+        title: article.title,
+        content_html: article.content_html,
+        content_text: article.content_text,
+        truncated: article.truncated,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1487,56 +1662,189 @@ async fn import(
             "json"
         }
     });
-    if format != "opml" {
-        return Err(ApiError::bad_request(
-            "unsupported_format",
-            "Only OPML import is supported in this version.",
-        ));
-    }
-    let feeds = opml::import(&body.content)
-        .map_err(|error| ApiError::bad_request("opml_invalid", error))?;
-    let existing: HashSet<String> = repo::list_sources(&state.pool)
-        .await
-        .map_err(|error| ApiError::internal("import_failed", error))?
-        .into_iter()
-        .filter(|source| source.kind == "rss")
-        .filter_map(|source| {
-            source
-                .config()
-                .get("url")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .collect();
-    let adapter = state
-        .registry
-        .get("rss")
-        .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
     let mut imported = 0usize;
     let mut skipped = 0usize;
-    for feed in feeds {
-        if existing.contains(&feed.url) {
-            skipped += 1;
-            continue;
+    let mut errors: Vec<String> = Vec::new();
+    match format {
+        "opml" => {
+            let feeds = opml::import(&body.content)
+                .map_err(|error| ApiError::bad_request("opml_invalid", error))?;
+            let existing: HashSet<String> = repo::list_sources(&state.pool)
+                .await
+                .map_err(|error| ApiError::internal("import_failed", error))?
+                .into_iter()
+                .filter(|source| source.kind == "rss")
+                .filter_map(|source| {
+                    source
+                        .config()
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+            for feed in feeds {
+                if existing.contains(&feed.url) {
+                    skipped += 1;
+                    continue;
+                }
+                let config = json!({ "url": feed.url });
+                let adapter = state
+                    .registry
+                    .get("rss")
+                    .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
+                let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+                repo::create_source(
+                    &state.pool,
+                    repo::NewSource {
+                        kind: "rss".to_string(),
+                        name: feed.name,
+                        config: validated.config,
+                        labels: feed.labels,
+                        enabled: true,
+                        interval_seconds: adapter.default_interval_seconds() as i64,
+                    },
+                )
+                .await
+                .map_err(|error| ApiError::internal("import_failed", error))?;
+                imported += 1;
+            }
         }
-        let config = json!({ "url": feed.url });
-        let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
-        repo::create_source(
-            &state.pool,
-            repo::NewSource {
-                kind: "rss".to_string(),
-                name: feed.name,
-                config: validated.config,
-                labels: feed.labels,
-                enabled: true,
-                interval_seconds: adapter.default_interval_seconds() as i64,
-            },
-        )
-        .await
-        .map_err(|error| ApiError::internal("import_failed", error))?;
-        imported += 1;
+        "json" => {
+            let value: Value = serde_json::from_str(&body.content)
+                .map_err(|error| ApiError::bad_request("json_invalid", error.to_string()))?;
+            let entries = match value {
+                Value::Array(entries) => entries,
+                Value::Object(mut object) => object
+                    .remove("sources")
+                    .and_then(|value| value.as_array().cloned())
+                    .ok_or_else(|| {
+                        ApiError::bad_request(
+                            "json_invalid",
+                            "JSON import expects an array or an object with a sources array.",
+                        )
+                    })?,
+                _ => {
+                    return Err(ApiError::bad_request(
+                        "json_invalid",
+                        "JSON import expects an array or an object with a sources array.",
+                    ));
+                }
+            };
+            let mut existing: HashSet<String> = repo::list_sources(&state.pool)
+                .await
+                .map_err(|error| ApiError::internal("import_failed", error))?
+                .into_iter()
+                .map(|source| {
+                    format!(
+                        "{}:{}",
+                        source.kind,
+                        serde_json::to_string(&source.config()).unwrap_or_default()
+                    )
+                })
+                .collect();
+            for (index, entry) in entries.into_iter().enumerate() {
+                let Some(kind) = entry.get("kind").and_then(Value::as_str) else {
+                    errors.push(format!("entry {index}: missing kind"));
+                    continue;
+                };
+                let Some(config) = entry.get("config").cloned() else {
+                    errors.push(format!("entry {index}: missing config"));
+                    continue;
+                };
+                let adapter = match state.registry.get(kind) {
+                    Some(adapter) => adapter,
+                    None => {
+                        errors.push(format!("entry {index}: unknown kind `{kind}`"));
+                        continue;
+                    }
+                };
+                let validated = match adapter.validate(&config) {
+                    Ok(validated) => validated,
+                    Err(error) => {
+                        errors.push(format!("entry {index}: {error}"));
+                        continue;
+                    }
+                };
+                let config_key = format!(
+                    "{}:{}",
+                    kind,
+                    serde_json::to_string(&validated.config).unwrap_or_default()
+                );
+                if existing.contains(&config_key) {
+                    skipped += 1;
+                    continue;
+                }
+                existing.insert(config_key);
+                let name = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or(validated.name)
+                    .unwrap_or_else(|| fallback_name(kind, &validated.config));
+                let labels = entry
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or(validated.labels);
+                let enabled = entry
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let interval = entry
+                    .get("interval_seconds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| adapter.default_interval_seconds())
+                    .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+                repo::create_source(
+                    &state.pool,
+                    repo::NewSource {
+                        kind: kind.to_string(),
+                        name,
+                        config: validated.config,
+                        labels,
+                        enabled,
+                        interval_seconds: interval as i64,
+                    },
+                )
+                .await
+                .map_err(|error| ApiError::internal("import_failed", error))?;
+                imported += 1;
+            }
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "unsupported_format",
+                "Import format must be opml or json.",
+            ));
+        }
     }
-    Ok(Json(json!({ "imported": imported, "skipped": skipped })))
+    Ok(Json(
+        json!({ "imported": imported, "skipped": skipped, "errors": errors }),
+    ))
+}
+
+#[derive(Serialize)]
+struct BackupResponse {
+    path: String,
+    bytes: u64,
+}
+
+async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, ApiError> {
+    let name = format!("feed-{}.db", Utc::now().format("%Y%m%d-%H%M%S-%3f"));
+    let path = state.data_dir.join("backups").join(name);
+    let bytes = db::backup(&state.pool, &path)
+        .await
+        .map_err(|error| ApiError::internal("backup_failed", error))?;
+    Ok(Json(BackupResponse {
+        path: path.display().to_string(),
+        bytes,
+    }))
 }
 
 async fn prune(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -2045,5 +2353,55 @@ mod tests {
                 .as_array()
                 .is_some_and(|values| !values.is_empty())
         );
+    }
+    #[tokio::test]
+    async fn imports_sources_from_json() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "content": serde_json::to_string(&serde_json::json!([
+                {
+                    "kind": "rss",
+                    "name": "Imported",
+                    "config": { "url": "https://example.com/imported.xml" },
+                    "labels": ["test"],
+                    "enabled": true,
+                    "interval_seconds": 1800
+                }
+            ])).unwrap()
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["imported"], 1);
+        assert_eq!(json["errors"].as_array().unwrap().len(), 0);
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["sources"][0]["name"], "Imported");
     }
 }

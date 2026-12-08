@@ -31,6 +31,7 @@
     statusTimer: null,
     readerWidth: 460,
     rankStatus: null,
+    readerMode: false,
   };
 
   const api = (method, path, body) =>
@@ -177,7 +178,13 @@
     setText("feed-view-eyebrow", channelEyebrow());
     updateModeChip();
     document.querySelectorAll(".feed-channel").forEach((button) => {
-      button.dataset.active = String(!state.source && button.dataset.channel === state.channel);
+      const active = !state.source && button.dataset.channel === state.channel;
+      button.dataset.active = String(active);
+      if (active) {
+        button.setAttribute("aria-current", "page");
+      } else {
+        button.removeAttribute("aria-current");
+      }
     });
     document.querySelectorAll(".feed-source-row").forEach((button) => {
       button.dataset.active = String(button.dataset.source === state.source);
@@ -712,6 +719,7 @@
     if (button) {
       button.hidden = false;
       button.textContent = "Why this?";
+      button.setAttribute("aria-expanded", "false");
     }
   };
 
@@ -741,6 +749,83 @@
     if (read) read.textContent = detail.state?.read ? "Mark unread" : "Mark read";
   };
 
+  const decorateReaderHtml = (host, html) => {
+    host.innerHTML = html;
+    host.querySelectorAll("a").forEach((link) => {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+    });
+    host.querySelectorAll("img").forEach((image) => {
+      image.loading = "lazy";
+      image.referrerPolicy = "no-referrer";
+    });
+    if (!state.meta?.features?.remote_images) {
+      host.querySelectorAll("img, picture, source, video, audio").forEach((node) => node.remove());
+    }
+  };
+
+  const wrapReaderWarning = (host, warning) => {
+    if (!warning) return;
+    const details = document.createElement("details");
+    details.className = "feed-cw";
+    const summary = document.createElement("summary");
+    summary.textContent = `Content warning: ${warning}`;
+    const panel = document.createElement("div");
+    panel.className = "feed-cw-body";
+    while (host.firstChild) panel.append(host.firstChild);
+    details.append(summary, panel);
+    host.append(details);
+  };
+
+  const renderReaderMode = (article) => {
+    const content = $("feed-reader-content");
+    if (!content) return;
+    state.readerMode = true;
+    content.replaceChildren();
+    if (article.content_html) {
+      decorateReaderHtml(content, article.content_html);
+    } else {
+      const body = document.createElement("p");
+      body.className = "feed-reader-placeholder";
+      body.textContent = article.content_text || "No readable body was found.";
+      content.append(body);
+    }
+    const note = document.createElement("p");
+    note.className = "small muted feed-reader-note";
+    note.textContent = `Reader mode fetched from ${article.host}. That site saw your IP; remote images still follow the module setting.`;
+    content.prepend(note);
+    wrapReaderWarning(content, state.selected?.content_warning);
+    const mediaHost = $("feed-reader-media");
+    if (mediaHost) mediaHost.hidden = true;
+    const button = $("feed-reader-mode");
+    if (button) {
+      button.textContent = "Feed view";
+      button.dataset.on = "true";
+    }
+  };
+
+  const loadReaderMode = async () => {
+    if (!state.selected) return;
+    const id = state.selected.id;
+    const button = $("feed-reader-mode");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Fetching…";
+    }
+    try {
+      const article = await api(
+        "POST",
+        `/api/v1/items/${encodeURIComponent(id)}/reader`
+      );
+      if (state.selected?.id === id) renderReaderMode(article);
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+      if (button) button.textContent = "Reader mode";
+    } finally {
+      if (button) button.disabled = false;
+    }
+  };
+
   const renderReader = (detail) => {
     setText("feed-reader-source", detail.source_name);
     setText("feed-reader-title", detail.title);
@@ -757,6 +842,14 @@
     if (open) {
       open.href = detail.url || "#";
       open.hidden = !detail.url;
+    }
+    state.readerMode = false;
+    const mode = $("feed-reader-mode");
+    if (mode) {
+      mode.hidden = !detail.url;
+      mode.textContent = "Reader mode";
+      mode.dataset.on = "false";
+      mode.disabled = false;
     }
 
     const tags = $("feed-reader-tags");
@@ -775,18 +868,7 @@
     if (!content) return;
     content.replaceChildren();
     if (detail.content_html) {
-      content.innerHTML = detail.content_html;
-      content.querySelectorAll("a").forEach((link) => {
-        link.target = "_blank";
-        link.rel = "noopener noreferrer nofollow";
-      });
-      content.querySelectorAll("img").forEach((image) => {
-        image.loading = "lazy";
-        image.referrerPolicy = "no-referrer";
-      });
-      if (!state.meta?.features?.remote_images) {
-        content.querySelectorAll("img, picture, source, video, audio").forEach((node) => node.remove());
-      }
+      decorateReaderHtml(content, detail.content_html);
     } else if (detail.content_text) {
       const pre = document.createElement("p");
       pre.className = "feed-reader-placeholder";
@@ -804,17 +886,7 @@
       content.append(pre);
     }
 
-    if (detail.content_warning) {
-      const details = document.createElement("details");
-      details.className = "feed-cw";
-      const summary = document.createElement("summary");
-      summary.textContent = `Content warning: ${detail.content_warning}`;
-      const panel = document.createElement("div");
-      panel.className = "feed-cw-body";
-      while (content.firstChild) panel.append(content.firstChild);
-      details.append(summary, panel);
-      content.append(details);
-    }
+    wrapReaderWarning(content, detail.content_warning);
 
     const mediaHost = $("feed-reader-media");
     if (mediaHost) {
@@ -1338,6 +1410,7 @@
     renderManageSources();
     renderManageChannels();
     renderRankStatus();
+    updateMaintenanceDescription();
     loadRankStatus();
     const modal = $("feed-manage-modal");
     if (modal) modal.hidden = false;
@@ -1618,32 +1691,81 @@
     );
   };
 
-  const exportOpml = async () => {
+  const exportSources = async (format) => {
     try {
-      const result = await api("GET", "/api/v1/export?format=opml");
+      const result = await api("GET", `/api/v1/export?format=${format}`);
       const text = $("feed-opml-text");
       if (text) text.value = result?.content || "";
       try {
         await navigator.clipboard.writeText(result?.content || "");
-        showToast("OPML copied");
+        showToast(`${format.toUpperCase()} copied`);
       } catch {
-        showToast("OPML ready below");
+        showToast(`${format.toUpperCase()} ready below`);
       }
     } catch (error) {
       showToast(errorMessage(error), "bad");
     }
   };
 
-  const importOpml = async (file) => {
+  const importSources = async (file) => {
     if (!file) return;
     const content = await file.text();
     try {
-      const result = await api("POST", "/api/v1/import", { format: "opml", content });
+      const result = await api("POST", "/api/v1/import", { content });
       await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
-      showToast(`Imported ${result?.imported ?? 0}, skipped ${result?.skipped ?? 0}`);
+      const errors = result?.errors?.length || 0;
+      showToast(
+        `Imported ${result?.imported ?? 0}, skipped ${result?.skipped ?? 0}${
+          errors ? `, ${errors} errors` : ""
+        }`,
+        errors ? "bad" : "ok"
+      );
+      if (errors) {
+        setText("feed-maintenance-status", result.errors.join(" · "));
+      }
     } catch (error) {
       showToast(errorMessage(error), "bad");
     }
+  };
+
+  const createBackup = async () => {
+    const status = $("feed-maintenance-status");
+    try {
+      const result = await api("POST", "/api/v1/maintenance/backup");
+      const megabytes = ((result?.bytes || 0) / (1024 * 1024)).toFixed(2);
+      if (status) status.textContent = `Backup: ${result?.path} (${megabytes} MB)`;
+      showToast("Backup created");
+    } catch (error) {
+      if (status) status.textContent = errorMessage(error);
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const pruneNow = async () => {
+    const status = $("feed-maintenance-status");
+    try {
+      const result = await api("POST", "/api/v1/maintenance/prune");
+      if (status) status.textContent = `Removed ${result?.removed ?? 0} expired items.`;
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      showToast(`Removed ${result?.removed ?? 0} expired items`);
+    } catch (error) {
+      if (status) status.textContent = errorMessage(error);
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const updateMaintenanceDescription = () => {
+    const description = $("feed-maintenance-description");
+    if (!description) return;
+    const retention = state.status?.config?.retention_days;
+    description.textContent = retention
+      ? `Create a consistent SQLite backup. Retention is ${retention} days; prune expired items now.`
+      : "Create a consistent SQLite backup or remove expired items now.";
   };
 
   const READER_WIDTH_KEY = "feed.reader_width";
@@ -1789,12 +1911,23 @@
       }).catch(() => {});
       showToast("Fewer like this");
     });
+    $("feed-reader-mode")?.addEventListener("click", () => {
+      if (!state.selected) return;
+      if (state.readerMode) {
+        renderReader(state.selected);
+      } else {
+        loadReaderMode();
+      }
+    });
     $("feed-reader-why")?.addEventListener("click", () => {
       const box = $("feed-reader-why-box");
       if (!box) return;
       box.hidden = !box.hidden;
       const button = $("feed-reader-why");
-      if (button) button.textContent = box.hidden ? "Why this?" : "Hide why";
+      if (button) {
+        button.textContent = box.hidden ? "Why this?" : "Hide why";
+        button.setAttribute("aria-expanded", String(!box.hidden));
+      }
     });
 
     $("feed-menu-toggle")?.addEventListener("click", openRail);
@@ -1826,13 +1959,16 @@
     $("feed-source-form")?.addEventListener("submit", saveSource);
     $("feed-source-test")?.addEventListener("click", testSource);
 
-    $("feed-opml-export")?.addEventListener("click", exportOpml);
+    $("feed-opml-export")?.addEventListener("click", () => exportSources("opml"));
+    $("feed-json-export")?.addEventListener("click", () => exportSources("json"));
     $("feed-opml-import")?.addEventListener("click", () => $("feed-opml-file")?.click());
     $("feed-opml-file")?.addEventListener("change", async (event) => {
       const file = event.target.files?.[0];
       event.target.value = "";
-      await importOpml(file);
+      await importSources(file);
     });
+    $("feed-manage-backup")?.addEventListener("click", createBackup);
+    $("feed-manage-prune")?.addEventListener("click", pruneNow);
 
     document.addEventListener("keydown", (event) => {
       const target = event.target;
@@ -1857,7 +1993,31 @@
         closeRail();
         return;
       }
-      if (typing || modalOpen) return;
+      if (modalOpen) {
+        if (event.key === "Tab") {
+          const modal = [...document.querySelectorAll(".feed-modal-backdrop")].find(
+            (entry) => !entry.hidden
+          );
+          const focusable = modal
+            ? [...modal.querySelectorAll(
+                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+              )].filter((element) => element.offsetParent !== null)
+            : [];
+          if (focusable.length) {
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+        }
+        return;
+      }
+      if (typing) return;
       if (event.key === "/") {
         event.preventDefault();
         $("feed-search")?.focus();

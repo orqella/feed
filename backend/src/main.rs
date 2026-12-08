@@ -10,6 +10,7 @@ mod model;
 mod normalize;
 mod opml;
 mod rank;
+mod readability;
 mod repo;
 
 use std::sync::Arc;
