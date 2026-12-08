@@ -319,7 +319,7 @@ fn normalize_media(media: Vec<Media>) -> Vec<Media> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for mut entry in media {
-        if !is_http_url(&entry.url) || !seen.insert(entry.url.clone()) {
+        if !is_public_media_url(&entry.url) || !seen.insert(entry.url.clone()) {
             continue;
         }
         entry.kind = if entry.kind.trim().is_empty() {
@@ -376,6 +376,31 @@ fn is_http_url(value: &str) -> bool {
                 && url.password().is_none()
         })
         .unwrap_or(false)
+}
+
+/// Remote media is loaded by the browser, not through the SSRF-safe client,
+/// so reject obvious loopback/private hosts before they reach the UI.
+pub(crate) fn is_public_media_url(value: &str) -> bool {
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") || url.username() != "" || url.password().is_some()
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => !crate::http_client::is_blocked_ip(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => !crate::http_client::is_blocked_ip(std::net::IpAddr::V6(ip)),
+        Some(url::Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            host != "localhost"
+                && !host.ends_with(".localhost")
+                && !host.ends_with(".local")
+                && !host.ends_with(".internal")
+                && !host.ends_with(".home.arpa")
+        }
+        None => false,
+    }
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
@@ -566,5 +591,26 @@ mod tests {
         );
         assert!(prepared.item.url.is_none());
         assert!(prepared.item.author_url.is_none());
+    }
+
+    #[test]
+    fn media_keeps_public_images_and_drops_local_hosts() {
+        let media = |url: &str| crate::model::Media {
+            url: url.to_string(),
+            kind: "image".to_string(),
+            alt: None,
+            width: None,
+            height: None,
+        };
+        let kept = normalize_media(vec![
+            media("https://cdn.example.com/photo.jpg"),
+            media("http://127.0.0.1/private.png"),
+            media("http://[::1]/private.png"),
+            media("http://localhost/private.png"),
+            media("http://service.internal/private.png"),
+            media("javascript:alert(1)"),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].url, "https://cdn.example.com/photo.jpg");
     }
 }

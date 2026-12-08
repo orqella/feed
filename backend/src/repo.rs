@@ -45,6 +45,19 @@ pub async fn content_generation(pool: &SqlitePool) -> sqlx::Result<i64> {
     Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
 }
 
+const BUMP_RANK_GENERATION: &str = "INSERT INTO meta (key, value) VALUES ('rank_generation', '1')
+     ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)";
+
+/// Separate from `content_generation` so impressions update ranking without
+/// throwing away cached unread/saved counts.
+pub async fn rank_generation(pool: &SqlitePool) -> sqlx::Result<i64> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'rank_generation'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
 pub async fn list_sources(pool: &SqlitePool) -> sqlx::Result<Vec<SourceRow>> {
     let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources ORDER BY lower(name), created_at");
     sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
@@ -194,6 +207,45 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     .await?;
 
     get_source(pool, &id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+/// Insert an imported batch atomically so a bad entry cannot leave a partial
+/// import behind.
+pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx::Result<usize> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut created = 0usize;
+    for source in sources {
+        let id = new_id();
+        let config_json =
+            serde_json::to_string(&source.config).unwrap_or_else(|_| "{}".to_string());
+        let labels_json =
+            serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
+        sqlx::query(
+            "INSERT INTO sources
+             (id, kind, name, config_json, labels_json, enabled, interval_seconds, next_fetch_at,
+              created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&source.kind)
+        .bind(&source.name)
+        .bind(config_json)
+        .bind(labels_json)
+        .bind(if source.enabled { 1i64 } else { 0i64 })
+        .bind(source.interval_seconds)
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        created += 1;
+    }
+    if created > 0 {
+        bump_content_generation_tx(&mut tx).await?;
+    }
+    tx.commit().await?;
+    Ok(created)
 }
 
 pub struct SourceUpdate {
@@ -1011,7 +1063,7 @@ pub async fn list_items(
     };
     let items: Vec<ItemSummary> = rows.into_iter().map(ItemSummaryRow::into_summary).collect();
 
-    let total = count_items(pool, query, fts_enabled, None).await?;
+    let total = count_items(pool, query, fts_enabled, Some("all")).await?;
     let unread = count_items(pool, query, fts_enabled, Some("unread")).await?;
 
     Ok(ItemListResponse {
@@ -1226,6 +1278,21 @@ fn push_string_values(builder: &mut QueryBuilder<Sqlite>, values: &[String], low
     builder.push(")");
 }
 
+fn domain_patterns(domain: &str) -> Vec<String> {
+    let mut names = vec![domain.to_string()];
+    if !domain.starts_with("www.") {
+        names.push(format!("www.{domain}"));
+    }
+    let mut patterns = Vec::new();
+    for name in names {
+        for scheme in ["http", "https"] {
+            patterns.push(format!("{scheme}://{name}"));
+            patterns.push(format!("{scheme}://{name}/%"));
+        }
+    }
+    patterns
+}
+
 fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilter) {
     if !filter.labels.is_empty() {
         builder.push(
@@ -1288,31 +1355,31 @@ fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilt
 
     if !filter.include_domains.is_empty() {
         builder.push(" AND (");
-        for (index, domain) in filter.include_domains.iter().enumerate() {
-            if index > 0 {
-                builder.push(" OR ");
+        let mut first = true;
+        for domain in &filter.include_domains {
+            for pattern in domain_patterns(domain) {
+                if !first {
+                    builder.push(" OR ");
+                }
+                first = false;
+                builder.push("lower(i.canonical_url) LIKE ");
+                builder.push_bind(pattern);
             }
-            let bare = format!("%://{domain}");
-            let path = format!("%://{domain}/%");
-            builder.push("lower(i.canonical_url) LIKE ");
-            builder.push_bind(path);
-            builder.push(" OR lower(i.canonical_url) LIKE ");
-            builder.push_bind(bare);
         }
         builder.push(")");
     }
     if !filter.exclude_domains.is_empty() {
         builder.push(" AND (i.canonical_url IS NULL OR NOT (");
-        for (index, domain) in filter.exclude_domains.iter().enumerate() {
-            if index > 0 {
-                builder.push(" OR ");
+        let mut first = true;
+        for domain in &filter.exclude_domains {
+            for pattern in domain_patterns(domain) {
+                if !first {
+                    builder.push(" OR ");
+                }
+                first = false;
+                builder.push("lower(i.canonical_url) LIKE ");
+                builder.push_bind(pattern);
             }
-            let bare = format!("%://{domain}");
-            let path = format!("%://{domain}/%");
-            builder.push("lower(i.canonical_url) LIKE ");
-            builder.push_bind(path);
-            builder.push(" OR lower(i.canonical_url) LIKE ");
-            builder.push_bind(bare);
         }
         builder.push("))");
     }
@@ -1485,11 +1552,18 @@ fn encode_cursor(sort: &str, row: &ItemSummaryRow) -> Option<String> {
         .into()
 }
 
-fn thumbnail_from_media(media_json: &str) -> Option<String> {
-    let media: Vec<Media> = serde_json::from_str(media_json).unwrap_or_default();
-    media
+fn stored_media(media_json: &str) -> Vec<Media> {
+    serde_json::from_str::<Vec<Media>>(media_json)
+        .unwrap_or_default()
         .into_iter()
-        .find(|entry| entry.kind == "image" && entry.url.starts_with("http"))
+        .filter(|entry| normalize::is_public_media_url(&entry.url))
+        .collect()
+}
+
+fn thumbnail_from_media(media_json: &str) -> Option<String> {
+    stored_media(media_json)
+        .into_iter()
+        .find(|entry| entry.kind == "image")
         .map(|entry| entry.url)
 }
 
@@ -1598,7 +1672,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         Vec::new()
     };
 
-    let media: Vec<Media> = serde_json::from_str(&row.media_json).unwrap_or_default();
+    let media = stored_media(&row.media_json);
 
     Ok(Some(ItemDetail {
         summary,
@@ -1752,6 +1826,9 @@ pub async fn record_impressions(
         .execute(&mut *tx)
         .await?;
     }
+    if !ids.is_empty() {
+        sqlx::query(BUMP_RANK_GENERATION).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -1788,7 +1865,7 @@ pub async fn prune(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("UPDATE items SET raw_json = NULL WHERE updated_at < ? AND raw_json IS NOT NULL")
+    sqlx::query("UPDATE items SET raw_json = NULL WHERE fetched_at < ? AND raw_json IS NOT NULL")
         .bind(&raw_cutoff)
         .execute(&mut *tx)
         .await?;
@@ -1838,6 +1915,9 @@ pub async fn backfill_item_media(pool: &SqlitePool) -> sqlx::Result<usize> {
         else {
             continue;
         };
+        if !normalize::is_public_media_url(&url) {
+            continue;
+        }
         let media = vec![Media {
             url,
             kind: "image".to_string(),
@@ -2033,9 +2113,13 @@ mod tests {
         let saved = list_items(&pool, &saved_query, false).await.unwrap();
         assert_eq!(saved.items.len(), 1);
 
+        let generation = content_generation(&pool).await.unwrap();
+        let rank_before = rank_generation(&pool).await.unwrap();
         record_impressions(&pool, &[page.items[0].id.clone()], Some("list"))
             .await
             .unwrap();
+        assert!(rank_generation(&pool).await.unwrap() > rank_before);
+        assert_eq!(content_generation(&pool).await.unwrap(), generation);
         let detail = get_item(&pool, &page.items[0].id)
             .await
             .unwrap()
@@ -2494,5 +2578,87 @@ mod tests {
         .await
         .unwrap();
         assert!(content_generation(&pool).await.unwrap() > after_item);
+    }
+    #[tokio::test]
+    async fn domain_filters_respect_host_boundaries() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Domains".to_string(),
+                config: serde_json::json!({"url": "https://domains.example/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        upsert_items(
+            &pool,
+            &source.id,
+            &[
+                channel_item(
+                    "root",
+                    "https://example.com/a",
+                    "Root",
+                    &["rust"],
+                    "en",
+                    Vec::new(),
+                ),
+                channel_item(
+                    "www",
+                    "https://www.example.com/b",
+                    "WWW",
+                    &["rust"],
+                    "en",
+                    Vec::new(),
+                ),
+                channel_item(
+                    "evil",
+                    "https://example.com.evil.net/c",
+                    "Evil",
+                    &["rust"],
+                    "en",
+                    Vec::new(),
+                ),
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+        let query = |filter: ChannelFilter| {
+            let pool = pool.clone();
+            async move {
+                list_items(
+                    &pool,
+                    &ItemQuery {
+                        channel: "all".to_string(),
+                        state: "all".to_string(),
+                        sort: "new".to_string(),
+                        limit: 10,
+                        filter: Some(filter.sanitize().unwrap()),
+                        ..ItemQuery::default()
+                    },
+                    false,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let included = query(ChannelFilter {
+            include_domains: vec!["example.com".to_string()],
+            ..ChannelFilter::default()
+        })
+        .await;
+        assert_eq!(included.items.len(), 2);
+        let excluded = query(ChannelFilter {
+            exclude_domains: vec!["example.com".to_string()],
+            ..ChannelFilter::default()
+        })
+        .await;
+        assert_eq!(excluded.items.len(), 1);
+        assert_eq!(excluded.items[0].title, "Evil");
     }
 }

@@ -11,8 +11,16 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 - Serialize learned-model updates, write only changed weights, and use safe
   transaction modes for state, impressions, and pruning
 - Drop non-HTTP/userinfo links and guard reader/also-on URLs
-- Content-warning badges in the list, source-name import cleanup, backup
-  retention, and reader-mode/count/pagination race fixes
+- Content-warning badges and hidden snippets/thumbnails; media stays inside
+  the warning disclosure
+- Atomic, larger source imports; continue past invalid OPML entries
+- Serialize source edits/deletes with in-flight fetches and keep backfill
+  validators separate from scheduled ones
+- Partial reader-mode reads for pages over 2 MB; reject private media hosts
+- Keep manual/backfill pacing polite, bump ranking after impressions, and add
+  hidden-item undo
+- Source-name import cleanup, backup retention, and reader-mode/count/
+  pagination race fixes
 
 ## 0.7.0
 

@@ -477,7 +477,8 @@ All egress uses one `SafeClient` wrapper around reqwest:
   address for the request to prevent DNS rebinding.
 - Manual redirects (max 5), re-checking every hop with the same rules.
 - Connect timeout 10s, total timeout 30s, response cap 10 MB (2 MB for JSON
-  APIs, configurable per adapter), `Content-Encoding` support.
+  APIs, configurable per adapter), `Content-Encoding` support. Reader mode
+  reads the first 2 MB and marks the article truncated rather than failing.
 - A descriptive User-Agent with the module version and a project URL; no
   secrets.
 - No automatic retries for non-idempotent requests. Feed/API reads are
@@ -829,6 +830,10 @@ cursor when the channel changes.
 - `POST /api/v1/sources/:id/backfill` fetches one older upstream page for
   Bluesky, Mastodon, Lemmy, PieFed, and Hugging Face daily papers. Scheduled
   polls still fetch the first page, so backfill cannot miss new items.
+- Backfill requests do not send or persist the scheduled page's ETag or
+  Last-Modified value; scheduled conditional fetches stay valid.
+- Editing or deleting a source waits for that source's in-flight fetch, so an
+  old response cannot restore stale cursor or validator state.
 - A recurring source failure records `last_error_kind`; auth and invalid-config
   errors (or two consecutive failures) set `needs_attention` in the source
   view. The UI shows a badge; editing the config clears the error and resets
@@ -865,7 +870,8 @@ same API and shows the top three unread For You items plus counts.
   `r` refresh, `/` search, `Esc` close.
 - Save, hide, "more like this", and "less like this" update local state
   immediately and post the interaction in the background. Failures are shown
-  in a toast; the optimistic state remains until the next load.
+  in a toast; the optimistic state remains until the next load. Hiding offers
+  a short Undo action before the item leaves the list for good.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader shows the original link, source, author, published time, tags,
   score/comments (if available), and a "Why this?" disclosure.
@@ -879,13 +885,15 @@ same API and shows the top three unread For You items plus counts.
 - The AI/About panel explains reader mode, remote images, backups, and the
   absence of telemetry.
 - A content warning is stored separately from the body and rendered as a
-  collapsed disclosure; the body is not visible until the user opens it.
+  collapsed disclosure; snippets, thumbnails, and reader media stay inside the
+  disclosure until the user opens it.
 - The reader pane has a draggable splitter on wide screens; the chosen width is
   persisted in module storage. The source manager and source form scroll
   independently of their headers.
 - The list can show thumbnails from item media when both "Load images from
   source sites" and "Show feed thumbnails" are enabled. Thumbnails use
-  `loading="lazy"` and `referrerpolicy="no-referrer"`.
+  `loading="lazy"` and `referrerpolicy="no-referrer"`. Media URLs pointing at
+  loopback, private, link-local, or `.local`/`.internal` hosts are dropped.
 - Feed bodies are rendered as sanitized HTML. HTML summaries are preferred;
   text-only bodies are parsed as Markdown before sanitization, so `**` and
   reference links do not leak into the reader or list snippets.
@@ -952,7 +960,9 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
 ### 11.2 Controls
 
 - Token authentication on every route, constant-time comparison, loopback bind.
-- Request body limit (for example 256 KB) and JSON depth/size limits.
+- Request body limit (2 MB, enough to re-import a full source export) and
+  JSON depth/size limits. Imports insert atomically, so a failed batch leaves
+  no partial sources behind.
 - HTML allow-list (ammonia): no scripts, styles, iframes, forms, event handlers,
   `javascript:` URLs, or `data:` URLs except small images if explicitly allowed.
   Rewrite links with `rel` and `target`; strip `on*` attributes.
@@ -1036,7 +1046,8 @@ security goal.
   and keeps the 20 newest backups; the UI exposes it in **Sources →
   Maintenance**.
 - `GET /api/v1/export?format=json` exports source definitions; OPML remains the
-  RSS subscription format. JSON import restores all source kinds.
+  RSS subscription format. JSON import restores all source kinds. A single bad
+  OPML/JSON entry is reported without aborting the valid entries.
 - Orqella backups include `data/`; the DB is in WAL mode, so a live raw copy
   can miss the WAL. Use the backup action or stop the sidecar first.
 - Restore: stop the sidecar, remove stale `-wal`/`-shm`, replace

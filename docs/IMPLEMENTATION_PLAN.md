@@ -154,7 +154,7 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **60 tests pass
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **63 tests pass
   as of the M5 robustness pass.**
 - Idle memory < 80 MB with ~5k items.
 

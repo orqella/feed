@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -68,7 +68,7 @@ pub struct Ingestor {
     registry: Arc<AdapterRegistry>,
     client: SafeClient,
     limiter: HostLimiter,
-    locks: Mutex<HashSet<String>>,
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     concurrency: tokio::sync::Semaphore,
     settings: IngestSettings,
 }
@@ -87,10 +87,20 @@ impl Ingestor {
                 env!("CARGO_PKG_VERSION")
             )),
             limiter: HostLimiter::new(),
-            locks: Mutex::new(HashSet::new()),
+            locks: Mutex::new(HashMap::new()),
             concurrency: tokio::sync::Semaphore::new(4),
             settings,
         })
+    }
+
+    /// Return the per-source lock so config changes can wait for an in-flight
+    /// fetch instead of racing it. Entries stay small and are reused.
+    pub async fn source_lock(&self, source_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().await;
+        locks
+            .entry(source_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub async fn refresh_source(
@@ -113,10 +123,6 @@ impl Ingestor {
         manual: bool,
         backfill: bool,
     ) -> Result<RefreshOutcome, IngestError> {
-        let Some(source) = repo::get_source(&self.pool, source_id).await? else {
-            return Err(IngestError::NotFound);
-        };
-
         // Manual refreshes and scheduler runs share one ingest budget. Without
         // this, a "refresh all" click can open a dozen SQLite writers at once
         // and the last ones hit SQLITE_BUSY.
@@ -126,15 +132,18 @@ impl Ingestor {
             .await
             .map_err(|_| IngestError::Other("ingest queue closed".to_string()))?;
 
-        {
-            let mut locks = self.locks.lock().await;
-            if !locks.insert(source.id.clone()) {
-                return Err(IngestError::Busy);
-            }
-        }
+        // A source edit/delete takes this same lock. Read the source snapshot
+        // only after acquiring it, so a reset cannot be overwritten by a fetch
+        // that started with an older config.
+        let source_lock = self.source_lock(source_id).await;
+        let Ok(_guard) = source_lock.try_lock() else {
+            return Err(IngestError::Busy);
+        };
+        let Some(source) = repo::get_source(&self.pool, source_id).await? else {
+            return Err(IngestError::NotFound);
+        };
 
         let result = self.refresh_locked(&source, manual, backfill).await;
-        self.locks.lock().await.remove(&source.id);
         if let Err(error) = &result {
             if !backfill && matches!(error, IngestError::Database(_)) {
                 let next_fetch_at =
@@ -214,8 +223,16 @@ impl Ingestor {
             } else {
                 FetchMode::Scheduled
             },
-            etag: source.etag.as_deref(),
-            last_modified: source.last_modified.as_deref(),
+            etag: if backfill {
+                None
+            } else {
+                source.etag.as_deref()
+            },
+            last_modified: if backfill {
+                None
+            } else {
+                source.last_modified.as_deref()
+            },
             max_items: self.settings.max_items,
         };
 
@@ -249,16 +266,26 @@ impl Ingestor {
                     .next_backfill
                     .as_ref()
                     .and_then(|value| serde_json::to_string(value).ok());
+                let etag = if backfill {
+                    source.etag.as_deref()
+                } else {
+                    fetch.etag.as_deref().or(source.etag.as_deref())
+                };
+                let last_modified = if backfill {
+                    source.last_modified.as_deref()
+                } else {
+                    fetch
+                        .last_modified
+                        .as_deref()
+                        .or(source.last_modified.as_deref())
+                };
                 if fetch.not_modified {
                     repo::mark_fetch_not_modified(
                         &self.pool,
                         &source.id,
                         &next_fetch_at,
-                        fetch.etag.as_deref().or(source.etag.as_deref()),
-                        fetch
-                            .last_modified
-                            .as_deref()
-                            .or(source.last_modified.as_deref()),
+                        etag,
+                        last_modified,
                         backfill_cursor_json.as_deref(),
                     )
                     .await?;
@@ -268,11 +295,8 @@ impl Ingestor {
                         &source.id,
                         FetchSuccess {
                             next_fetch_at: &next_fetch_at,
-                            etag: fetch.etag.as_deref().or(source.etag.as_deref()),
-                            last_modified: fetch
-                                .last_modified
-                                .as_deref()
-                                .or(source.last_modified.as_deref()),
+                            etag,
+                            last_modified,
                             cursor_json: cursor_json.as_deref(),
                             backfill_cursor_json: backfill_cursor_json.as_deref(),
                         },
@@ -352,6 +376,10 @@ impl Ingestor {
             .get(kind)
             .ok_or_else(|| IngestError::Other(format!("unknown source kind `{kind}`")))?;
         let validated = adapter.validate(config)?;
+        // Keep repeated "Test" clicks from hammering the same host.
+        self.limiter
+            .wait(&format!("{}#test", validated.host), Duration::from_secs(3))
+            .await;
         let ctx = FetchContext {
             client: &self.client,
             config: &validated.config,

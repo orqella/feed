@@ -33,6 +33,8 @@ struct Status {
     #[serde(default)]
     spoiler_text: String,
     #[serde(default)]
+    sensitive: bool,
+    #[serde(default)]
     favourites_count: Option<i64>,
     #[serde(default)]
     reblogs_count: Option<i64>,
@@ -286,10 +288,12 @@ fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
                 })
         })
         .collect();
-    let content_warning = if status.spoiler_text.trim().is_empty() {
-        None
-    } else {
+    let content_warning = if !status.spoiler_text.trim().is_empty() {
         Some(status.spoiler_text.clone())
+    } else if status.sensitive {
+        Some("Sensitive media".to_string())
+    } else {
+        None
     };
     let author = status
         .account
@@ -363,6 +367,7 @@ mod tests {
                 description: Some("A photo".to_string()),
             }],
             spoiler_text: String::new(),
+            sensitive: false,
             favourites_count: Some(5),
             reblogs_count: Some(2),
             replies_count: Some(1),

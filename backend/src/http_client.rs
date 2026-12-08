@@ -41,6 +41,7 @@ pub struct HttpResponse {
     pub last_modified: Option<String>,
     pub retry_after: Option<String>,
     pub content_type: Option<String>,
+    pub truncated: bool,
 }
 
 impl HttpResponse {
@@ -92,6 +93,28 @@ impl SafeClient {
         headers: &[(&str, &str)],
         max_bytes: usize,
     ) -> Result<HttpResponse, HttpError> {
+        self.request(raw_url, headers, max_bytes, false).await
+    }
+
+    /// Read only the first `max_bytes` of a response and mark the result as
+    /// truncated. This is for opt-in reader mode, where a partial article is
+    /// more useful than a hard failure. Feed/API calls keep using `get`.
+    pub async fn get_capped(
+        &self,
+        raw_url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        self.request(raw_url, headers, max_bytes, true).await
+    }
+
+    async fn request(
+        &self,
+        raw_url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        allow_truncate: bool,
+    ) -> Result<HttpResponse, HttpError> {
         let mut current = raw_url.to_string();
         for _ in 0..=MAX_REDIRECTS {
             let target = resolve_target(&current).await?;
@@ -127,6 +150,7 @@ impl SafeClient {
 
             if let Some(length) = response.content_length()
                 && length > max_bytes as u64
+                && !allow_truncate
             {
                 return Err(HttpError::TooLarge);
             }
@@ -139,13 +163,21 @@ impl SafeClient {
                     last_modified,
                     retry_after,
                     content_type,
+                    truncated: false,
                 });
             }
 
             let mut body = Vec::new();
+            let mut truncated = false;
             while let Some(chunk) = response.chunk().await? {
                 if body.len() + chunk.len() > max_bytes {
-                    return Err(HttpError::TooLarge);
+                    if !allow_truncate {
+                        return Err(HttpError::TooLarge);
+                    }
+                    let remaining = max_bytes.saturating_sub(body.len());
+                    body.extend_from_slice(&chunk[..remaining]);
+                    truncated = true;
+                    break;
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -157,6 +189,7 @@ impl SafeClient {
                 last_modified,
                 retry_after,
                 content_type,
+                truncated,
             });
         }
 
@@ -258,7 +291,7 @@ fn header_string(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Opti
 /// Reject loopback, private, link-local, multicast, documentation, CGNAT,
 /// benchmarking, and reserved ranges. This is intentionally conservative: a
 /// feed URL that resolves to the user's LAN is a bug, not a feature.
-fn is_blocked_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_blocked_v4(ip),
         IpAddr::V6(ip) => is_blocked_v6(ip),
@@ -291,8 +324,21 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
+        || (segments[0] == 0
+            && segments[1] == 0
+            && segments[2] == 0
+            && segments[3] == 0
+            && segments[4] == 0
+            && segments[5] == 0) // IPv4-compatible and ::/96
         || (segments[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
         || (segments[0] & 0xffc0) == 0xfe80 // link local fe80::/10
+        || (segments[0] & 0xffc0) == 0xfec0 // deprecated site local fec0::/10
+        || segments[0] == 0x2002 // 6to4
+        || (segments[0] == 0x0064
+            && segments[1] == 0xff9b
+            && segments[2] == 0
+            && segments[3] == 0) // NAT64 64:ff9b::/96
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo
         || (segments[0] == 0x2001 && segments[1] == 0x0db8) // documentation
 }
 
@@ -348,6 +394,11 @@ mod tests {
             "fc00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "2002:7f00:1::1",
+            "64:ff9b::7f00:1",
+            "::7f00:1",
+            "fec0::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
         ] {
             let ip: IpAddr = value.parse().unwrap();
             assert!(is_blocked_ip(ip), "{value} should be blocked");

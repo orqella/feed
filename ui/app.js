@@ -34,6 +34,7 @@
     readerWidth: 460,
     rankStatus: null,
     readerMode: false,
+    modalReturnFocus: null,
   };
 
   const api = (method, path, body) =>
@@ -52,16 +53,30 @@
     if (element) element.textContent = value;
   };
 
-  const showToast = (message, tone = "ok") => {
+  const showToast = (message, tone = "ok", action = null) => {
     const toast = $("feed-toast");
     if (!toast) return;
-    toast.textContent = message;
+    toast.replaceChildren();
+    const text = document.createElement("span");
+    text.textContent = message;
+    toast.append(text);
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "feed-toast-action";
+      button.textContent = action.label;
+      button.addEventListener("click", () => {
+        toast.hidden = true;
+        action.run();
+      });
+      toast.append(button);
+    }
     toast.dataset.tone = tone;
     toast.hidden = false;
     window.clearTimeout(showToast.timer);
     showToast.timer = window.setTimeout(() => {
       toast.hidden = true;
-    }, 3800);
+    }, 6000);
   };
 
   const showError = (error) => {
@@ -501,7 +516,13 @@
       title.textContent = item.title;
 
       body.append(head, title);
-      if (item.snippet && item.snippet !== item.title) {
+      const hasWarning = Boolean(item.content_warning);
+      if (hasWarning) {
+        const hidden = document.createElement("p");
+        hidden.className = "small muted";
+        hidden.textContent = "Content warning — open to view";
+        body.append(hidden);
+      } else if (item.snippet && item.snippet !== item.title) {
         const snippet = document.createElement("p");
         snippet.className = "feed-item-snippet";
         snippet.textContent = item.snippet;
@@ -524,6 +545,7 @@
         warning.className = "feed-item-cw";
         warning.textContent = "CW";
         warning.title = item.content_warning;
+        warning.setAttribute("aria-label", `Content warning: ${item.content_warning}`);
         foot.append(warning);
       }
       if (item.state.saved) {
@@ -540,10 +562,11 @@
       }
       if (foot.childElementCount) body.append(foot);
 
-      if (showThumbnails && item.thumbnail) {
+      const thumbnail = safeLink(item.thumbnail);
+      if (!hasWarning && showThumbnails && thumbnail) {
         const thumb = document.createElement("img");
         thumb.className = "feed-item-thumb";
-        thumb.src = item.thumbnail;
+        thumb.src = thumbnail;
         thumb.alt = "";
         thumb.loading = "lazy";
         thumb.referrerPolicy = "no-referrer";
@@ -744,7 +767,11 @@
     }
   };
 
-  const markRead = (id, read) => setState(id, { read });
+  const markRead = (id, read) => {
+    window.clearTimeout(state.readTimer);
+    state.readTimer = null;
+    return setState(id, { read });
+  };
   const toggleSaved = (id) => {
     const item = state.items.find((entry) => entry.id === id) || state.selected;
     const next = !item?.state?.saved;
@@ -784,7 +811,16 @@
       adjustRemovedCounts(item);
       renderList();
       updateCounts();
-      showToast("Hidden");
+      showToast("Hidden", "ok", {
+        label: "Undo",
+        run: async () => {
+          const restored = await setState(id, { hidden: false });
+          if (restored) {
+            await loadItems({ reset: true });
+            showToast("Item restored");
+          }
+        },
+      });
     }
   };
 
@@ -803,6 +839,7 @@
       if (reader) {
         reader.hidden = false;
         reader.scrollTop = 0;
+        reader.focus();
       }
       const app = $("feed-app");
       if (app) app.dataset.reader = "open";
@@ -1078,9 +1115,10 @@
         mediaHost.append(note);
       } else {
         media.forEach((entry) => {
-          if (!entry.url) return;
+          const src = safeLink(entry.url);
+          if (!src) return;
           const image = document.createElement("img");
-          image.src = entry.url;
+          image.src = src;
           image.alt = entry.alt || "";
           image.loading = "lazy";
           image.referrerPolicy = "no-referrer";
@@ -1088,6 +1126,14 @@
           if (entry.height) image.height = entry.height;
           mediaHost.append(image);
         });
+      }
+    }
+
+    if (detail.content_warning) {
+      const panel = content.querySelector(".feed-cw-body");
+      if (panel && mediaHost) {
+        while (mediaHost.firstChild) panel.append(mediaHost.firstChild);
+        mediaHost.hidden = true;
       }
     }
 
@@ -1128,6 +1174,7 @@
     state.openToken += 1;
     flushDwell();
     window.clearTimeout(state.readTimer);
+    const focusId = state.selected?.id;
     const reader = $("feed-reader");
     if (reader) reader.hidden = true;
     const app = $("feed-app");
@@ -1136,6 +1183,10 @@
     state.activeIndex = -1;
     renderWhy(null);
     renderList();
+    const target = focusId
+      ? document.querySelector(`.feed-item[data-id="${focusId}"]`)
+      : null;
+    (target || document.querySelector(".feed-item"))?.focus();
   };
 
   const closeRail = () => {
@@ -1316,7 +1367,15 @@
     return config;
   };
 
+  const rememberModalFocus = () => {
+    const open = [...document.querySelectorAll(".feed-modal-backdrop")].some(
+      (modal) => !modal.hidden
+    );
+    if (!open) state.modalReturnFocus = document.activeElement;
+  };
+
   const openSourceModal = (source = null) => {
+    rememberModalFocus();
     state.editSourceId = source?.id || null;
     state.currentKind = source?.kind || null;
     const modal = $("feed-source-modal");
@@ -1363,7 +1422,14 @@
 
   const closeModal = (id) => {
     const modal = $(id);
-    if (modal) modal.hidden = true;
+    if (!modal) return;
+    const wasOpen = !modal.hidden;
+    modal.hidden = true;
+    if (wasOpen && state.modalReturnFocus) {
+      const target = state.modalReturnFocus;
+      state.modalReturnFocus = null;
+      if (target?.isConnected) target.focus();
+    }
   };
 
   const saveSource = async (event) => {
@@ -1589,13 +1655,17 @@
   };
 
   const openManage = () => {
+    rememberModalFocus();
     renderManageSources();
     renderManageChannels();
     renderRankStatus();
     updateMaintenanceDescription();
     loadRankStatus();
     const modal = $("feed-manage-modal");
-    if (modal) modal.hidden = false;
+    if (modal) {
+      modal.hidden = false;
+      $("feed-manage-add")?.focus();
+    }
   };
 
 
@@ -1690,6 +1760,7 @@
   };
 
   const openChannelModal = (channel = null) => {
+    rememberModalFocus();
     state.editChannelId = channel?.id || null;
     setText("feed-channel-modal-eyebrow", channel ? "Edit channel" : "New channel");
     setText("feed-channel-modal-title", channel ? channel.name : "Add channel");
@@ -2002,7 +2073,14 @@
     state.readerWidth = clamped;
     document.documentElement.style.setProperty("--feed-reader-width", `${clamped}px`);
     const splitter = $("feed-splitter");
-    if (splitter) splitter.setAttribute("aria-valuenow", String(clamped));
+    if (splitter) {
+      splitter.setAttribute("aria-valuenow", String(clamped));
+      const available = window.innerWidth - 238 - 260;
+      splitter.setAttribute(
+        "aria-valuemax",
+        String(Math.max(360, Math.min(900, available)))
+      );
+    }
   };
 
   const saveReaderWidth = () => {
@@ -2180,7 +2258,7 @@
     });
     document.querySelectorAll(".feed-modal-backdrop").forEach((backdrop) => {
       backdrop.addEventListener("click", (event) => {
-        if (event.target === backdrop) backdrop.hidden = true;
+        if (event.target === backdrop) closeModal(backdrop.id);
       });
     });
 
@@ -2217,7 +2295,7 @@
       if (event.key === "Escape") {
         if (modalOpen) {
           document.querySelectorAll(".feed-modal-backdrop").forEach((modal) => {
-            modal.hidden = true;
+            if (!modal.hidden) closeModal(modal.id);
           });
           return;
         }

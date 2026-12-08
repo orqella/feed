@@ -33,7 +33,8 @@ use crate::{
 };
 
 const API_VERSION: &str = "1";
-const MAX_BODY_BYTES: usize = 256 * 1024;
+// Imports can carry a full source export; the admin token still gates this.
+const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 type RankedItems = Arc<Vec<rank::ScoredItem>>;
 type RankCache = Arc<Mutex<HashMap<String, (Instant, RankedItems)>>>;
@@ -403,6 +404,8 @@ async fn update_source(
     Path(id): Path<String>,
     Json(body): Json<PatchSourceRequest>,
 ) -> Result<Json<SourceView>, ApiError> {
+    let source_lock = state.ingestor.source_lock(&id).await;
+    let _guard = source_lock.lock().await;
     let existing = repo::get_source(&state.pool, &id)
         .await
         .map_err(|error| ApiError::internal("source_unavailable", error))?
@@ -458,6 +461,8 @@ async fn delete_source(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let source_lock = state.ingestor.source_lock(&id).await;
+    let _guard = source_lock.lock().await;
     let deleted = repo::delete_source(&state.pool, &id)
         .await
         .map_err(|error| ApiError::internal("source_delete_failed", error))?;
@@ -670,7 +675,7 @@ async fn cached_channel_counts(
             return Ok(counts.clone());
         }
     }
-    let total = repo::count_items(&state.pool, &query, state.fts_enabled, None)
+    let total = repo::count_items(&state.pool, &query, state.fts_enabled, Some("all"))
         .await
         .map_err(|error| ApiError::internal("channel_counts_unavailable", error))?;
     let mut unread_query = query;
@@ -963,7 +968,7 @@ async fn preview_channel(
         channel_sources: source_ids,
         ..repo::ItemQuery::default()
     };
-    let total = repo::count_items(&state.pool, &query, state.fts_enabled, None)
+    let total = repo::count_items(&state.pool, &query, state.fts_enabled, Some("all"))
         .await
         .map_err(|error| ApiError::internal("channel_preview_failed", error))?;
     let mut unread_query = query;
@@ -1160,13 +1165,18 @@ async fn ranked_items_for_query(
     learned_events: i64,
     interactions: i64,
     generation: i64,
+    rank_generation: i64,
 ) -> Result<Arc<Vec<rank::ScoredItem>>, ApiError> {
-    let key = rank_cache_key(
-        query,
-        explicit_sources,
-        learned_events,
-        interactions,
-        generation,
+    let key = format!(
+        "{}|imp:{}",
+        rank_cache_key(
+            query,
+            explicit_sources,
+            learned_events,
+            interactions,
+            generation,
+        ),
+        rank_generation
     );
     {
         let cache = state.rank_cache.lock().await;
@@ -1222,6 +1232,9 @@ async fn ranked_list_response(
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let rank_generation = repo::rank_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let ranked = ranked_items_for_query(
         state,
         &spec.query,
@@ -1229,6 +1242,7 @@ async fn ranked_list_response(
         learned_events,
         interactions,
         generation,
+        rank_generation,
     )
     .await?;
     let offset = decode_ranked_cursor(spec.query.cursor.as_deref()) as usize;
@@ -1325,6 +1339,9 @@ async fn get_item_why(
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let rank_generation = repo::rank_generation(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let ranked = ranked_items_for_query(
         &state,
         &spec.query,
@@ -1332,6 +1349,7 @@ async fn get_item_why(
         learned_events_for_rank,
         interactions,
         generation,
+        rank_generation,
     )
     .await?;
     let item = ranked
@@ -1461,7 +1479,7 @@ async fn get_item_reader(
         .unwrap_or_else(|| "unknown".to_string());
     let response = state
         .reader_client
-        .get(
+        .get_capped(
             &url,
             &[("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")],
             2 * 1024 * 1024,
@@ -1483,13 +1501,12 @@ async fn get_item_reader(
         ));
     }
     let html = String::from_utf8_lossy(&response.body);
-    let article = readability::extract(&html, &url, response.body.len() >= 2 * 1024 * 1024)
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "reader_unavailable",
-                "A readable article body was not found on the original page.",
-            )
-        })?;
+    let article = readability::extract(&html, &url, response.truncated).ok_or_else(|| {
+        ApiError::bad_request(
+            "reader_unavailable",
+            "A readable article body was not found on the original page.",
+        )
+    })?;
     Ok(Json(ReaderResponse {
         url,
         host,
@@ -1733,6 +1750,7 @@ async fn import(
                         .map(ToOwned::to_owned)
                 })
                 .collect();
+            let mut pending = Vec::new();
             for feed in feeds {
                 if existing.contains(&feed.url) {
                     skipped += 1;
@@ -1744,23 +1762,28 @@ async fn import(
                     .registry
                     .get("rss")
                     .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
-                let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+                let validated = match adapter.validate(&config) {
+                    Ok(validated) => validated,
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", feed.url));
+                        continue;
+                    }
+                };
                 let name = clean_source_name(feed.name)
                     .unwrap_or_else(|| fallback_name("rss", &validated.config));
-                repo::create_source(
-                    &state.pool,
-                    repo::NewSource {
-                        kind: "rss".to_string(),
-                        name,
-                        config: validated.config,
-                        labels: feed.labels,
-                        enabled: true,
-                        interval_seconds: adapter.default_interval_seconds() as i64,
-                    },
-                )
-                .await
-                .map_err(|error| ApiError::internal("import_failed", error))?;
-                imported += 1;
+                pending.push(repo::NewSource {
+                    kind: "rss".to_string(),
+                    name,
+                    config: validated.config,
+                    labels: feed.labels,
+                    enabled: true,
+                    interval_seconds: adapter.default_interval_seconds() as i64,
+                });
+            }
+            if !pending.is_empty() {
+                imported = repo::create_sources(&state.pool, pending)
+                    .await
+                    .map_err(|error| ApiError::internal("import_failed", error))?;
             }
         }
         "json" => {
@@ -1796,6 +1819,7 @@ async fn import(
                     )
                 })
                 .collect();
+            let mut pending = Vec::new();
             for (index, entry) in entries.into_iter().enumerate() {
                 let Some(kind) = entry.get("kind").and_then(Value::as_str) else {
                     errors.push(format!("entry {index}: missing kind"));
@@ -1856,20 +1880,19 @@ async fn import(
                     .and_then(Value::as_u64)
                     .unwrap_or_else(|| adapter.default_interval_seconds())
                     .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
-                repo::create_source(
-                    &state.pool,
-                    repo::NewSource {
-                        kind: kind.to_string(),
-                        name,
-                        config: validated.config,
-                        labels,
-                        enabled,
-                        interval_seconds: interval as i64,
-                    },
-                )
-                .await
-                .map_err(|error| ApiError::internal("import_failed", error))?;
-                imported += 1;
+                pending.push(repo::NewSource {
+                    kind: kind.to_string(),
+                    name,
+                    config: validated.config,
+                    labels,
+                    enabled,
+                    interval_seconds: interval as i64,
+                });
+            }
+            if !pending.is_empty() {
+                imported = repo::create_sources(&state.pool, pending)
+                    .await
+                    .map_err(|error| ApiError::internal("import_failed", error))?;
             }
         }
         _ => {
@@ -1884,6 +1907,43 @@ async fn import(
     ))
 }
 
+fn generated_backup_name(name: &str) -> bool {
+    if !name.starts_with("feed-") || !name.ends_with(".db") {
+        return false;
+    }
+    let stem = &name[5..name.len() - 3];
+    let bytes = stem.as_bytes();
+    bytes.len() == 19
+        && bytes[8] == b'-'
+        && bytes[15] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 8 || index == 15 || byte.is_ascii_digit())
+}
+
+/// Keep only the newest generated backups. Manual files (for example
+/// `feed-pre-upgrade.db`) are never matched or deleted, and the freshly
+/// created backup is always preserved even if the clock moves backwards.
+fn prune_old_backups(directory: &std::path::Path, keep: usize, current: &std::path::Path) {
+    let Some(current_name) = current.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| generated_backup_name(name) && name != current_name)
+        .collect();
+    names.sort();
+    let keep_others = keep.saturating_sub(1);
+    for name in names.into_iter().rev().skip(keep_others) {
+        let _ = std::fs::remove_file(directory.join(name));
+    }
+}
+
 #[derive(Serialize)]
 struct BackupResponse {
     path: String,
@@ -1896,18 +1956,8 @@ async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, A
     let bytes = db::backup(&state.pool, &path)
         .await
         .map_err(|error| ApiError::internal("backup_failed", error))?;
-    if let Some(directory) = path.parent()
-        && let Ok(entries) = std::fs::read_dir(directory)
-    {
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| name.starts_with("feed-") && name.ends_with(".db"))
-            .collect();
-        names.sort();
-        for name in names.into_iter().rev().skip(20) {
-            let _ = std::fs::remove_file(directory.join(name));
-        }
+    if let Some(directory) = path.parent() {
+        prune_old_backups(directory, 20, &path);
     }
     Ok(Json(BackupResponse {
         path: path.display().to_string(),
@@ -2480,5 +2530,29 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["sources"][0]["name"], "Imported");
+    }
+    #[test]
+    fn backup_retention_preserves_manual_files_and_the_current_backup() {
+        let directory =
+            std::env::temp_dir().join(format!("feed-backup-retention-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        for index in 0..25 {
+            let name = format!("feed-20260101-0000{index:02}-000.db");
+            std::fs::write(directory.join(name), b"backup").unwrap();
+        }
+        std::fs::write(directory.join("feed-pre-upgrade.db"), b"manual").unwrap();
+        let current = directory.join("feed-20261208-000000-000.db");
+        std::fs::write(&current, b"current").unwrap();
+        prune_old_backups(&directory, 20, &current);
+        assert!(current.exists());
+        assert!(directory.join("feed-pre-upgrade.db").exists());
+        let generated = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| generated_backup_name(&entry.file_name().to_string_lossy()))
+            .count();
+        assert_eq!(generated, 20);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

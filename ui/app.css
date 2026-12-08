@@ -886,8 +886,26 @@ body.feed-resizing {
   background: var(--panel);
   color: var(--ink);
   box-shadow: 0 10px 30px color-mix(in oklab, var(--bg) 50%, transparent);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 0.8rem;
   transform: translateX(-50%);
+}
+
+.feed-toast-action {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.feed-toast-action:hover,
+.feed-toast-action:focus-visible {
+  border-color: var(--accent);
 }
 
 .feed-toast[hidden] {
