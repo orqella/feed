@@ -2,6 +2,12 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.12.2
+
+- Replace the "no readable content" reader sentence with an **Open original
+  page** button whenever the item has a safe URL. The same fallback applies in
+  reader mode.
+
 ## 0.12.1
 
 - Remove the redundant **Add sources…** item from the channel context menu.

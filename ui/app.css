@@ -756,6 +756,10 @@ body.feed-resizing {
   padding: 20px 24px 48px;
 }
 
+.feed-reader-open-original {
+  margin-top: 4px;
+}
+
 .feed-reader-info {
   margin-top: 19px;
   padding-top: 11px;

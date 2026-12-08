@@ -121,6 +121,19 @@
     }
   };
 
+  const openExternalUrl = (value) => {
+    const href = safeLink(value);
+    if (!href) return false;
+    const link = document.createElement("a");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    return true;
+  };
+
   const loadMediaPrefix = async (force = false) => {
     if (!state.meta?.features?.remote_images) return null;
     if (
@@ -1867,10 +1880,22 @@
     content.replaceChildren();
     if (article.content_html) {
       decorateReaderHtml(content, article.content_html, article.url);
+    } else if (article.content_text) {
+      const body = document.createElement("p");
+      body.className = "feed-reader-placeholder";
+      body.textContent = article.content_text;
+      content.append(body);
+    } else if (safeLink(article.url)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button feed-reader-open-original";
+      button.textContent = "Open original page";
+      button.addEventListener("click", () => openExternalUrl(article.url));
+      content.append(button);
     } else {
       const body = document.createElement("p");
       body.className = "feed-reader-placeholder";
-      body.textContent = article.content_text || "No readable body was found.";
+      body.textContent = "No readable body was found.";
       content.append(body);
     }
     const note = document.createElement("p");
@@ -1941,10 +1966,17 @@
       pre.className = "feed-reader-placeholder";
       pre.textContent = detail.snippet;
       content.append(pre);
+    } else if (safeLink(detail.url)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button feed-reader-open-original";
+      button.textContent = "Open original page";
+      button.addEventListener("click", () => openExternalUrl(detail.url));
+      content.append(button);
     } else {
       const pre = document.createElement("p");
       pre.className = "feed-reader-placeholder";
-      pre.textContent = "No readable content was supplied by this source. Open the original page.";
+      pre.textContent = "No readable content was supplied by this source.";
       content.append(pre);
     }
 
@@ -4299,13 +4331,7 @@
         showToast("No external URL for this item", "bad");
         return;
       }
-      const link = document.createElement("a");
-      link.href = href;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      document.body.append(link);
-      link.click();
-      link.remove();
+      openExternalUrl(href);
     });
     $("feed-item-menu")?.addEventListener("focusout", (event) => {
       const menu = $("feed-item-menu");
