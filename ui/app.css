@@ -1338,3 +1338,57 @@ body.feed-resizing {
 .feed-attention {
   display: none;
 }
+
+/* Rank explanation */
+
+.feed-why {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.feed-why .eyebrow {
+  margin: 0 0 8px;
+}
+
+.feed-why-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.feed-why-reason {
+  padding: 2px 8px;
+  border: 1px solid color-mix(in oklab, var(--mint) 45%, var(--line));
+  border-radius: 999px;
+  color: var(--mint);
+  font-size: 0.72rem;
+}
+
+.feed-why-features {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 0.7rem var(--font-mono);
+}
+
+.feed-why-features li {
+  display: contents;
+}
+
+.feed-why-features span:first-child {
+  color: var(--muted);
+}
+
+.feed-why-pos {
+  color: var(--mint);
+}
+
+.feed-why-neg {
+  color: var(--red);
+}

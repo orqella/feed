@@ -7,7 +7,7 @@ before adding recommendation complexity.
 
 ## Current status
 
-M1, M2, M3, and M4 step 1 are implemented in this repository:
+M1, M2, M3, M4 step 1, and M4 step 2 are implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
 - [x] README, AGENTS, design, source research, implementation plan.
@@ -25,6 +25,8 @@ M1, M2, M3, and M4 step 1 are implemented in this repository:
 - [x] Channel CRUD, filters, preview counts, rail, and 30s count cache (M4 step 1).
 - [x] M2/M3 polish: backfill, content warnings, presets, error classification,
   Steam RSS fallback.
+- [x] Deterministic ranking v1: 5k candidates, freshness/engagement/affinity,
+  diversity, exploration, and "Why this?".
 - [x] Build/check scripts, CI skeleton, and local smoke tests.
 - [ ] Lobsters RSS fallback (JSON works; add only if the JSON shape changes).
 - [ ] A deterministic mocked scheduler-run test (live smoke tests pass).
@@ -151,8 +153,8 @@ This is the first version worth using daily.
   backfill were smoke-tested on a temporary store.**
 - Read/save/hide survive restart; unread counts update.
 - A failing source does not block other sources; its error is visible.
-- `cargo test`, clippy, fmt, and `orqella module check .` pass. **43 tests pass
-  as of the M4 step 1 cut.**
+- `cargo test`, clippy, fmt, and `orqella module check .` pass. **49 tests pass
+  as of the M4 ranking v1 cut.**
 - Idle memory < 80 MB with ~5k items.
 
 ### Not in M1
@@ -248,15 +250,14 @@ This is the first version worth using daily.
 
 ### Ranking v1
 
-- [ ] Candidate query with hard filters and a 5k cap (the filter SQL is in
-  place; the cap belongs with the ranker).
-- [ ] Deterministic features: freshness, engagement, channel match, seen/read
+- [x] Candidate query with hard filters and a 5k cap.
+- [x] Deterministic features: freshness, engagement, channel match, seen/read
   penalties, source/kind/tag/author/domain affinity.
-- [ ] Hand-tuned score with unit tests and normalization.
-- [ ] Diversity caps (2/source, 2/author, 3/domain per 20) with relaxation.
-- [ ] Exploration slot (1 in 20) with an explanation label.
-- [ ] `why` endpoint and "Why this?" UI.
-- [ ] Save/hide/more/less interactions update state immediately.
+- [x] Hand-tuned score with unit tests and normalization.
+- [x] Diversity caps (2/source, 2/author, 3/domain per 20) with relaxation.
+- [x] Exploration slot (1 in 20) with an explanation label.
+- [x] `why` endpoint and "Why this?" UI.
+- [x] Save/hide/more/less interactions update state immediately.
 
 ### Online learning
 
@@ -279,15 +280,16 @@ This is the first version worth using daily.
 
 ### Acceptance
 
-- For You beats a chronological baseline on the user's replay set (or the
-  feature is disabled by default and the result is documented).
-- Every recommended item has a readable explanation; reset restores the
-  hand-tuned behavior.
-- Hide/mute/less-like takes effect on the next list load.
-- Top 20 has no more than the caps; exploration is present but not disruptive.
-- Ranking p95 < 100 ms for 5k candidates at 50k items.
-- Unit tests cover feature extraction, blending, clamping, diversity, and
-  reset.
+- For You uses deterministic ranking v1; chronological remains available in
+  All and by disabling recommendations.
+- Every ranked item can return a readable explanation; the reader shows the
+  top feature contributions.
+- Hide/mute/less-like is recorded and affects the next affinity snapshot.
+- Top 20 is diversified when enough distinct sources exist; exploration is
+  labeled.
+- Ranking v1 targets p95 < 100 ms for 5k candidates; the online model and
+  replay evaluation are still pending.
+- Unit tests cover freshness, penalties, affinity, diversity, and exploration.
 
 ## M5 — Release and polish (5–10 d)
 

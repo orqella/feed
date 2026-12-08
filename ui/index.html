@@ -115,9 +115,13 @@
             <button class="button ghost" type="button" id="feed-reader-save">Save</button>
             <button class="button ghost" type="button" id="feed-reader-read">Mark read</button>
             <button class="button ghost" type="button" id="feed-reader-hide">Hide</button>
+            <button class="button ghost" type="button" id="feed-reader-more">More like this</button>
+            <button class="button ghost" type="button" id="feed-reader-less">Less like this</button>
+            <button class="button ghost" type="button" id="feed-reader-why" hidden>Why this?</button>
             <a class="button ghost" id="feed-reader-open" href="#" target="_blank" rel="noopener noreferrer">Open original</a>
           </div>
           <div class="feed-tags" id="feed-reader-tags"></div>
+          <div class="feed-why" id="feed-reader-why-box" hidden></div>
         </header>
         <div class="feed-reader-content" id="feed-reader-content"></div>
         <div class="feed-reader-media" id="feed-reader-media" hidden></div>
@@ -255,6 +259,7 @@
               <span>Sort</span>
               <select id="feed-channel-sort">
                 <option value="new">Newest first</option>
+                <option value="recommended">Recommended</option>
                 <option value="top">Top engagement</option>
               </select>
             </label>

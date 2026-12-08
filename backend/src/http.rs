@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ use crate::{
     model::{
         ChannelFilter, ChannelView, Counts, ItemDetail, ItemListResponse, ItemStateView, SourceView,
     },
-    opml, repo,
+    opml, rank, repo,
 };
 
 const API_VERSION: &str = "1";
@@ -85,6 +86,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/status", get(status))
         .route("/api/v1/items", get(list_items))
         .route("/api/v1/items/{id}", get(get_item))
+        .route("/api/v1/items/{id}/why", get(get_item_why))
         .route("/api/v1/items/{id}/state", post(set_item_state))
         .route("/api/v1/items/{id}/interactions", post(record_interaction))
         .route("/api/v1/impressions", post(record_impressions))
@@ -198,7 +200,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         builtin_channels: vec!["for-you", "all", "saved"],
         features: Features {
             ingestion: true,
-            recommendations: false,
+            recommendations: state.config.recommendations,
             search: state.fts_enabled,
             fts5: state.fts_enabled,
             embeddings: false,
@@ -528,16 +530,27 @@ async fn list_channels(State(state): State<AppState>) -> Result<Json<ChannelsRes
 
 async fn channel_views(state: &AppState) -> Result<Vec<ChannelView>, ApiError> {
     let mut views = Vec::new();
-    for (id, name, sort) in [
+    for (id, name, base_sort) in [
         ("for-you", "For You", "new"),
         ("all", "All", "new"),
         ("saved", "Saved", "saved"),
     ] {
+        let mut sort = base_sort.to_string();
+        let mut filter = None;
+        if id == "for-you" && state.config.recommendations {
+            sort = "recommended".to_string();
+            filter = Some(for_you_filter());
+        }
         let query = repo::ItemQuery {
             channel: id.to_string(),
             state: "all".to_string(),
-            sort: "new".to_string(),
+            sort: if sort == "recommended" {
+                "new".to_string()
+            } else {
+                sort.clone()
+            },
             limit: 30,
+            filter,
             ..repo::ItemQuery::default()
         };
         let counts = cached_channel_counts(state, format!("builtin:{id}"), query).await?;
@@ -600,7 +613,14 @@ fn channel_query(
     repo::ItemQuery {
         channel: "all".to_string(),
         state: state_name.to_string(),
-        sort: if row.sort == "top" { "top" } else { "new" }.to_string(),
+        sort: if row.sort == "top" {
+            "top"
+        } else if row.sort == "recommended" {
+            "recommended"
+        } else {
+            "new"
+        }
+        .to_string(),
         limit: 30,
         filter: Some(row.filter()),
         channel_sources: source_ids.to_vec(),
@@ -655,11 +675,12 @@ fn channel_name(raw: &str) -> Result<String, ApiError> {
 
 fn channel_sort(raw: Option<&str>) -> Result<String, ApiError> {
     match raw.unwrap_or("new") {
-        "new" | "recommended" => Ok("new".to_string()),
+        "new" => Ok("new".to_string()),
+        "recommended" => Ok("recommended".to_string()),
         "top" => Ok("top".to_string()),
         _ => Err(ApiError::bad_request(
             "invalid_channel_sort",
-            "Channel sort must be new or top.",
+            "Channel sort must be new, recommended, or top.",
         )),
     }
 }
@@ -915,6 +936,238 @@ async fn preview_channel(
     Ok(Json(Counts { unread, total }))
 }
 
+fn for_you_filter() -> ChannelFilter {
+    ChannelFilter {
+        max_age_hours: Some(14 * 24),
+        ..ChannelFilter::default()
+    }
+}
+
+struct ChannelQuerySpec {
+    query: repo::ItemQuery,
+    ranked: bool,
+    explicit_sources: bool,
+}
+
+struct ChannelQueryInput {
+    channel_id: String,
+    state_name: String,
+    sort: String,
+    source: Option<String>,
+    q: Option<String>,
+    cursor: Option<String>,
+    limit: i64,
+}
+
+async fn resolve_channel_query(
+    state: &AppState,
+    input: ChannelQueryInput,
+) -> Result<ChannelQuerySpec, ApiError> {
+    let ChannelQueryInput {
+        channel_id,
+        state_name,
+        mut sort,
+        source,
+        q,
+        cursor,
+        limit,
+    } = input;
+    let mut channel = channel_id.clone();
+
+    let mut filter = None;
+    let mut channel_sources = Vec::new();
+    let mut explicit_sources = false;
+    let mut rankable = false;
+
+    if !matches!(channel_id.as_str(), "all" | "for-you" | "saved") {
+        let row = repo::get_channel(&state.pool, &channel_id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?
+            .ok_or_else(|| {
+                ApiError::not_found("channel_not_found", "That channel does not exist.")
+            })?;
+        channel_sources = repo::channel_source_ids(&state.pool, &row.id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+        filter = Some(row.filter());
+        explicit_sources = !channel_sources.is_empty()
+            || filter
+                .as_ref()
+                .map(|value| !value.labels.is_empty())
+                .unwrap_or(false);
+        sort = row.sort;
+        channel = "all".to_string();
+        rankable = true;
+    } else if channel_id == "for-you" && state.config.recommendations {
+        sort = "recommended".to_string();
+        filter = Some(for_you_filter());
+        rankable = true;
+    }
+
+    let ranked = rankable && state.config.recommendations && sort == "recommended";
+    if !ranked && sort == "recommended" {
+        sort = "new".to_string();
+    }
+
+    Ok(ChannelQuerySpec {
+        query: repo::ItemQuery {
+            channel,
+            source,
+            state: state_name,
+            q,
+            sort,
+            cursor,
+            limit,
+            filter,
+            channel_sources,
+        },
+        ranked,
+        explicit_sources,
+    })
+}
+
+fn encode_ranked_cursor(offset: i64) -> String {
+    URL_SAFE_NO_PAD
+        .encode(serde_json::json!({ "sort": "recommended", "offset": offset }).to_string())
+}
+
+fn decode_ranked_cursor(raw: Option<&str>) -> i64 {
+    raw.and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.get("offset").and_then(Value::as_i64))
+        .unwrap_or(0)
+        .max(0)
+}
+
+async fn ranked_items_for_query(
+    state: &AppState,
+    query: &repo::ItemQuery,
+    explicit_sources: bool,
+) -> Result<Vec<rank::ScoredItem>, ApiError> {
+    let candidates =
+        repo::candidate_rows(&state.pool, query, state.fts_enabled, rank::CANDIDATE_LIMIT)
+            .await
+            .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let events = repo::affinity_events(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let affinity = rank::AffinitySnapshot::from_events(&events);
+    let context = rank::RankContext {
+        affinity: &affinity,
+        now: Utc::now(),
+        explicit_sources,
+    };
+    Ok(rank::diversify(rank::rank(candidates, &context)))
+}
+
+async fn ranked_list_response(
+    state: &AppState,
+    spec: &ChannelQuerySpec,
+) -> Result<ItemListResponse, ApiError> {
+    let ranked = ranked_items_for_query(state, &spec.query, spec.explicit_sources).await?;
+    let offset = decode_ranked_cursor(spec.query.cursor.as_deref()) as usize;
+    let limit = spec.query.limit.clamp(1, 100) as usize;
+    let start = offset.min(ranked.len());
+    let end = (start + limit).min(ranked.len());
+    let items = ranked[start..end]
+        .iter()
+        .map(|entry| entry.candidate.to_summary())
+        .collect();
+    let next_cursor = if end < ranked.len() {
+        Some(encode_ranked_cursor(end as i64))
+    } else {
+        None
+    };
+    let total = repo::count_items(&state.pool, &spec.query, state.fts_enabled, None)
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    let unread = repo::count_items(&state.pool, &spec.query, state.fts_enabled, Some("unread"))
+        .await
+        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+    Ok(ItemListResponse {
+        items,
+        next_cursor,
+        counts: Counts { unread, total },
+        generated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    })
+}
+
+#[derive(Deserialize)]
+struct WhyParams {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WhyFeature {
+    name: &'static str,
+    value: f64,
+    weight: f64,
+    contribution: f64,
+}
+
+#[derive(Serialize)]
+struct WhyResponse {
+    item_id: String,
+    score: f64,
+    exploration: bool,
+    reasons: Vec<String>,
+    features: Vec<WhyFeature>,
+}
+
+async fn get_item_why(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<WhyParams>,
+) -> Result<Json<WhyResponse>, ApiError> {
+    let channel_id = params.channel.unwrap_or_else(|| "for-you".to_string());
+    let spec = resolve_channel_query(
+        &state,
+        ChannelQueryInput {
+            channel_id,
+            state_name: "all".to_string(),
+            sort: "new".to_string(),
+            source: None,
+            q: None,
+            cursor: None,
+            limit: 1,
+        },
+    )
+    .await?;
+    if !spec.ranked {
+        return Err(ApiError::bad_request(
+            "channel_not_ranked",
+            "This channel is not ranked; switch to For You or a recommended channel.",
+        ));
+    }
+    let ranked = ranked_items_for_query(&state, &spec.query, spec.explicit_sources).await?;
+    let item = ranked
+        .into_iter()
+        .find(|entry| entry.candidate.id == id)
+        .ok_or_else(|| {
+            ApiError::not_found(
+                "item_not_ranked",
+                "This item is not in the channel's ranked candidates.",
+            )
+        })?;
+    Ok(Json(WhyResponse {
+        item_id: item.candidate.id.clone(),
+        score: item.summary_score(),
+        exploration: item.exploration,
+        reasons: item.reasons(),
+        features: item
+            .contributions
+            .into_iter()
+            .map(|entry| WhyFeature {
+                name: entry.name,
+                value: (entry.value * 1000.0).round() / 1000.0,
+                weight: entry.weight,
+                contribution: (entry.contribution * 1000.0).round() / 1000.0,
+            })
+            .collect(),
+    }))
+}
+
 #[derive(Debug, Deserialize)]
 struct ItemsParams {
     #[serde(default)]
@@ -938,28 +1191,6 @@ async fn list_items(
     Query(params): Query<ItemsParams>,
 ) -> Result<Json<ItemListResponse>, ApiError> {
     let channel_id = params.channel.unwrap_or_else(|| "all".to_string());
-    let mut channel = channel_id.clone();
-    let mut sort = params.sort.unwrap_or_else(|| "new".to_string());
-    let mut filter = None;
-    let mut channel_sources = Vec::new();
-    if !matches!(channel_id.as_str(), "all" | "for-you" | "saved") {
-        let row = repo::get_channel(&state.pool, &channel_id)
-            .await
-            .map_err(|error| ApiError::internal("channel_unavailable", error))?
-            .ok_or_else(|| {
-                ApiError::not_found("channel_not_found", "That channel does not exist.")
-            })?;
-        channel_sources = repo::channel_source_ids(&state.pool, &row.id)
-            .await
-            .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-        channel = "all".to_string();
-        sort = if row.sort == "top" {
-            "top".to_string()
-        } else {
-            "new".to_string()
-        };
-        filter = Some(row.filter());
-    }
     let state_name = params.state.unwrap_or_else(|| {
         if channel_id == "saved" {
             "all"
@@ -968,23 +1199,27 @@ async fn list_items(
         }
         .to_string()
     });
-    let query = repo::ItemQuery {
-        channel,
-        source: params.source,
-        state: state_name,
-        q: params.q,
-        sort,
-        cursor: params.cursor,
-        limit: params.limit.unwrap_or(30),
-        filter,
-        channel_sources,
-    };
-    let response = repo::list_items(&state.pool, &query, state.fts_enabled)
+    let spec = resolve_channel_query(
+        &state,
+        ChannelQueryInput {
+            channel_id,
+            state_name,
+            sort: params.sort.unwrap_or_else(|| "new".to_string()),
+            source: params.source,
+            q: params.q,
+            cursor: params.cursor,
+            limit: params.limit.unwrap_or(30),
+        },
+    )
+    .await?;
+    if spec.ranked {
+        return Ok(Json(ranked_list_response(&state, &spec).await?));
+    }
+    let response = repo::list_items(&state.pool, &spec.query, state.fts_enabled)
         .await
         .map_err(|error| ApiError::internal("items_unavailable", error))?;
     Ok(Json(response))
 }
-
 async fn get_item(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1610,5 +1845,113 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+    fn ranked_test_item(
+        external_id: &str,
+        title: &str,
+        hours_old: i64,
+        score: f64,
+    ) -> crate::normalize::PreparedItem {
+        let published = (Utc::now() - chrono::Duration::hours(hours_old))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        crate::normalize::prepare(
+            crate::model::NormalizedItem {
+                external_id: external_id.to_string(),
+                url: Some(format!("https://example.com/{external_id}")),
+                dedupe_url: None,
+                title: title.to_string(),
+                author: Some("alice".to_string()),
+                author_url: None,
+                published_at: Some(
+                    DateTime::parse_from_rfc3339(&published)
+                        .unwrap()
+                        .with_timezone(&Utc),
+                ),
+                summary_html: None,
+                content_warning: None,
+                content_html: None,
+                content_text: Some(title.to_string()),
+                language: Some("en".to_string()),
+                tags: vec!["rust".to_string()],
+                media: Vec::new(),
+                score: Some(score),
+                comments_count: Some(1),
+                raw_json: None,
+            },
+            "rss",
+        )
+    }
+
+    #[tokio::test]
+    async fn ranks_for_you_and_returns_an_explanation() {
+        let state = test_state().await;
+        let source = repo::create_source(
+            &state.pool,
+            repo::NewSource {
+                kind: "rss".to_string(),
+                name: "Ranking".to_string(),
+                config: serde_json::json!({"url": "https://example.com/feed"}),
+                labels: Vec::new(),
+                enabled: true,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        repo::upsert_items(
+            &state.pool,
+            &source.id,
+            &[
+                ranked_test_item("fresh", "Fresh item", 1, 100.0),
+                ranked_test_item("old", "Old item", 72, 0.0),
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+
+        let app = router(state.clone());
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items?channel=for-you&state=all&limit=10")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(page["items"][0]["title"], "Fresh item");
+        let item_id = page["items"][0]["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{item_id}/why?channel=for-you"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let why: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            why["reasons"]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        );
+        assert!(
+            why["features"]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        );
     }
 }

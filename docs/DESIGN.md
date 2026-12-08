@@ -1,10 +1,10 @@
 # Feed — design
 
-Status: v0.4.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.5.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
-Steam, YouTube, GitHub), and M4 step 1 (channels and filtering) are implemented.
-The learned ranker remains the target described later in this document. The
-implementation plan is in
+Steam, YouTube, GitHub), M4 step 1 (channels and filtering), and M4 step 2
+(deterministic ranking v1) are implemented. The online learned ranker remains
+the target described later in this document. The implementation plan is in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
 
@@ -49,7 +49,8 @@ The product has three layers:
 The first usable version covered Hacker News, Lobsters, Civitai, and generic
 RSS. The federated, research, and gaming adapters followed once storage,
 scheduling, and the reader were stable; all thirteen source kinds are now
-implemented. Personalization is the remaining major phase.
+implemented. Channels and a deterministic, explainable ranker are in place;
+online learning and release packaging are the remaining major phases.
 
 ## 2. Goals and non-goals
 
@@ -612,11 +613,11 @@ Deterministic features are computed from the item and its source:
 | --- | --- |
 | `freshness` | exponential decay by source half-life |
 | `engagement` | `log1p(score) + log1p(comments)`, normalized per source |
-| `source_affinity` | learned weight for `source:<id>` |
-| `kind_affinity` | learned weight for `kind:<kind>` |
-| `tag_affinity` | mean learned weight for the item's tags |
-| `author_affinity` | learned weight for `author:<name>` |
-| `domain_affinity` | learned weight for `domain:<host>` |
+| `source_affinity` | deterministic affinity from local interactions on the source |
+| `kind_affinity` | deterministic affinity from local interactions on the kind |
+| `tag_affinity` | mean affinity for the item's tags |
+| `author_affinity` | deterministic affinity for the author |
+| `domain_affinity` | deterministic affinity for the URL host |
 | `channel_match` | boost for explicit channel sources/labels |
 | `seen_penalty` | `min(seen_count, 5) * w_seen` without an open |
 | `read_penalty` | large negative for already read, unless "show read" |
@@ -638,8 +639,10 @@ base = 0.45 * freshness
      - 0.50 * read_penalty
 ```
 
-Weights are configurable in the ranker module and covered by unit tests.
-Values are normalized to 0..1 before weighting where possible.
+The implemented `rank.rs` uses this formula. Affinity is a `tanh` of
+interaction events (save/hide/more/less/open/dwell) with no model training yet;
+missing affinity is neutral. Values are normalized before weighting, and the
+formula is covered by unit tests.
 
 ### 8.5 Online learning
 
@@ -690,13 +693,14 @@ right tool.
 
 Greedy selection after scoring:
 
-- At most 2 items per source, 2 per author, and 3 per domain in any 20-item
-  page. If the candidate set cannot fill the page, relax caps in order.
-- MMR-style re-ranking uses tag Jaccard similarity in v1; embeddings can
-  replace it later.
-- 1 in 20 slots (5%) is reserved for exploration: the highest-scoring item from
-  a source not yet represented on the page, or a recent item with strong
-  engagement but a low learned score. Explorations are labeled in the "Why
+- At most 2 items per source, 2 per author, and 3 per domain in the last 20
+  selected items. The first 100 positions are diversified; the remaining
+  candidates follow in score order. If the candidate set cannot satisfy the
+  caps, it is filled in score order (relaxation).
+- The implemented v1 does not yet use MMR/tag similarity; that is a later
+  refinement.
+- 1 in 20 slots (5%) is reserved for exploration: a deferred item from a source
+  not represented in the recent window. Explorations are labeled in the "Why
   this?" panel.
 
 This prevents a single prolific source or a single interest from taking over
@@ -775,7 +779,8 @@ Responses are JSON; errors use:
 
 - `channel` — built-in id (`all`, `for-you`, `saved`) or a channel UUID.
 - `source` — source UUID (repeatable or comma-separated).
-- `sort` — `recommended`, `new`, `top`.
+- `sort` — `recommended`, `new`, `top`. For You defaults to `recommended`
+  when the recommendations setting is on.
 - `state` — `unread`, `saved`, `all` (default `unread` for reader views).
 - `q` — full-text query.
 - `cursor` — opaque base64 `(published_at, id)` cursor.
@@ -809,8 +814,8 @@ Response:
 }
 ```
 
-`why` is included only for recommended sorts or on the detail endpoint to keep
-list responses small.
+`why` is not embedded in list responses; the reader fetches it on demand from
+`/api/v1/items/:id/why?channel=:channel` so the list stays small.
 
 ### 9.3 Cursors and pagination
 
@@ -870,6 +875,10 @@ same API and shows the top three unread For You items plus counts.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader shows the original link, source, author, published time, tags,
   score/comments (if available), and a "Why this?" disclosure.
+- The "Why this?" endpoint returns the deterministic feature contributions and
+  reasons; the UI shows the top contributions on demand.
+- More/less-like controls post interactions that feed the next affinity
+  snapshot. The learned update itself is the next M4 slice.
 - A content warning is stored separately from the body and rendered as a
   collapsed disclosure; the body is not visible until the user opens it.
 - The reader pane has a draggable splitter on wide screens; the chosen width is

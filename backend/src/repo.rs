@@ -707,6 +707,82 @@ struct CursorData {
     score: Option<f64>,
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CandidateRow {
+    pub id: String,
+    pub source_id: String,
+    pub source_kind: String,
+    pub source_name: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub canonical_url: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+    pub fetched_at: String,
+    pub snippet: String,
+    pub tags_json: String,
+    pub media_json: String,
+    pub score: Option<f64>,
+    pub comments_count: Option<i64>,
+    pub read_at: Option<String>,
+    pub saved_at: Option<String>,
+    pub hidden_at: Option<String>,
+    pub seen_count: i64,
+    pub dwell_ms: i64,
+    pub dedupe_key: Option<String>,
+}
+
+impl CandidateRow {
+    pub fn tags(&self) -> Vec<String> {
+        serde_json::from_str(&self.tags_json).unwrap_or_default()
+    }
+
+    pub fn domain(&self) -> Option<String> {
+        self.canonical_url
+            .as_deref()
+            .or(self.url.as_deref())
+            .and_then(|value| url::Url::parse(value).ok())
+            .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+    }
+
+    pub fn to_summary(&self) -> ItemSummary {
+        ItemSummary {
+            id: self.id.clone(),
+            source_id: self.source_id.clone(),
+            source_kind: self.source_kind.clone(),
+            source_name: self.source_name.clone(),
+            title: self.title.clone(),
+            url: self.url.clone(),
+            author: self.author.clone(),
+            published_at: self.published_at.clone(),
+            fetched_at: self.fetched_at.clone(),
+            snippet: snippet(&self.snippet, 320),
+            thumbnail: thumbnail_from_media(&self.media_json),
+            tags: self.tags(),
+            score: self.score,
+            comments: self.comments_count,
+            state: ItemStateView {
+                read: self.read_at.is_some(),
+                saved: self.saved_at.is_some(),
+                hidden: self.hidden_at.is_some(),
+                seen_count: self.seen_count,
+                dwell_ms: self.dwell_ms,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AffinityEvent {
+    pub source_id: String,
+    pub kind: String,
+    pub author: Option<String>,
+    pub canonical_url: Option<String>,
+    pub tags_json: String,
+    pub interaction_kind: String,
+    pub value: f64,
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct ItemSummaryRow {
     id: String,
@@ -846,6 +922,49 @@ pub async fn list_items(
         counts: Counts { unread, total },
         generated_at: now_rfc3339(),
     })
+}
+
+pub async fn candidate_rows(
+    pool: &SqlitePool,
+    query: &ItemQuery,
+    fts_enabled: bool,
+    limit: i64,
+) -> sqlx::Result<Vec<CandidateRow>> {
+    let mut builder = QueryBuilder::<Sqlite>::new(
+        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+                i.url, i.canonical_url, i.author, i.published_at, i.fetched_at,
+                substr(COALESCE(i.content_text, ''), 1, 600) AS snippet, i.tags_json,
+                i.media_json, i.score, i.comments_count, st.read_at, st.saved_at,
+                st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
+                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE 1 = 1",
+    );
+    apply_filters(&mut builder, query, "new", fts_enabled, None);
+    builder.push(" ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC LIMIT ");
+    builder.push_bind(limit.clamp(1, 5_000));
+    builder
+        .build_query_as::<CandidateRow>()
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn affinity_events(pool: &SqlitePool) -> sqlx::Result<Vec<AffinityEvent>> {
+    sqlx::query_as::<_, AffinityEvent>(
+        "SELECT i.source_id, s.kind, i.author, i.canonical_url, i.tags_json,
+                it.kind AS interaction_kind, it.value
+         FROM interactions it
+         JOIN items i ON i.id = it.item_id
+         JOIN sources s ON s.id = i.source_id
+         WHERE it.kind IN ('save', 'unsave', 'hide', 'unhide', 'more_like', 'less_like',
+                           'open', 'dwell')
+         ORDER BY it.created_at DESC
+         LIMIT 20000",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 fn push_string_values(builder: &mut QueryBuilder<Sqlite>, values: &[String], lowercase: bool) {

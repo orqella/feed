@@ -7,14 +7,16 @@ single local SQLite file, and ranks it for one person. It is an Orqella module:
 the daemon manages its lifecycle and the page is served in the normal module
 iframe. There is no Feed account, cloud service, or telemetry.
 
-> **Status: v0.4.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
+> **Status: v0.5.0.** Hacker News, Lobsters, generic RSS/Atom, Civitai,
 > Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face, Steam, YouTube, and
 > GitHub ingest into a local SQLite store. The page has a list/reader, source
 > management, OPML import/export, search, save/read/hide state, a resizable
 > reader pane, thumbnails, and a working overview card. **Channels** add
 > built-in and user-defined views with source membership, labels, tags,
 > keywords, authors, domains, languages, media, and max-age filters, plus live
-> preview counts. Personal ranking is still the next phase. The plan is in
+> preview counts. **For You is now ranked locally** with deterministic,
+> explainable features, diversity caps, an exploration slot, and a "Why this?"
+> view. The learned/online layer is the next phase. The plan is in
 > [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 | Module fact | Value |
@@ -69,8 +71,8 @@ The detailed endpoint, auth, quota, and caveat table is
 
 A channel is a saved view, not a folder. The built-ins are:
 
-- **For You** — every enabled source (chronological until the M4 ranker lands)
-- **All** — every enabled source
+- **For You** — every enabled source, ranked locally with a 14-day window
+- **All** — every enabled source, chronological
 - **Saved** — items you saved, independent of source health
 
 User channels add source membership and any combination of labels, include or
@@ -78,6 +80,16 @@ exclude tags/keywords, authors, domains, languages, media-only, and max age.
 The editor shows a live preview count before saving. Channel unread counts are
 cached for 30 seconds. The same item can appear in several channels; read,
 saved, and hidden state is global.
+
+### Ranking v1
+
+For You and channels with the **Recommended** sort use a deterministic local
+score: freshness (per source kind), engagement, channel fit, source/kind/tag/
+author/domain affinity from your save/hide/open/dwell history, and seen/read
+penalties. The first 100 positions are diversified (2/source, 2/author,
+3/domain per 20) with one exploration slot per 20. The reader can explain the
+top contributions under **Why this?**. There is no online model training yet;
+the next M4 step adds learned weights and an offline replay harness.
 
 ## Suggested starter pack
 

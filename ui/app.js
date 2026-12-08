@@ -150,13 +150,21 @@
   const channelUnread = (channel) =>
     channel?.id === "saved" ? channel?.total_count : channel?.unread_count;
 
+  const channelIsRanked = () =>
+    Boolean(
+      state.meta?.features?.recommendations &&
+        !state.search &&
+        !state.source &&
+        channelMeta()?.sort === "recommended"
+    );
+
   const updateModeChip = () => {
     const chip = $("feed-mode-chip");
     if (!chip) return;
     const channel = channelMeta();
     if (channel?.sort === "top") {
       chip.textContent = "Top engagement";
-    } else if (state.meta?.features?.recommendations) {
+    } else if (channelIsRanked()) {
       chip.textContent = "Ranked locally";
     } else {
       chip.textContent = "Chronological";
@@ -226,6 +234,7 @@
   };
 
   const switchChannel = (id) => {
+    if (state.selected) closeReader();
     state.channel = id;
     state.source = null;
     state.search = "";
@@ -313,6 +322,7 @@
       }
       button.append(count);
       button.addEventListener("click", () => {
+        if (state.selected) closeReader();
         state.source = state.source === source.id ? null : source.id;
         state.channel = "all";
         state.search = "";
@@ -554,6 +564,10 @@
   const hideItem = async (id) => {
     const result = await setState(id, { hidden: true });
     if (result) {
+      api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
+        kind: "hide",
+        surface: "reader",
+      }).catch(() => {});
       state.items = state.items.filter((item) => item.id !== id);
       if (state.selected?.id === id) closeReader();
       renderList();
@@ -569,6 +583,7 @@
       state.selected = detail;
       state.openedAt = Date.now();
       renderReader(detail);
+      loadWhy(detail.id);
       const reader = $("feed-reader");
       if (reader) {
         reader.hidden = false;
@@ -591,6 +606,70 @@
       closeRail();
     } catch (error) {
       showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const renderWhy = (why) => {
+    const box = $("feed-reader-why-box");
+    if (!box) return;
+    box.replaceChildren();
+    if (!why) {
+      box.hidden = true;
+      const button = $("feed-reader-why");
+      if (button) button.hidden = true;
+      return;
+    }
+    const eyebrow = document.createElement("p");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = why.exploration ? "Why this? · Exploration" : "Why this?";
+    const reasons = document.createElement("div");
+    reasons.className = "feed-why-reasons";
+    (why.reasons || []).forEach((reason) => {
+      const chip = document.createElement("span");
+      chip.className = "feed-why-reason";
+      chip.textContent = reason;
+      reasons.append(chip);
+    });
+    const features = document.createElement("ul");
+    features.className = "feed-why-features";
+    (why.features || [])
+      .slice()
+      .sort((left, right) => Math.abs(right.contribution) - Math.abs(left.contribution))
+      .slice(0, 6)
+      .forEach((feature) => {
+        const row = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = feature.name;
+        const value = document.createElement("span");
+        value.className = feature.contribution >= 0 ? "feed-why-pos" : "feed-why-neg";
+        value.textContent = `${feature.contribution >= 0 ? "+" : ""}${Number(
+          feature.contribution
+        ).toFixed(3)}`;
+        row.append(name, value);
+        features.append(row);
+      });
+    box.append(eyebrow, reasons, features);
+    box.hidden = true;
+    const button = $("feed-reader-why");
+    if (button) {
+      button.hidden = false;
+      button.textContent = "Why this?";
+    }
+  };
+
+  const loadWhy = async (id) => {
+    if (!channelIsRanked()) {
+      renderWhy(null);
+      return;
+    }
+    try {
+      const why = await api(
+        "GET",
+        `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(state.channel)}`
+      );
+      if (state.selected?.id === id) renderWhy(why);
+    } catch {
+      if (state.selected?.id === id) renderWhy(null);
     }
   };
 
@@ -744,6 +823,7 @@
     if (app) app.dataset.reader = "closed";
     state.selected = null;
     state.activeIndex = -1;
+    renderWhy(null);
     renderList();
   };
 
@@ -1285,7 +1365,11 @@
     const name = $("feed-channel-name");
     if (name) name.value = channel?.name || "";
     const sort = $("feed-channel-sort");
-    if (sort) sort.value = channel?.sort === "top" ? "top" : "new";
+    if (sort) {
+      sort.value = ["new", "recommended", "top"].includes(channel?.sort)
+        ? channel.sort
+        : "new";
+    }
     const maxAge = $("feed-channel-max-age");
     if (maxAge) maxAge.value = channel?.filter?.max_age_hours ?? "";
     const enabled = $("feed-channel-enabled");
@@ -1421,7 +1505,11 @@
         const meta = document.createElement("p");
         meta.className = "feed-manage-channel-meta";
         const pieces = [
-          channel.sort === "top" ? "top" : "newest",
+          channel.sort === "top"
+            ? "top"
+            : channel.sort === "recommended"
+              ? "recommended"
+              : "newest",
           channel.enabled === false ? "paused" : "enabled",
           `${fmtNumber(channel.unread_count)} unread / ${fmtNumber(channel.total_count)} items`,
         ];
@@ -1622,6 +1710,29 @@
     });
     $("feed-reader-hide")?.addEventListener("click", () => {
       if (state.selected) hideItem(state.selected.id);
+    });
+    $("feed-reader-more")?.addEventListener("click", () => {
+      if (!state.selected) return;
+      api("POST", `/api/v1/items/${encodeURIComponent(state.selected.id)}/interactions`, {
+        kind: "more_like",
+        surface: "reader",
+      }).catch(() => {});
+      showToast("More like this");
+    });
+    $("feed-reader-less")?.addEventListener("click", () => {
+      if (!state.selected) return;
+      api("POST", `/api/v1/items/${encodeURIComponent(state.selected.id)}/interactions`, {
+        kind: "less_like",
+        surface: "reader",
+      }).catch(() => {});
+      showToast("Fewer like this");
+    });
+    $("feed-reader-why")?.addEventListener("click", () => {
+      const box = $("feed-reader-why-box");
+      if (!box) return;
+      box.hidden = !box.hidden;
+      const button = $("feed-reader-why");
+      if (button) button.textContent = box.hidden ? "Why this?" : "Hide why";
     });
 
     $("feed-menu-toggle")?.addEventListener("click", openRail);
