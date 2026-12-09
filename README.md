@@ -35,7 +35,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps actions at the item.** Right-click or long-press an item for save,
   hide, feedback, reader mode, ranking explanation, or the original page. The
   reader puts source and tags in a small collapsed footer so the body gets the
-  space.
+  space, and YouTube/Twitch items get a click-to-load player above the body.
 - **Separates views from organization.** Channels combine source membership
   with labels, tags, keywords, authors, domains, languages, media-only filters,
   and maximum age. Channels can define named **view filters** that appear as

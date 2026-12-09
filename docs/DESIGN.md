@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.14.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.16.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -995,6 +995,12 @@ items plus source, item, and saved counts.
 - **Reader mode** fetches the original page through the safe client, prefers
   `<article>`/`<main>`, strips page chrome, and sanitizes the result. It is not
   stored. The UI warns that the page host sees the request.
+- YouTube and Twitch items get a **click-to-load player** at the top of the
+  reader. The module declares `frame_origins` in `module.toml`; the daemon
+  adds those exact HTTPS origins to the module document CSP. No provider is
+  contacted until the user clicks, and the external link remains available.
+  Twitch embeds need a domain parent and are hidden when the module runs in an
+  opaque-origin or IP-host fallback.
 - The AI/About panel explains reader mode, remote images, backups, and the
   absence of telemetry.
 - A textual content warning is stored separately from the body and rendered

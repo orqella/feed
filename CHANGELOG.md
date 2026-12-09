@@ -2,6 +2,16 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.16.0
+
+- Add click-to-load **YouTube and Twitch players** in the reader. The module
+  declares `frame_origins` so the Orqella daemon can allow the exact embed
+  origins in the module CSP; iframes are created only after the user clicks,
+  and the external link stays available. Twitch live items embed the channel;
+  VODs embed the video with the current module host as `parent`.
+- Require Orqella core 0.15.0 or newer for embedded players. Older daemons
+  still show the items and external links but block the frames.
+
 ## 0.15.0
 
 - Add a generalized local **provider-connection store** and token cache for
