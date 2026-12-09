@@ -2,13 +2,26 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.17.0
+
+- Remove the click-to-load **YouTube and Twitch players** added in 0.16.0.
+  Video items again open the provider page, and the reader loads no third-party
+  frames or scripts. Provider connections and Twitch sources are unchanged.
+- Remove `frame_origins` from the module manifest. This returns Feed to the
+  same-origin module sandbox and restores the page in Orqella Android embedded
+  Tailscale mode. A per-module-origin proxy handshake for mobile is deferred;
+  see Orqella ADR 0008, "Mobile module-origin proxy handshake" (proposed,
+  unimplemented).
+- No database migration or user-visible data change.
+
 ## 0.16.0
 
 - Add click-to-load **YouTube and Twitch players** in the reader. The module
   declares `frame_origins` so the Orqella daemon can allow the exact embed
   origins in the module CSP; iframes are created only after the user clicks,
   and the external link stays available. Twitch live items embed the channel;
-  VODs embed the video with the current module host as `parent`.
+  VODs embed the video with the current module host as `parent`. Removed again
+  in 0.17.0; see the mobile handshake note there.
 - Require Orqella core 0.15.0 or newer for embedded players. Older daemons
   still show the items and external links but block the frames.
 

@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.16.0"
+version = "0.17.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -15,12 +15,6 @@ permissions = ["backend", "storage", "downloads", "mcp"]
 [ui]
 overview_width = 2
 overview_height = 3
-# Click-to-load video players. The daemon adds these to the module document's
-# CSP frame-src; without this they are blocked by the shell's module sandbox.
-frame_origins = [
-  "https://www.youtube-nocookie.com",
-  "https://player.twitch.tv",
-]
 
 [backend]
 kind = "sidecar"

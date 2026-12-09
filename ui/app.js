@@ -1978,154 +1978,6 @@
     host.append(details);
   };
 
-  const youtubeVideoId = (value) => {
-    const href = safeLink(value);
-    if (!href) return "";
-    let url;
-    try {
-      url = new URL(href);
-    } catch (_) {
-      return "";
-    }
-    const host = url.hostname.replace(/^www\./i, "").toLowerCase();
-    let candidate = "";
-    if (host === "youtu.be") {
-      candidate = url.pathname.split("/").filter(Boolean)[0] || "";
-    } else if (
-      host === "youtube.com" ||
-      host === "m.youtube.com" ||
-      host === "music.youtube.com"
-    ) {
-      if (url.pathname === "/watch") {
-        candidate = url.searchParams.get("v") || "";
-      } else {
-        const match = /^\/(?:shorts|embed|live|v)\/([^/?#]+)/.exec(url.pathname);
-        candidate = match ? match[1] : "";
-      }
-    }
-    return /^[A-Za-z0-9_-]{6,20}$/.test(candidate) ? candidate : "";
-  };
-
-  const twitchVideo = (item) => {
-    const href = safeLink(item.url);
-    if (!href) return null;
-    let url;
-    try {
-      url = new URL(href);
-    } catch (_) {
-      return null;
-    }
-    const host = url.hostname.replace(/^www\./i, "").toLowerCase();
-    if (host !== "twitch.tv" && host !== "m.twitch.tv") return null;
-    // Twitch requires a real parent domain; IP hosts are rejected by the
-    // player. Fall back to the external link in that case.
-    const parent = window.location.hostname;
-    if (!parent || /^[\d.]+$/.test(parent) || parent.includes(":")) return null;
-    const parts = url.pathname.split("/").filter(Boolean);
-    if (parts[0] === "videos" && parts[1]) {
-      return {
-        provider: "Twitch",
-        href,
-        url: `https://player.twitch.tv/?video=${encodeURIComponent(
-          parts[1]
-        )}&parent=${encodeURIComponent(parent)}&autoplay=false`,
-      };
-    }
-    const tags = (item.tags || []).map((tag) => String(tag).toLowerCase());
-    if (parts.length === 1 && (tags.includes("live") || tags.includes("twitch"))) {
-      return {
-        provider: "Twitch",
-        href,
-        url: `https://player.twitch.tv/?channel=${encodeURIComponent(
-          parts[0]
-        )}&parent=${encodeURIComponent(parent)}&autoplay=false`,
-      };
-    }
-    return null;
-  };
-
-  const itemVideo = (item) => {
-    if (!item) return null;
-    // Module iframes are opaque-origin unless they run on a per-module
-    // browser origin. Providers such as YouTube need a real origin for
-    // storage and scripts, so fall back to the external link in that case.
-    if (String(window.origin || "") === "null") return null;
-    const youtube = youtubeVideoId(item.url);
-    if (youtube) {
-      return {
-        provider: "YouTube",
-        href: safeLink(item.url),
-        url: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(
-          youtube
-        )}?rel=0`,
-      };
-    }
-    return twitchVideo(item);
-  };
-
-  const renderReaderVideo = (item) => {
-    const video = itemVideo(item);
-    if (!video) return null;
-    const box = document.createElement("div");
-    box.className = "feed-video";
-
-    const load = document.createElement("button");
-    load.type = "button";
-    load.className = "feed-video-load";
-    load.setAttribute("aria-label", `Load ${video.provider} player`);
-    const poster = state.meta?.features?.remote_images
-      ? mediaUrl(item.thumbnail, true)
-      : null;
-    if (poster) {
-      const image = document.createElement("img");
-      image.src = poster;
-      image.alt = "";
-      image.loading = "lazy";
-      load.append(image);
-    }
-    const scrim = document.createElement("span");
-    scrim.className = "feed-video-scrim";
-    scrim.setAttribute("aria-hidden", "true");
-    const play = document.createElement("span");
-    play.className = "feed-video-play";
-    play.setAttribute("aria-hidden", "true");
-    play.textContent = "▶";
-    const label = document.createElement("span");
-    label.className = "feed-video-label";
-    label.textContent = `Click to load the ${video.provider} player`;
-    load.append(scrim, play, label);
-
-    const foot = document.createElement("div");
-    foot.className = "feed-video-foot";
-    const note = document.createElement("span");
-    note.className = "small muted";
-    note.textContent = "The player loads only after you click.";
-    foot.append(note);
-    if (video.href) {
-      const external = document.createElement("a");
-      external.href = video.href;
-      external.target = "_blank";
-      external.rel = "noopener noreferrer nofollow";
-      external.textContent = `Open on ${video.provider}`;
-      foot.append(external);
-    }
-
-    load.addEventListener("click", () => {
-      const frame = document.createElement("iframe");
-      frame.className = "feed-video-frame";
-      frame.src = video.url;
-      frame.title = `${video.provider} player`;
-      frame.allow =
-        "accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen";
-      frame.referrerPolicy = "strict-origin-when-cross-origin";
-      box.replaceChildren(frame, foot);
-      frame.focus();
-    });
-
-    box.append(load, foot);
-    return box;
-  };
-
   const renderReaderMode = (article) => {
     const content = $("feed-reader-content");
     if (!content) return;
@@ -2156,8 +2008,6 @@
     note.textContent = `Reader mode fetched from ${article.host}. That site saw your IP; remote images still follow the module setting.${
       article.truncated ? " The page was truncated at the 2 MB reader limit." : ""
     }`;
-    const video = renderReaderVideo(state.selected || article);
-    if (video) content.prepend(video);
     wrapReaderWarning(content, state.selected?.content_warning);
     content.prepend(note);
     const mediaHost = $("feed-reader-media");
@@ -2235,8 +2085,6 @@
       content.append(pre);
     }
 
-    const video = renderReaderVideo(detail);
-    if (video) content.prepend(video);
     wrapReaderWarning(content, detail.content_warning);
 
     const mediaHost = $("feed-reader-media");
