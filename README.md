@@ -45,9 +45,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   everything, and saved items.
 - **Explains its ranking.** Freshness, engagement, channel fit, affinity, and
   seen/read penalties are broken down in **Why this?**. An optional local
-  logistic layer learns from saves, hides, more/less-like, and dwell. Read
-  state is tracked only as an internal ranking signal; there are no unread
-  counts or mailbox-style bulk actions.
+  logistic layer learns from saves, More like this, opening the original page,
+  less-like, and long dwell. Hides only control visibility and are not a
+  ranking signal. Read state is tracked only as an internal ranking signal;
+  there are no unread counts or mailbox-style bulk actions.
 - **Reads the article when asked.** Reader mode extracts the page through the
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
@@ -105,12 +106,16 @@ freshness, engagement, channel fit, source/kind/tag/author/domain affinity, and
 seen/read penalties. The first 100 positions are diversified with per-source,
 per-author, and per-domain caps plus exploration slots.
 
-A local logistic layer learns feature weights from saves, hides,
-more/less-like, and decisive dwell. It also keeps a decaying affinity snapshot
-from opens and dwell. Influence ramps up over the first 50 learned
-interactions, weights decay over 180 days, and **Sources → Reset learned
-ranking** clears the weights and interaction history. The model lives in the
-same SQLite file; there is no text model, embedding, or remote service.
+A local logistic layer learns feature weights from saves, More like this,
+opening the original page, less-like, and long dwell (20 seconds or more).
+Hiding an item only removes it from view; it does not train the ranker. The
+layer also keeps a decaying affinity snapshot from opens and long dwell.
+Explicit actions are deliberately stronger than passive reading signals, and
+external engagement is only a small quality prior. Influence ramps up over the
+first 50 learned interactions, weights decay over 180 days, and **Sources →
+Reset learned ranking** clears the weights and interaction history. The model
+lives in the same SQLite file; there is no text model, embedding, or remote
+service.
 
 ## Install
 

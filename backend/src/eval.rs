@@ -104,7 +104,7 @@ pub async fn run(pool: &SqlitePool, db_path: &Path) -> Result<EvalReport> {
 
     if items.len() < 4 || positives == 0 || negatives == 0 {
         report.note = Some(
-            "Not enough labeled items for a replay yet; save/unsave, hide/unhide, more/less, or dwell for at least a few items."
+            "Not enough labeled items for a replay yet; save/unsave, more/less, open original, or dwell for at least a few items."
                 .to_string(),
         );
         return Ok(report);
@@ -199,10 +199,11 @@ fn labeled_items(rows: Vec<EvalInteractionRow>) -> Vec<EvalItem> {
 
 fn interaction_label(row: &EvalInteractionRow) -> Option<f64> {
     match row.interaction_kind.as_str() {
-        "save" | "more_like" | "unhide" => Some(1.0),
-        "unsave" | "hide" | "less_like" => Some(0.0),
-        "dwell" if row.value >= 5_000.0 => Some(1.0),
-        "dwell" if row.value < 2_000.0 => Some(0.0),
+        // Explicit agency signals are the labels that matter.
+        "save" | "more_like" | "open_original" => Some(1.0),
+        "unsave" | "less_like" => Some(0.0),
+        // Long dwell is a weak positive used in training, not a binary label.
+        "dwell" if row.value >= 20_000.0 => Some(0.65),
         _ => None,
     }
 }
@@ -408,8 +409,14 @@ mod tests {
             created_at: "2026-12-08T00:00:00.000Z".to_string(),
         };
         assert_eq!(interaction_label(&row("save", 1.0)), Some(1.0));
+        assert_eq!(interaction_label(&row("more_like", 1.0)), Some(1.0));
+        assert_eq!(interaction_label(&row("open_original", 1.0)), Some(1.0));
+        assert_eq!(interaction_label(&row("unsave", 1.0)), Some(0.0));
+        assert_eq!(interaction_label(&row("less_like", 1.0)), Some(0.0));
+        assert_eq!(interaction_label(&row("hide", 1.0)), None);
+        assert_eq!(interaction_label(&row("unhide", 1.0)), None);
         assert_eq!(interaction_label(&row("open", 1.0)), None);
         assert_eq!(interaction_label(&row("dwell", 3_000.0)), None);
-        assert_eq!(interaction_label(&row("dwell", 1_000.0)), Some(0.0));
+        assert_eq!(interaction_label(&row("dwell", 30_000.0)), Some(0.65));
     }
 }

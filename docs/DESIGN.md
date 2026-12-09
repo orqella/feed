@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.19.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.20.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -698,26 +698,29 @@ research 3d, releases 7d, games 7d. These are priors, not hard rules.
 
 ```text
 base = 0.45 * freshness
-     + 0.20 * engagement
+     + 0.10 * engagement
      + 0.15 * channel_match
-     + 0.10 * (tag_affinity + author_affinity + domain_affinity) / 3
-     + 0.10 * (source_affinity + kind_affinity) / 2
+     + 0.15 * (tag_affinity + author_affinity + domain_affinity) / 3
+     + 0.15 * (source_affinity + kind_affinity) / 2
      - 0.15 * seen_penalty
      - 0.50 * read_penalty
 ```
 
-The implemented `rank.rs` uses this formula. Affinity is a `tanh` of
-interaction events (save/hide/more/less/open/dwell) with no model training yet;
-missing affinity is neutral. Values are normalized before weighting, and the
-formula is covered by unit tests.
+The implemented `rank.rs` uses this formula. Affinity is a `tanh` of local
+interaction events (save, more-like, open-original, less-like, open, long
+dwell). Hides are not included. Missing affinity is neutral. Values are
+normalized before weighting, and the formula is covered by unit tests.
 
 ### 8.5 Online learning
 
 The local logistic layer is implemented in `rank.rs` and `interest_weights`:
 
-- Positive: save, more-like, unhide, and dwell >= 5s.
-- Negative: unsave, hide, less-like, and dwell < 2s.
-- Neutral: open without dwell, mark-read, and impressions.
+- Strong positive: save, more-like, and open-original.
+- Negative: unsave and less-like.
+- Weak positive: dwell >= 20s (label 0.65 at 0.2x the explicit-action rate).
+- Neutral: reader open, dwell < 20s, hide/unhide, mark-read, and impressions.
+- Hides are a visibility control and never train the ranker or the affinity
+  snapshot.
 - The update is `w_f += learning_rate * (label - p) * x_f`, with a bias term,
   weights clamped to ±5, and a learning rate that decays as interactions
   accumulate.
@@ -781,8 +784,9 @@ the page without hiding content.
   using `FEED_DATA_DIR` (or `data/`) to find `feed.db`.
 - The UI exposes the learned-event count, blend, reset, and the "Why this?"
   feature contributions. There is no hidden model.
-- Never optimize for raw click-through alone; saves and dwell are stronger
-  signals, and the diversity caps are part of the objective.
+- Never optimize for raw click-through alone; saves, more-like, and
+  open-original are stronger than dwell, and the diversity caps are part of the
+  objective.
 
 ## 9. HTTP API
 
@@ -1090,8 +1094,9 @@ items plus source, item, and saved counts.
 - Hiding is a reversible per-item state, not a folder or deletion. A hidden
   item stays in `items`, keeps its read/saved state, is excluded from every
   channel/count, and is listed in **Sources → Hidden items** (latest 100) for
-  restore. The hide toast offers Undo for a few seconds. Hiding records a
-  negative interaction; restoring records `unhide`.
+  restore. The hide toast offers Undo for a few seconds. Hiding records an
+  interaction for the item's own visibility history, but the ranker and the
+  affinity snapshot ignore it. Restoring records `unhide` for the same reason.
 - A whole source can be hidden from its editor. Hidden sources leave the
   sidebar by default, but keep fetching. Their items are excluded from every
   channel, search, and count. **Show hidden sources, folders, channels, and

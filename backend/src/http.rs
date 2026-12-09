@@ -2279,6 +2279,7 @@ async fn record_interaction(
         "unhide",
         "more_like",
         "less_like",
+        "open_original",
         "mark_read",
         "mark_unread",
     ];

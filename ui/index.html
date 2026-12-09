@@ -203,8 +203,8 @@
             <p class="small muted">
               Hiding removes an item from every channel but does not delete it.
               Read and saved state stay. Use the brief Undo toast after hiding,
-              or restore it here. Hiding also teaches the ranker to show less
-              like it.
+              or restore it here. Hiding only removes an item from view; it
+              does not train the ranker.
             </p>
             <label class="feed-check feed-hidden-source-toggle">
               <input type="checkbox" id="feed-show-hidden-sources">
@@ -300,9 +300,11 @@
             <details class="feed-learn-help">
               <summary>What does the learned ranking use?</summary>
               <p class="small muted">
-                Strong signals: saves, hides, more/less-like, and dwell of 5 seconds
-                or more. A dwell under 2 seconds is a weak negative; opens also feed
-                a decaying source/kind/tag/author/domain affinity.
+                Strong signals: saves, More like this, and opening the original
+                page. Less like this and unsave count against. A long dwell of 20
+                seconds or more is a weak positive. Hides only control visibility;
+                they do not train the ranker. Opens also feed a decaying
+                source/kind/tag/author/domain affinity.
               </p>
               <p class="small muted">
                 Features: source, source kind, tags, author, domain, language, and

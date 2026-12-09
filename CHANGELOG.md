@@ -2,6 +2,23 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.20.0
+
+- Simplify the learning policy around user agency. **Save**, **More like
+  this**, and **Open original** are strong positives; **Less like this** and
+  **unsave** are negatives. A long dwell of 20 seconds or more is a weak
+  positive; short dwells and reader opens are neutral.
+- Stop training the ranker on **hide/unhide**. Hiding remains a visibility
+  control and does not affect affinity or learned weights.
+- Add the `open_original` interaction kind from the item menu and the reader's
+  **Open original page** button.
+- Reduce external engagement from 0.20 to 0.10 in the hand-tuned score and
+  raise local tag/author/domain and source/kind affinity to 0.15 each, so local
+  choices outweigh typical social engagement signals.
+- Update offline replay labels, the **Why this?** and About copy, README, and
+  design notes to match the new policy.
+- No database migration.
+
 ## 0.19.2
 
 - Add an **English-only** option to Steam sources. The Steam API has no

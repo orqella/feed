@@ -1332,8 +1332,8 @@ pub async fn affinity_events(pool: &SqlitePool) -> sqlx::Result<Vec<AffinityEven
          FROM interactions it
          JOIN items i ON i.id = it.item_id
          JOIN sources s ON s.id = i.source_id
-         WHERE it.kind IN ('save', 'unsave', 'hide', 'unhide', 'more_like', 'less_like',
-                           'open', 'dwell')
+         WHERE it.kind IN ('save', 'unsave', 'more_like', 'less_like',
+                           'open', 'open_original', 'dwell')
          ORDER BY it.created_at DESC
          LIMIT 20000",
     )
@@ -1470,8 +1470,8 @@ pub async fn eval_interactions(pool: &SqlitePool) -> sqlx::Result<Vec<EvalIntera
          FROM interactions it
          JOIN items i ON i.id = it.item_id
          JOIN sources s ON s.id = i.source_id
-         WHERE it.kind IN ('save', 'unsave', 'hide', 'unhide', 'more_like', 'less_like',
-                           'open', 'dwell', 'mark_read', 'mark_unread')
+         WHERE it.kind IN ('save', 'unsave', 'more_like', 'less_like',
+                           'open', 'open_original', 'dwell')
          ORDER BY it.created_at, it.id",
     )
     .fetch_all(pool)

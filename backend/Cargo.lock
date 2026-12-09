@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "feed-server"
-version = "0.19.2"
+version = "0.20.0"
 dependencies = [
  "ammonia",
  "anyhow",

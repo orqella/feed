@@ -2056,7 +2056,12 @@
       button.type = "button";
       button.className = "button feed-reader-open-original";
       button.textContent = "Open original page";
-      button.addEventListener("click", () => openExternalUrl(article.url));
+      button.addEventListener("click", () => {
+        if (state.selected?.id) {
+          recordInteraction(state.selected.id, "open_original", "reader");
+        }
+        openExternalUrl(article.url);
+      });
       content.append(button);
     } else {
       const body = document.createElement("p");
@@ -2140,7 +2145,10 @@
       button.type = "button";
       button.className = "button feed-reader-open-original";
       button.textContent = "Open original page";
-      button.addEventListener("click", () => openExternalUrl(detail.url));
+      button.addEventListener("click", () => {
+        recordInteraction(detail.id, "open_original", "reader");
+        openExternalUrl(detail.url);
+      });
       content.append(button);
     } else {
       const pre = document.createElement("p");
@@ -4949,6 +4957,7 @@
         showToast("No external URL for this item", "bad");
         return;
       }
+      if (item) recordInteraction(item.id, "open_original", "menu");
       openExternalUrl(href);
     });
     $("feed-item-menu")?.addEventListener("focusout", (event) => {

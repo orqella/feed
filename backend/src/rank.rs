@@ -83,16 +83,18 @@ impl AffinitySnapshot {
     }
 }
 
+/// Local interaction weights for the affinity snapshot. Explicit actions are
+/// deliberately much stronger than passive reading signals. Hides are a
+/// visibility control, not a preference signal, so they are ignored here.
 fn interaction_weight(event: &AffinityEvent) -> f64 {
     match event.interaction_kind.as_str() {
-        "save" => 3.0,
-        "unsave" => -1.0,
-        "hide" => -3.0,
-        "unhide" => 1.0,
-        "more_like" => 2.0,
-        "less_like" => -2.0,
-        "open" => 0.25,
-        "dwell" => (event.value / 30_000.0).clamp(0.0, 1.0),
+        "save" | "more_like" | "open_original" => 3.0,
+        "unsave" => -2.0,
+        "less_like" => -3.0,
+        "open" => 0.15,
+        // A long dwell is a weak positive. Short dwells are neutral; they are
+        // too easy to produce by opening an item and walking away.
+        "dwell" => ((event.value - 20_000.0).max(0.0) / 100_000.0).clamp(0.0, 0.35),
         _ => 0.0,
     }
 }
@@ -219,11 +221,13 @@ pub fn learning_signal(
 ) -> Option<(f64, f64)> {
     let base_rate = (0.05 / (1.0 + learned_events.max(0) as f64 * 0.01)).max(0.01);
     match interaction_kind {
-        "save" | "more_like" => Some((1.0, base_rate)),
-        "unsave" | "hide" | "less_like" => Some((0.0, base_rate)),
-        "unhide" => Some((1.0, base_rate * 0.5)),
-        "dwell" if value >= 5_000.0 => Some((1.0, base_rate * 0.8)),
-        "dwell" if value < 2_000.0 => Some((0.0, base_rate * 0.4)),
+        // Explicit agency signals train the model strongly.
+        "save" | "more_like" | "open_original" => Some((1.0, base_rate)),
+        "unsave" | "less_like" => Some((0.0, base_rate)),
+        // Reading for a while is a weak positive, not a proxy for a like.
+        "dwell" if value >= 20_000.0 => Some((0.65, base_rate * 0.2)),
+        // Hides are visibility controls. Short dwells and reader opens are
+        // intentionally neutral for learning.
         _ => None,
     }
 }
@@ -438,14 +442,16 @@ fn score(candidate: CandidateRow, context: &RankContext<'_>) -> ScoredItem {
 
     let base_contributions = vec![
         contribution("Freshness", freshness, 0.45),
-        contribution("Engagement", engagement, 0.20),
+        // External engagement stays a small quality prior. Local affinity and
+        // explicit actions carry more weight than a typical social feed.
+        contribution("Engagement", engagement, 0.10),
         contribution("Channel match", channel_match, 0.15),
         contribution(
             "Tag/author/domain affinity",
             tag_author_domain.clamp(-1.0, 1.0),
-            0.10,
+            0.15,
         ),
-        contribution("Source/kind affinity", source_kind.clamp(-1.0, 1.0), 0.10),
+        contribution("Source/kind affinity", source_kind.clamp(-1.0, 1.0), 0.15),
         contribution("Seen penalty", seen_penalty, -0.15),
         contribution("Read penalty", read_penalty, -0.50),
     ];
@@ -674,13 +680,64 @@ mod tests {
                 author: Some("bob".to_string()),
                 canonical_url: Some("https://example.com/b".to_string()),
                 tags_json: "[]".to_string(),
-                interaction_kind: "hide".to_string(),
+                interaction_kind: "less_like".to_string(),
                 value: 1.0,
             },
         ];
         let affinity = AffinitySnapshot::from_events(&events);
         assert!(affinity.source("one") > 0.0);
         assert!(affinity.source("two") < 0.0);
+    }
+
+    #[test]
+    fn explicit_signals_are_strong_and_hides_are_ignored() {
+        let event = |kind: &str, value: f64| AffinityEvent {
+            source_id: "one".to_string(),
+            kind: "hackernews".to_string(),
+            author: Some("alice".to_string()),
+            canonical_url: Some("https://example.com/a".to_string()),
+            tags_json: "[]".to_string(),
+            interaction_kind: kind.to_string(),
+            value,
+        };
+        assert_eq!(interaction_weight(&event("save", 1.0)), 3.0);
+        assert_eq!(interaction_weight(&event("more_like", 1.0)), 3.0);
+        assert_eq!(interaction_weight(&event("open_original", 1.0)), 3.0);
+        assert_eq!(interaction_weight(&event("hide", 1.0)), 0.0);
+        assert_eq!(interaction_weight(&event("unhide", 1.0)), 0.0);
+        assert_eq!(interaction_weight(&event("dwell", 10_000.0)), 0.0);
+        assert!(interaction_weight(&event("dwell", 60_000.0)) > 0.0);
+        assert!(interaction_weight(&event("dwell", 60_000.0)) < 0.5);
+    }
+
+    #[test]
+    fn local_affinity_can_outweigh_external_engagement() {
+        let events: Vec<_> = (0..5)
+            .map(|_| AffinityEvent {
+                source_id: "liked".to_string(),
+                kind: "hackernews".to_string(),
+                author: Some("alice".to_string()),
+                canonical_url: Some("https://example.com/a".to_string()),
+                tags_json: "[]".to_string(),
+                interaction_kind: "save".to_string(),
+                value: 1.0,
+            })
+            .collect();
+        let affinity = AffinitySnapshot::from_events(&events);
+        let now = Utc::now();
+        let ranked = rank(
+            vec![
+                candidate("liked", "liked", 0, 0.0),
+                candidate("engaged", "other", 0, 5_000.0),
+            ],
+            &RankContext {
+                affinity: &affinity,
+                learned: None,
+                now,
+                explicit_sources: false,
+            },
+        );
+        assert_eq!(ranked[0].candidate.id, "liked");
     }
 
     #[test]
@@ -776,8 +833,15 @@ mod tests {
     #[test]
     fn interaction_labels_are_conservative() {
         assert!(learning_signal("save", 1.0, 0).is_some());
+        assert!(learning_signal("more_like", 1.0, 0).is_some());
+        assert!(learning_signal("open_original", 1.0, 0).is_some());
         assert!(learning_signal("open", 1.0, 0).is_none());
+        assert!(learning_signal("hide", 1.0, 0).is_none());
+        assert!(learning_signal("unhide", 1.0, 0).is_none());
         assert!(learning_signal("dwell", 3_000.0, 0).is_none());
-        assert!(learning_signal("dwell", 8_000.0, 0).is_some());
+        assert!(learning_signal("dwell", 8_000.0, 0).is_none());
+        let (label, rate) = learning_signal("dwell", 30_000.0, 0).expect("long dwell");
+        assert_eq!(label, 0.65);
+        assert!(rate < learning_signal("save", 1.0, 0).unwrap().1);
     }
 }
