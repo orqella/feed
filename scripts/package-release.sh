@@ -30,7 +30,7 @@ cp "$binary" "dist/$artifact"
   fi
 )
 digest="$(awk '{print $1}' "dist/$artifact.sha256")"
-base="${RELEASE_BASE_URL:-https://github.com/orqella/orqella-feed/releases/download/v$version}"
+base="${RELEASE_BASE_URL:-https://github.com/orqella/feed/releases/download/v$version}"
 
 cat <<EOF
 Built dist/$artifact

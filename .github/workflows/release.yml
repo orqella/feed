@@ -22,7 +22,7 @@ jobs:
             platform: linux-aarch64
             artifact: feed-server-linux-aarch64
             binary: backend/target/release/feed-server
-          - os: macos-13
+          - os: macos-15-intel
             platform: macos-x86_64
             artifact: feed-server-macos-x86_64
             binary: backend/target/release/feed-server

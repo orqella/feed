@@ -19,7 +19,7 @@ artifact matrix.
 | --- | --- | --- |
 | linux-x86_64 | ubuntu-latest | `feed-server-linux-x86_64` |
 | linux-aarch64 | ubuntu-24.04-arm | `feed-server-linux-aarch64` |
-| macos-x86_64 | macos-13 | `feed-server-macos-x86_64` |
+| macos-x86_64 | macos-15-intel | `feed-server-macos-x86_64` |
 | macos-aarch64 | macos-14 | `feed-server-macos-aarch64` |
 | windows-x86_64 | windows-latest | `feed-server-windows-x86_64.exe` |
 
@@ -33,7 +33,7 @@ Add one artifact per platform to `module.toml`:
 ```toml
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/orqella-feed/releases/download/v0.14.0/feed-server-linux-x86_64"
+url = "https://github.com/orqella/feed/releases/download/v0.21.0/feed-server-linux-x86_64"
 sha256 = "..."
 ```
 

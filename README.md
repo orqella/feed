@@ -127,7 +127,7 @@ service.
 ## Install
 
 ```bash
-orqella module install https://github.com/orqella/orqella-feed
+orqella module install https://github.com/orqella/feed
 ```
 
 Open **Feed** from the Orqella app launcher. The module requests `backend`,
