@@ -2,6 +2,15 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.21.1
+
+- Put **Open original page** in the reader header for every item with a safe
+  URL, not only items with no loadable content. Using it records the strong
+  `open_original` signal.
+- Turn **Related** into a collapsed disclosure directly above **Source & tags**
+  so the article keeps the reader space by default.
+- No backend or database changes.
+
 ## 0.21.0
 
 - Add optional **local semantic embeddings** using a pinned

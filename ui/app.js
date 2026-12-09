@@ -1939,11 +1939,20 @@
     }
   };
 
+  const updateReaderOriginal = () => {
+    const button = $("feed-reader-open-original");
+    if (!button) return;
+    button.hidden = !safeLink(state.selected?.url);
+  };
+
   const clearRelated = () => {
     state.relatedToken += 1;
     const box = $("feed-reader-related");
     const list = $("feed-reader-related-list");
-    if (box) box.hidden = true;
+    if (box) {
+      box.hidden = true;
+      box.open = false;
+    }
     if (list) list.replaceChildren();
   };
 
@@ -1953,6 +1962,7 @@
     if (!box || !list) return;
     const token = ++state.relatedToken;
     box.hidden = true;
+    box.open = false;
     list.replaceChildren();
     try {
       const payload = await api(
@@ -2051,6 +2061,7 @@
     const content = $("feed-reader-content");
     if (!content) return;
     state.readerMode = true;
+    updateReaderOriginal();
     content.replaceChildren();
     if (article.content_html) {
       decorateReaderHtml(content, article.content_html, article.url);
@@ -2059,22 +2070,12 @@
       body.className = "feed-reader-placeholder";
       body.textContent = article.content_text;
       content.append(body);
-    } else if (safeLink(article.url)) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "button feed-reader-open-original";
-      button.textContent = "Open original page";
-      button.addEventListener("click", () => {
-        if (state.selected?.id) {
-          recordInteraction(state.selected.id, "open_original", "reader");
-        }
-        openExternalUrl(article.url);
-      });
-      content.append(button);
     } else {
       const body = document.createElement("p");
       body.className = "feed-reader-placeholder";
-      body.textContent = "No readable body was found.";
+      body.textContent = safeLink(article.url)
+        ? "No readable body was found. Use Open original page above."
+        : "No readable body was found.";
       content.append(body);
     }
     const note = document.createElement("p");
@@ -2110,6 +2111,7 @@
   const renderReader = (detail) => {
     const info = $("feed-reader-info");
     if (info) info.open = false;
+    updateReaderOriginal();
     setText("feed-reader-source", detail.source_name);
     setText("feed-reader-title", detail.title);
     const meta = [];
@@ -2148,20 +2150,12 @@
       pre.className = "feed-reader-placeholder";
       pre.textContent = detail.snippet;
       content.append(pre);
-    } else if (safeLink(detail.url)) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "button feed-reader-open-original";
-      button.textContent = "Open original page";
-      button.addEventListener("click", () => {
-        recordInteraction(detail.id, "open_original", "reader");
-        openExternalUrl(detail.url);
-      });
-      content.append(button);
     } else {
       const pre = document.createElement("p");
       pre.className = "feed-reader-placeholder";
-      pre.textContent = "No readable content was supplied by this source.";
+      pre.textContent = safeLink(detail.url)
+        ? "No readable content was supplied by this source. Use Open original page above."
+        : "No readable content was supplied by this source.";
       content.append(pre);
     }
 
@@ -4901,6 +4895,13 @@
     $("feed-load-more")?.addEventListener("click", () => loadItems({ append: true }));
     $("feed-reader-close")?.addEventListener("click", closeReader);
     $("feed-manage-close")?.addEventListener("click", closeReader);
+    $("feed-reader-open-original")?.addEventListener("click", () => {
+      const id = state.selected?.id;
+      const href = safeLink(state.selected?.url);
+      if (!id || !href) return;
+      recordInteraction(id, "open_original", "reader");
+      openExternalUrl(href);
+    });
     $("feed-reader")?.addEventListener("contextmenu", (event) => {
       if (!state.selected) return;
       if (event.target instanceof Element && event.target.closest("a")) return;

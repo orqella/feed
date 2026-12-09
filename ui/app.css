@@ -806,10 +806,6 @@ body.feed-resizing {
   padding: 20px 24px 48px;
 }
 
-.feed-reader-open-original {
-  margin-top: 4px;
-}
-
 .feed-reader-info {
   margin-top: 19px;
   padding-top: 11px;
@@ -2172,20 +2168,11 @@ body.feed-resizing {
 
 /* Related items */
 
-.feed-related {
-  margin-top: 22px;
-  padding-top: 13px;
-  border-top: 1px solid var(--line);
-}
-
-.feed-related .eyebrow {
-  margin: 0 0 6px;
-}
-
 .feed-related-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding-top: 9px;
 }
 
 .feed-related-row {

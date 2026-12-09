@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.21.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.21.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -991,9 +991,11 @@ items plus source, item, and saved counts.
 - Right-click or long-press a custom channel for **Configure…**. The
   empty-state action for a custom channel opens the same editor with the
   source picker focused, rather than the new-source form.
-- The reader header is title plus close. Source name, author/time/engagement
-  metadata, and tags sit in a collapsed **Source & tags** disclosure at the
-  bottom, keeping the body area primary.
+- The reader header is title, **Open original page**, and close. The action is
+  present for every item with a safe URL, not just items without loadable
+  content. Source name, author/time/engagement metadata, and tags sit in a
+  collapsed **Source & tags** disclosure at the bottom, keeping the body area
+  primary.
 - The Sources **+** button opens **New source / New folder**. The rail foot
   **Sources** button opens the **Sources and data** pane in the reader; the
   same pane holds source folders, connections, channels, hidden items, import,
@@ -1006,9 +1008,9 @@ items plus source, item, and saved counts.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader title is followed directly by the body. Source, author, published
   time, score/comments, and tags are available in a collapsed footer.
-- When semantic embeddings are ready, the reader shows a **Related** list
-  built from nearest neighbour vectors. It is hidden when embeddings are off
-  or no neighbours are available.
+- When semantic embeddings are ready, a collapsed **Related** disclosure sits
+  directly above **Source & tags** and opens into nearest-neighbour items. It
+  is hidden when embeddings are off or no neighbours are available.
 - More/less-like controls post interactions that feed the affinity snapshot
   and the online logistic update.
 - **Reader mode** fetches the original page through the safe client, prefers

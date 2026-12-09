@@ -121,6 +121,9 @@
             <button class="icon-button" type="button" id="feed-reader-close" aria-label="Close reader">×</button>
           </div>
           <h2 id="feed-reader-title">—</h2>
+          <div class="feed-reader-actions">
+            <button class="button ghost" type="button" id="feed-reader-open-original" hidden>Open original page</button>
+          </div>
         </header>
         <div class="feed-reader-content" id="feed-reader-content"></div>
         <div class="feed-reader-media" id="feed-reader-media" hidden></div>
@@ -128,10 +131,10 @@
           <p class="eyebrow">Also on</p>
           <div id="feed-reader-also-list"></div>
         </div>
-        <div class="feed-related" id="feed-reader-related" hidden>
-          <p class="eyebrow">Related</p>
+        <details class="feed-reader-info feed-related" id="feed-reader-related" hidden>
+          <summary>Related</summary>
           <div class="feed-related-list" id="feed-reader-related-list"></div>
-        </div>
+        </details>
         <details class="feed-reader-info" id="feed-reader-info">
           <summary>Source &amp; tags</summary>
           <div class="feed-reader-info-body">
