@@ -26,7 +26,7 @@ jobs:
             platform: macos-x86_64
             artifact: feed-server-macos-x86_64
             binary: backend/target/release/feed-server
-          - os: macos-14
+          - os: macos-15
             platform: macos-aarch64
             artifact: feed-server-macos-aarch64
             binary: backend/target/release/feed-server

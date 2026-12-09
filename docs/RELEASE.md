@@ -20,7 +20,7 @@ artifact matrix.
 | linux-x86_64 | ubuntu-latest | `feed-server-linux-x86_64` |
 | linux-aarch64 | ubuntu-24.04-arm | `feed-server-linux-aarch64` |
 | macos-x86_64 | macos-15-intel | `feed-server-macos-x86_64` |
-| macos-aarch64 | macos-14 | `feed-server-macos-aarch64` |
+| macos-aarch64 | macos-15 | `feed-server-macos-aarch64` |
 | windows-x86_64 | windows-latest | `feed-server-windows-x86_64.exe` |
 
 Run the workflow manually from the Actions tab (`gh workflow run release.yml`)
@@ -42,9 +42,15 @@ template only if the manifest has no released artifacts yet.
 
 ## Sign and publish
 
+Commit all release files first, then sign the committed tree:
+
 ```bash
-# Signs module.toml in place with this daemon's publisher key.
-orqella module sign .
+# Exports HEAD, signs it, and copies the signature back. Running `module sign`
+# in the working tree directly can include gitignored backend/bin/ output and
+# produce a signature that a clean clone cannot reproduce.
+./scripts/sign-release.sh
+git add ORQELLA_SIGNATURE.json
+git commit -m "Sign Feed 0.21.0"
 
 # Print the public key/fingerprint for trust instructions.
 orqella module key
