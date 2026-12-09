@@ -174,11 +174,11 @@ slice. Built-in channels are virtual:
 A channel is not a folder. The same item can appear in several channels, and
 read/saved state is global. A custom channel also has a hidden flag. Its
 `views_json` stores up to 12 named view filters. A view has a stable id/name,
-optional source-label requirements, and the same item-level rules as a channel
-(tags, keywords, authors, domains, languages, media, max age). Selecting a view
-merges those item rules into the channel filter and applies source-label
-constraints separately, so source membership and the base filter remain in
-force. The view does not change the channel sort. A hidden
+optional source-label and source-folder requirements, and the same item-level
+rules as a channel (tags, keywords, authors, domains, languages, media, max
+age). Selecting a view merges those item rules into the channel filter and
+applies source-label and folder constraints separately, so source membership
+and the base filter remain in force. The view does not change the channel sort. A hidden
 channel leaves the rail by default but keeps its rules, membership, and
 position; the visibility toggle reveals it marked `hidden`. Because a channel
 is a saved view rather than an item container, hiding one does not remove

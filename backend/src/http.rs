@@ -1111,11 +1111,8 @@ async fn validate_source_ids(
     Ok(out)
 }
 
-async fn validate_channel_folders(
-    state: &AppState,
-    filter: &ChannelFilter,
-) -> Result<(), ApiError> {
-    if filter.folder_ids.is_empty() {
+async fn validate_folder_ids(state: &AppState, folder_ids: &[String]) -> Result<(), ApiError> {
+    if folder_ids.is_empty() {
         return Ok(());
     }
     let existing: HashSet<String> = repo::list_folders(&state.pool)
@@ -1124,8 +1121,7 @@ async fn validate_channel_folders(
         .into_iter()
         .map(|folder| folder.id)
         .collect();
-    if let Some(missing) = filter
-        .folder_ids
+    if let Some(missing) = folder_ids
         .iter()
         .find(|folder_id| !existing.contains(*folder_id))
     {
@@ -1135,6 +1131,24 @@ async fn validate_channel_folders(
         ));
     }
     Ok(())
+}
+
+async fn validate_channel_folders(
+    state: &AppState,
+    filter: &ChannelFilter,
+) -> Result<(), ApiError> {
+    validate_folder_ids(state, &filter.folder_ids).await
+}
+
+async fn validate_channel_view_folders(
+    state: &AppState,
+    views: &[ChannelViewFilter],
+) -> Result<(), ApiError> {
+    let folder_ids = views
+        .iter()
+        .flat_map(|view| view.folder_ids.iter().cloned())
+        .collect::<Vec<_>>();
+    validate_folder_ids(state, &folder_ids).await
 }
 
 fn sanitize_channel_views(
@@ -1190,6 +1204,7 @@ async fn insert_channel(
     let sort = channel_sort(body.sort.as_deref())?;
     let source_ids = validate_source_ids(state, body.source_ids).await?;
     let views = sanitize_channel_views(body.views)?;
+    validate_channel_view_folders(state, &views).await?;
     filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let row = repo::create_channel(
         &state.pool,
@@ -1292,6 +1307,7 @@ async fn update_channel(
         Some(views) => sanitize_channel_views(views)?,
         None => existing.views(),
     };
+    validate_channel_view_folders(&state, &views).await?;
     let source_ids = match body.source_ids {
         Some(ids) => validate_source_ids(&state, ids).await?,
         None => repo::channel_source_ids(&state.pool, &id)
@@ -1514,6 +1530,7 @@ async fn resolve_channel_query(
     let mut channel_sources = Vec::new();
     let mut view_source_labels = Vec::new();
     let mut view_exclude_source_labels = Vec::new();
+    let mut view_folder_ids = Vec::new();
     let mut explicit_sources = false;
     let mut rankable = false;
     let mut count_key = None;
@@ -1538,6 +1555,7 @@ async fn resolve_channel_query(
             view.merge_into(&mut base_filter);
             view_source_labels = view.source_labels;
             view_exclude_source_labels = view.exclude_source_labels;
+            view_folder_ids = view.folder_ids;
         }
         filter = Some(base_filter);
         explicit_sources = !channel_sources.is_empty()
@@ -1589,6 +1607,7 @@ async fn resolve_channel_query(
             channel_sources,
             view_source_labels,
             view_exclude_source_labels,
+            view_folder_ids,
             include_hidden_sources,
         },
         ranked,
@@ -2633,6 +2652,7 @@ async fn mcp_catalog(
             "name": "Toggle label",
             "source_labels": ["Require any of these source labels"],
             "exclude_source_labels": ["Reject any of these source labels"],
+            "folder_ids": ["Require sources in these folders or their subfolders"],
             "include_tags": ["Require any listed tag"],
             "exclude_tags": ["Reject listed tags"],
             "include_keywords": ["Require any listed keyword"],

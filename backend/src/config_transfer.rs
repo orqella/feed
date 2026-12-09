@@ -56,6 +56,8 @@ pub struct ConfigChannel {
     pub filter: ChannelFilter,
     #[serde(default)]
     pub folder_paths: Vec<Vec<String>>,
+    #[serde(default)]
+    pub view_folder_paths: Vec<Vec<Vec<String>>>,
     #[serde(default = "default_sort")]
     pub sort: String,
     #[serde(default = "default_true")]
@@ -347,17 +349,29 @@ pub async fn build_export(
                 .filter_map(|id| source_key_map.get(id).cloned())
                 .collect()
         };
+        let mut views = channel.views();
+        let mut view_folder_paths = Vec::new();
+        for view in &mut views {
+            let folder_paths_for_view = view
+                .folder_ids
+                .iter()
+                .filter_map(|id| paths.get(id).cloned())
+                .collect::<Vec<_>>();
+            view_folder_paths.push(folder_paths_for_view);
+            view.folder_ids.clear();
+        }
         export_channels.push(ConfigChannel {
             key: format!("channel-{}", index + 1),
             name: channel.name.clone(),
             filter,
             folder_paths,
+            view_folder_paths,
             sort: channel.sort.clone(),
             enabled: channel.enabled(),
             hidden: channel.hidden(),
             all_sources,
             source_keys,
-            views: channel.views(),
+            views,
         });
     }
 
@@ -721,7 +735,7 @@ pub async fn import(
         let mut views = Vec::new();
         let mut view_ids = std::collections::HashSet::new();
         let mut view_error = None;
-        for view in &channel.views {
+        for (index, view) in channel.views.iter().enumerate() {
             let mut view = match view.clone().sanitize() {
                 Ok(view) => view,
                 Err(error) => {
@@ -729,6 +743,32 @@ pub async fn import(
                     break;
                 }
             };
+            if let Some(folder_paths) = channel.view_folder_paths.get(index) {
+                let mut folder_ids = Vec::new();
+                let mut folder_error = None;
+                for path in folder_paths {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    match ensure_folder_path(pool, path).await {
+                        Ok(id) => folder_ids.push(id),
+                        Err(error) => {
+                            folder_error = Some(format!(
+                                "{}: could not create view folder: {error}",
+                                channel.name
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if let Some(error) = folder_error {
+                    view_error = Some(error);
+                    break;
+                }
+                folder_ids.sort();
+                folder_ids.dedup();
+                view.folder_ids = folder_ids;
+            }
             if view.id.trim().is_empty() || !view_ids.insert(view.id.clone()) {
                 view.id = repo::new_id();
                 view_ids.insert(view.id.clone());
@@ -861,6 +901,7 @@ mod tests {
                     name: "Clips".to_string(),
                     source_labels: vec!["vtuber-clips".to_string()],
                     exclude_source_labels: vec!["news".to_string()],
+                    folder_ids: vec![folder.id.clone()],
                     include_tags: vec!["clip".to_string()],
                     exclude_tags: vec!["nsfw".to_string()],
                     include_keywords: vec!["highlight".to_string()],
@@ -888,6 +929,11 @@ mod tests {
         assert!(!file.channels[0].all_sources);
         assert_eq!(file.channels[0].views.len(), 1);
         assert_eq!(file.channels[0].views[0].name, "Clips");
+        assert!(file.channels[0].views[0].folder_ids.is_empty());
+        assert_eq!(
+            file.channels[0].view_folder_paths,
+            vec![vec![vec!["Config".to_string()]]]
+        );
         assert!(file.channels[0].filter.folder_ids.is_empty());
         assert_eq!(
             file.channels[0].folder_paths,
@@ -925,7 +971,7 @@ mod tests {
         );
         let filter = imported.filter();
         assert_eq!(filter.labels, vec!["systems"]);
-        assert_eq!(filter.folder_ids, vec![folder.id]);
+        assert_eq!(filter.folder_ids, vec![folder.id.clone()]);
         assert!(filter.explicit_sources);
         assert_eq!(filter.include_tags, vec!["rust"]);
         assert_eq!(filter.exclude_tags, vec!["crypto"]);
@@ -946,6 +992,7 @@ mod tests {
         assert_eq!(view.name, "Clips");
         assert_eq!(view.source_labels, vec!["vtuber-clips"]);
         assert_eq!(view.exclude_source_labels, vec!["news"]);
+        assert_eq!(view.folder_ids, vec![folder.id]);
         assert_eq!(view.include_tags, vec!["clip"]);
         assert_eq!(view.exclude_tags, vec!["nsfw"]);
         assert_eq!(view.include_keywords, vec!["highlight"]);

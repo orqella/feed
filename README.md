@@ -36,11 +36,12 @@ person, and never asks for an account or sends behavioral data anywhere.
   hide, feedback, reader mode, or the original page. The reader puts source and
   tags in a small collapsed footer so the body gets the space.
 - **Separates views from organization.** Channels combine source membership
-  with labels, tags, keywords, authors, domains, languages, media-only filters,
-  and maximum age. Channels can define named **view filters** that appear as
-  toggle chips, so one channel can cover All, Clips, Music, News, Indie, or any
-  other slice without duplicating channels. Nested source folders keep the rail
-  navigable without changing item membership. Built-ins cover a ranked feed, the last 24 hours,
+  with labels, source folders and their subfolders, tags, keywords, authors,
+  domains, languages, media-only filters, and maximum age. Channels can define
+  named **view filters** that appear as toggle chips, so one channel can cover
+  All, Clips, Music, News, Indie, or any other slice without duplicating
+  channels. Nested source folders keep the rail navigable without changing
+  item membership. Built-ins cover a ranked feed, the last 24 hours,
   everything, and saved items.
 - **Ranks locally, not by engagement.** Freshness, channel fit, local affinity,
   and optional semantic similarity form the score. Saves, More like this, and

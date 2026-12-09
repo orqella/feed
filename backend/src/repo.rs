@@ -1020,6 +1020,9 @@ pub struct ItemQuery {
     /// ANDed with the base channel filter instead of joining its OR list.
     pub view_source_labels: Vec<String>,
     pub view_exclude_source_labels: Vec<String>,
+    /// Optional source folder ids required by a channel view filter. Also
+    /// ANDed with the base channel filter, including descendant folders.
+    pub view_folder_ids: Vec<String>,
     /// Include items from sources marked hidden. Used by the UI's
     /// "Show hidden sources" override.
     pub include_hidden_sources: bool,
@@ -1815,6 +1818,31 @@ fn domain_patterns(domain: &str) -> Vec<String> {
     patterns
 }
 
+fn push_folder_subtree_filter(
+    builder: &mut QueryBuilder<Sqlite>,
+    column: &str,
+    folder_ids: &[String],
+) {
+    let folder_ids = serde_json::to_string(folder_ids).unwrap_or_else(|_| "[]".into());
+    builder.push(" AND ");
+    builder.push(column);
+    builder.push(
+        " IN (
+           WITH RECURSIVE selected_folder(id) AS (
+             SELECT value FROM json_each(",
+    );
+    builder.push_bind(folder_ids);
+    builder.push(
+        ")
+             UNION
+             SELECT f.id FROM folders f
+             JOIN selected_folder parent ON f.parent_id = parent.id
+           )
+           SELECT id FROM selected_folder
+         )",
+    );
+}
+
 fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilter) {
     if !filter.labels.is_empty() {
         builder.push(
@@ -1825,22 +1853,7 @@ fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilt
         builder.push(")");
     }
     if !filter.folder_ids.is_empty() {
-        let folder_ids = serde_json::to_string(&filter.folder_ids).unwrap_or_else(|_| "[]".into());
-        builder.push(
-            " AND s.folder_id IN (
-               WITH RECURSIVE selected_folder(id) AS (
-                 SELECT value FROM json_each(",
-        );
-        builder.push_bind(folder_ids);
-        builder.push(
-            ")
-                 UNION
-                 SELECT f.id FROM folders f
-                 JOIN selected_folder parent ON f.parent_id = parent.id
-               )
-               SELECT id FROM selected_folder
-             )",
-        );
+        push_folder_subtree_filter(builder, "s.folder_id", &filter.folder_ids);
     }
     if !filter.include_tags.is_empty() {
         builder.push(
@@ -1979,6 +1992,9 @@ fn apply_filters(
         );
         push_string_values(builder, &query.view_exclude_source_labels, true);
         builder.push(")");
+    }
+    if !query.view_folder_ids.is_empty() {
+        push_folder_subtree_filter(builder, "s.folder_id", &query.view_folder_ids);
     }
     builder.push(" AND st.hidden_at IS NULL");
 
@@ -3598,7 +3614,7 @@ mod tests {
         titles.sort();
         assert_eq!(titles, vec!["Child item", "Root item"]);
 
-        let titles = query(vec![child.id])
+        let titles = query(vec![child.id.clone()])
             .await
             .items
             .into_iter()
@@ -3606,8 +3622,29 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(titles, vec!["Child item"]);
 
-        let page = query(vec![root.id, outside.id]).await;
+        let page = query(vec![root.id.clone(), outside.id]).await;
         assert_eq!(page.items.len(), 3);
+
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                filter: Some(ChannelFilter {
+                    folder_ids: vec![root.id],
+                    ..ChannelFilter::default()
+                }),
+                view_folder_ids: vec![child.id],
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "Child item");
     }
 
     #[tokio::test]

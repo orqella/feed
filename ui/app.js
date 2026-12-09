@@ -3456,6 +3456,41 @@
     return wrapper;
   };
 
+  const viewFolderPicker = (selected = []) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "field";
+    const title = document.createElement("span");
+    title.textContent = "Require source folders (includes subfolders)";
+    const list = document.createElement("div");
+    list.className = "feed-check-list";
+    const rows = folderOptionRows();
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No folders yet.";
+      list.replaceChildren(empty);
+    } else {
+      const chosen = new Set(selected || []);
+      list.replaceChildren(
+        ...rows.map((folder) => {
+          const label = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.dataset.viewFolder = "true";
+          input.value = folder.id;
+          input.checked = chosen.has(folder.id);
+          const name = document.createElement("span");
+          name.textContent = folder.label;
+          name.title = folderPath(folder.id) || folder.name;
+          label.append(input, name);
+          return label;
+        })
+      );
+    }
+    wrapper.append(title, list);
+    return wrapper;
+  };
+
   const addChannelViewRow = (view = {}) => {
     const container = $("feed-channel-views-editor");
     if (!container) return null;
@@ -3552,7 +3587,7 @@
     const mediaLabel = document.createElement("span");
     mediaLabel.textContent = "Only items with media";
     media.append(mediaInput, mediaLabel);
-    details.append(summary, grid, media);
+    details.append(summary, viewFolderPicker(view.folder_ids), grid, media);
     row.append(head, details);
     container.append(row);
     return row;
@@ -3588,6 +3623,9 @@
           exclude_source_labels: splitViewValues(
             text("exclude_source_labels")
           ),
+          folder_ids: [
+            ...row.querySelectorAll("[data-view-folder]:checked"),
+          ].map((input) => input.value),
           include_tags: splitViewValues(text("include_tags")),
           exclude_tags: splitViewValues(text("exclude_tags")),
           include_keywords: splitViewValues(text("include_keywords")),

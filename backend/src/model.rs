@@ -262,6 +262,10 @@ pub struct ChannelViewFilter {
     pub source_labels: Vec<String>,
     #[serde(default)]
     pub exclude_source_labels: Vec<String>,
+    /// Source folder ids required by this view. Like the base channel folder
+    /// rule, selecting a folder includes its descendants.
+    #[serde(default)]
+    pub folder_ids: Vec<String>,
     #[serde(default)]
     pub include_tags: Vec<String>,
     #[serde(default)]
@@ -294,6 +298,7 @@ impl ChannelViewFilter {
         }
         self.source_labels = clean_channel_list(self.source_labels, 12, 80, true);
         self.exclude_source_labels = clean_channel_list(self.exclude_source_labels, 12, 80, true);
+        self.folder_ids = clean_channel_list(self.folder_ids, 24, 80, false);
         self.include_tags = clean_channel_list(self.include_tags, 24, 80, false);
         self.exclude_tags = clean_channel_list(self.exclude_tags, 24, 80, false);
         self.include_keywords = clean_channel_list(self.include_keywords, 16, 80, false);
@@ -312,8 +317,8 @@ impl ChannelViewFilter {
     }
 
     /// Add this preset's item-level rules to a channel filter. Source-label
-    /// constraints are applied separately so they remain ANDed with the base
-    /// channel labels rather than joining their OR list.
+    /// and source-folder constraints are applied separately so they remain
+    /// ANDed with the base channel rules rather than joining an OR list.
     pub fn merge_into(&self, base: &mut ChannelFilter) {
         base.include_tags.extend(self.include_tags.iter().cloned());
         base.exclude_tags.extend(self.exclude_tags.iter().cloned());

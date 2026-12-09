@@ -7,6 +7,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 - Add a **Source folders** rule to channel filters. A channel can match one or
   more source folders and automatically includes their subfolders. Folder
   rules are combined with labels and the existing item-level rules.
+- Channel **view filters** can use the same folder rule, so one channel can
+  switch between two folder branches without duplicating the channel.
 - Config export/import preserves channel folder rules as folder paths so they
   survive a move between installs.
 
