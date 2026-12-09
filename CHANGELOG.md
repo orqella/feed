@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.22.1
+
+- Add a Mastodon **Author** source mode. Feed resolves an account handle,
+  `user@instance`, or profile URL, then follows that account's public posts
+  with replies and boosts excluded. Fixes following a single account, which
+  the Mastodon adapter previously could not express.
+
 ## 0.22.0
 
 - Add **Ask AI to add sources or channels** to the Sources and data pane. It

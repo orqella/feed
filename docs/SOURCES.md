@@ -253,6 +253,9 @@ without auth; `searchPosts` returned `403`.
 - `GET /api/v1/timelines/tag/{hashtag}?limit=40` — hashtag timeline; supports
   `any[]`, `all[]`, `none[]`, `local`, `remote`.
 - `GET /api/v1/trends/statuses?limit=20` — trending statuses.
+- `GET /api/v1/accounts/lookup?acct={acct}` — resolve an author handle.
+- `GET /api/v1/accounts/{id}/statuses?limit=40&exclude_replies=true&exclude_reblogs=true`
+  — one author's public posts.
 - `GET /api/v1/trends/tags`, `GET /api/v1/trends/links` — discovery.
 - `GET /api/v1/instance` — capabilities, including
   `configuration.timelines_access` and `api_versions`.
@@ -292,6 +295,10 @@ https://docs.joinmastodon.org/entities/Instance/
 **Verified 2026-12-07:** the tag and trends endpoints worked anonymously on
 `mastodon.social`; the public timeline returned `422` and was mapped to an
 actionable auth/instance error. Not every instance behaves the same way.
+
+**Verified 2026-12-09:** `accounts/lookup` and an account's public statuses
+worked anonymously on `mastodon.social` for `@louistrations`. The author mode
+uses the account id from lookup and excludes replies and boosts.
 
 ## 6. Lemmy
 

@@ -95,7 +95,7 @@ Examples:
 | `rss` | one feed URL (RSS, Atom, or JSON Feed) |
 | `json` | one public JSON endpoint plus a declarative field mapping |
 | `bluesky` | a custom feed AT-URI, or one author's feed |
-| `mastodon` | an instance plus a hashtag, public timeline, or trends |
+| `mastodon` | an instance plus a hashtag, public timeline, trends, or one author |
 | `lemmy` | an instance plus a community (or an instance-wide listing) |
 | `piefed` | a PieFed instance plus a community/topic/feed |
 | `steam` | one app ID and optional detected-language filter |

@@ -290,14 +290,14 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         SourceKindMeta {
             kind: "mastodon",
             label: "Mastodon",
-            description: "A hashtag, public timeline, or trending statuses on one instance.",
+            description: "A hashtag, public timeline, trending statuses, or one author on a Mastodon instance.",
             auth: "none",
             available: true,
             supports_backfill: true,
             phase: 2,
             default_interval_seconds: 900,
             min_interval_seconds: 300,
-            docs: "https://docs.joinmastodon.org/methods/timelines/",
+            docs: "https://docs.joinmastodon.org/methods/accounts/#statuses",
             fields: vec![
                 with_placeholder(text("instance", "Instance", true), "mastodon.social"),
                 select(
@@ -306,11 +306,16 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                     "tag",
                     &[
                         ("tag", "Hashtag"),
+                        ("author", "Author"),
                         ("public", "Public timeline"),
                         ("trends", "Trending statuses"),
                     ],
                 ),
                 with_placeholder(text("tag", "Hashtag", false), "rust"),
+                with_help(
+                    with_placeholder(text("author", "Author", false), "@louistrations"),
+                    "Account handle, user@instance, or profile URL. Replies and boosts are excluded.",
+                ),
                 boolean("local", "Local only", true),
             ],
         },

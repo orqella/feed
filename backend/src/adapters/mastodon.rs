@@ -8,6 +8,7 @@ use super::{
     normalize_instance, optional_bool, optional_text,
 };
 use crate::{
+    http_client::HttpError,
     model::{Media, NormalizedItem},
     normalize::html_to_text,
 };
@@ -56,6 +57,11 @@ struct Account {
 }
 
 #[derive(Debug, Deserialize)]
+struct AccountLookup {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct Tag {
     name: String,
 }
@@ -92,15 +98,22 @@ impl Adapter for MastodonAdapter {
             .and_then(Value::as_str)
             .unwrap_or("tag")
             .to_string();
-        if !matches!(mode.as_str(), "tag" | "public" | "trends") {
+        if !matches!(mode.as_str(), "tag" | "public" | "trends" | "author") {
             return Err(AdapterError::InvalidConfig(
-                "mastodon mode must be tag, public, or trends".to_string(),
+                "mastodon mode must be tag, public, trends, or author".to_string(),
             ));
         }
         let tag = optional_text(config, "tag");
         if mode == "tag" && tag.is_none() {
             return Err(AdapterError::InvalidConfig(
                 "a hashtag is required for a Mastodon tag feed".to_string(),
+            ));
+        }
+        let author =
+            optional_text(config, "author").map(|value| normalize_author(&instance, &value));
+        if mode == "author" && author.is_none() {
+            return Err(AdapterError::InvalidConfig(
+                "an account is required for a Mastodon author feed".to_string(),
             ));
         }
         if let Some(tag) = tag.as_deref()
@@ -111,8 +124,9 @@ impl Adapter for MastodonAdapter {
             ));
         }
         let local = optional_bool(config, "local", true);
-        let name = match (mode.as_str(), tag.as_deref()) {
-            ("tag", Some(tag)) => format!("Mastodon · #{tag} @ {host}"),
+        let name = match (mode.as_str(), tag.as_deref(), author.as_deref()) {
+            ("tag", Some(tag), _) => format!("Mastodon · #{tag} @ {host}"),
+            ("author", _, Some(author)) => format!("Mastodon · @{author} @ {host}"),
             _ => format!("Mastodon · {mode} @ {host}"),
         };
         let mut normalized = config.clone();
@@ -122,6 +136,9 @@ impl Adapter for MastodonAdapter {
             object.insert("local".to_string(), Value::Bool(local));
             if let Some(tag) = tag {
                 object.insert("tag".to_string(), Value::String(tag));
+            }
+            if let Some(author) = author {
+                object.insert("author".to_string(), Value::String(author));
             }
         }
         Ok(ValidatedConfig {
@@ -145,6 +162,34 @@ impl Adapter for MastodonAdapter {
             .unwrap_or("tag");
         let local = optional_bool(ctx.config, "local", true);
         let tag = optional_text(ctx.config, "tag");
+        let author = optional_text(ctx.config, "author");
+
+        let author_id = if mode == "author" {
+            let author = author
+                .ok_or_else(|| AdapterError::InvalidConfig("an account is required".to_string()))?;
+            let acct = normalize_author(instance, &author);
+            let encoded = url::form_urlencoded::byte_serialize(acct.as_bytes()).collect::<String>();
+            let lookup_url = format!("{instance}/api/v1/accounts/lookup?acct={encoded}");
+            let (lookup, _) = ctx
+                .client
+                .get_json::<AccountLookup>(&lookup_url, &[])
+                .await
+                .map_err(|error| match error {
+                    HttpError::Status { status: 404, .. } => {
+                        AdapterError::InvalidConfig("Mastodon account not found".to_string())
+                    }
+                    HttpError::Status {
+                        status: 401 | 403, ..
+                    } => AdapterError::Auth(
+                        "this Mastodon instance requires authentication to look up accounts"
+                            .to_string(),
+                    ),
+                    other => AdapterError::from(other),
+                })?;
+            Some(lookup.id)
+        } else {
+            None
+        };
 
         let mut url = match mode {
             "tag" => {
@@ -156,6 +201,13 @@ impl Adapter for MastodonAdapter {
             }
             "trends" => url::Url::parse(&format!("{instance}/api/v1/trends/statuses"))
                 .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?,
+            "author" => {
+                let id = author_id.ok_or_else(|| {
+                    AdapterError::InvalidConfig("Mastodon account was not resolved".to_string())
+                })?;
+                url::Url::parse(&format!("{instance}/api/v1/accounts/{id}/statuses"))
+                    .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?
+            }
             _ => url::Url::parse(&format!("{instance}/api/v1/timelines/public"))
                 .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?,
         };
@@ -165,7 +217,12 @@ impl Adapter for MastodonAdapter {
                 pairs.append_pair("limit", "20");
             } else {
                 pairs.append_pair("limit", "40");
-                pairs.append_pair("local", if local { "true" } else { "false" });
+                if mode != "author" {
+                    pairs.append_pair("local", if local { "true" } else { "false" });
+                } else {
+                    pairs.append_pair("exclude_replies", "true");
+                    pairs.append_pair("exclude_reblogs", "true");
+                }
             }
             if ctx.mode == FetchMode::Backfill {
                 let max_id = ctx
@@ -247,6 +304,34 @@ impl Adapter for MastodonAdapter {
     fn supports_backfill(&self) -> bool {
         true
     }
+}
+
+fn normalize_author(instance: &str, raw: &str) -> String {
+    let raw = raw.trim();
+    let instance_host = url::Url::parse(instance)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()));
+    if let Ok(url) = url::Url::parse(raw)
+        && let Some(host) = url.host_str()
+        && let Some(user) = url
+            .path_segments()
+            .and_then(|mut segments| segments.rfind(|part| !part.is_empty()))
+    {
+        let user = user.trim_start_matches('@');
+        if !user.is_empty() {
+            if instance_host.as_deref() == Some(&host.to_ascii_lowercase()) {
+                return user.to_string();
+            }
+            return format!("{user}@{host}");
+        }
+    }
+    if let Some((host, user)) = raw.split_once("/@") {
+        let user = user.trim_matches('/');
+        if !user.is_empty() {
+            return format!("{user}@{host}");
+        }
+    }
+    raw.trim_start_matches('@').to_string()
 }
 
 fn map_status(status: Status, host: &str) -> Option<NormalizedItem> {
@@ -344,6 +429,58 @@ mod tests {
             map_status(statuses.into_iter().next().unwrap(), "example.social").expect("status");
         assert_eq!(item.content_warning.as_deref(), Some("Spoilers"));
         assert_eq!(item.content_html.as_deref(), Some("<p>Body</p>"));
+    }
+
+    #[test]
+    fn normalizes_author_handles_and_urls() {
+        assert_eq!(
+            normalize_author("https://mastodon.social", "@louistrations"),
+            "louistrations"
+        );
+        assert_eq!(
+            normalize_author("https://mastodon.social", "louistrations"),
+            "louistrations"
+        );
+        assert_eq!(
+            normalize_author(
+                "https://mastodon.social",
+                "https://mastodon.social/@louistrations"
+            ),
+            "louistrations"
+        );
+        assert_eq!(
+            normalize_author("https://mastodon.social", "mastodon.social/@louistrations"),
+            "louistrations@mastodon.social"
+        );
+        assert_eq!(
+            normalize_author("https://mastodon.social", "louistrations@example.social"),
+            "louistrations@example.social"
+        );
+    }
+
+    #[test]
+    fn validates_author_mode() {
+        let adapter = MastodonAdapter;
+        let validated = adapter
+            .validate(&serde_json::json!({
+                "instance": "https://mastodon.social",
+                "mode": "author",
+                "author": "@louistrations"
+            }))
+            .expect("author config");
+        assert_eq!(validated.config["author"], "louistrations");
+        assert_eq!(
+            validated.name.as_deref(),
+            Some("Mastodon · @louistrations @ mastodon.social")
+        );
+        assert!(
+            adapter
+                .validate(&serde_json::json!({
+                    "instance": "https://mastodon.social",
+                    "mode": "author"
+                }))
+                .is_err()
+        );
     }
 
     #[test]
