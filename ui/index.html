@@ -338,6 +338,17 @@
             <select id="feed-source-kind" required></select>
           </label>
           <div id="feed-source-presets" class="feed-presets" hidden></div>
+          <div class="feed-form-checks">
+            <label class="feed-check">
+              <input type="checkbox" id="feed-source-enabled" checked>
+              <span>Refresh automatically</span>
+            </label>
+            <label class="feed-check">
+              <input type="checkbox" id="feed-source-hidden">
+              <span>Hidden source</span>
+            </label>
+          </div>
+          <p class="small muted feed-form-note">Uncheck automatic refresh to add the source paused. Manual refresh still works.</p>
           <div id="feed-source-fields" class="feed-form-fields"></div>
           <div class="feed-form-grid">
             <label class="field">
@@ -356,14 +367,6 @@
           <label class="field">
             <span>Folder</span>
             <select id="feed-source-folder"></select>
-          </label>
-          <label class="feed-check">
-            <input type="checkbox" id="feed-source-enabled" checked>
-            <span>Enabled</span>
-          </label>
-          <label class="feed-check">
-            <input type="checkbox" id="feed-source-hidden">
-            <span>Hidden source</span>
           </label>
           <p class="small muted" id="feed-source-help"></p>
           <p class="small feed-form-status" id="feed-source-status" role="status"></p>
