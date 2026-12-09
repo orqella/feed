@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.21.1"
+version = "0.22.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -10,7 +10,7 @@ overview_default = true
 page_default = true
 icon = "ui/icon.svg"
 node_scope = "hub"
-permissions = ["backend", "storage", "downloads", "mcp"]
+permissions = ["backend", "storage", "downloads", "mcp", "agent"]
 
 [ui]
 overview_width = 2

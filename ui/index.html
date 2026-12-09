@@ -161,6 +161,20 @@
           </div>
         </header>
 
+        <section class="feed-manage-section feed-ai-section">
+          <div class="feed-manage-section-head">
+            <p class="eyebrow">Ask AI to add sources or channels</p>
+            <span class="feed-manage-summary-note">AGENT</span>
+          </div>
+          <p class="small muted">Describe what you want in plain language. Orqella's configured agent uses Feed's MCP tools to inspect this install and create or update sources, channels, and folders. Approve the Agent permission in Settings → Modules → Feed before the first run.</p>
+          <textarea class="feed-ai-prompt" id="feed-ai-prompt" rows="4" placeholder="Add Ars Technica and LWN as RSS sources in Tech, then create a Long Reads channel for both."></textarea>
+          <div class="row spread feed-ai-actions">
+            <button class="button" type="button" id="feed-ai-run">Ask AI</button>
+            <span class="small feed-form-status" id="feed-ai-status" role="status"></span>
+          </div>
+          <pre class="feed-ai-log mono small" id="feed-ai-log" hidden></pre>
+        </section>
+
         <section class="feed-manage-section feed-manage-sources-section">
           <div class="feed-manage-section-head">
             <p class="eyebrow">Sources and folders</p>

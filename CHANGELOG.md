@@ -2,6 +2,19 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.22.0
+
+- Add **Ask AI to add sources or channels** to the Sources and data pane. It
+  starts Orqella's default configured agent with the user's request plus a
+  compact Feed context and instructions to call `module_feed_state` and
+  `module_feed_catalog` before using the mutating MCP tools.
+- Add the `agent` module permission. The assistant uses the separate
+  host-approved `agent` grant; source configs and secrets are never
+  copied into the prompt.
+- Show agent status and a bounded log while it runs, then refresh sources,
+  channels, and items when it finishes.
+- No database changes.
+
 ## 0.21.1
 
 - Put **Open original page** in the reader header for every item with a safe

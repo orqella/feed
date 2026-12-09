@@ -1499,6 +1499,44 @@ body.feed-resizing {
   display: none;
 }
 
+.feed-ai-section {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+.feed-ai-prompt {
+  width: 100%;
+  margin-top: 2px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
+  resize: vertical;
+  font: 0.82rem/1.5 var(--font-sans);
+}
+
+.feed-ai-actions {
+  align-items: center;
+  gap: 10px;
+}
+
+.feed-ai-log {
+  max-height: 180px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--muted);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .feed-manage-disclosure-chevron {
   margin-left: auto;
   color: var(--muted);

@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.21.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.22.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -1146,6 +1146,10 @@ items plus source, item, and saved counts.
 - The source context menu also offers **Move to folder**. It shows the nested
   folder tree with the current folder marked, expands the destination path,
   and moves the source immediately.
+- The **Sources and data** pane includes an **Ask AI to add sources or
+  channels** box. It starts the default Orqella agent with a prompt that points
+  at the Feed MCP tools and a compact state summary; it never includes source
+  configs or secrets.
 - The **Sources and data** pane is a reader-pane surface, not a modal. It opens
   from the rail foot or an empty-list action, closes with the reader close
   control or Escape, and returns focus to the opener. Sources and folders stay
@@ -1365,6 +1369,13 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - The starter config at `examples/feed-config-starter.json` doubles as the
   MCP/import smoke example: three public RSS sources, nested folders, and two
   channel definitions, with no credentials.
+- **Ask AI to add sources or channels** in the Sources and data pane starts
+  Orqella's default configured agent through the host `agent.prompt` hook with
+  the Feed data directory as its root. The prompt tells the agent to call
+  `module_feed_state` and `module_feed_catalog` first, then use the mutating
+  Feed tools. It includes only counts, kind/folder/channel names, and the user
+  request; source configs and secrets are not copied into the prompt. The
+  separate `agent` permission must be approved in Settings → Modules → Feed.
 
 ### 12.7 Resource expectations
 
@@ -1430,9 +1441,9 @@ continue.
    list should be chosen by the user, not hard-coded as a default subscription.
 5. **Notifications/digest.** Default: none in v1. A daily "unread digest" card
    or MCP tool can come later; no push infrastructure.
-6. **MCP tools.** Default: later. Candidates: `feed.digest`, `feed.search`,
-   `feed.save`, `feed.status`. Requires the `mcp` permission and a sidecar
-   endpoint; keep tools read-only first.
+6. **More MCP tools.** The current read/create tools are implemented. Future
+   candidates are `feed.digest`, `feed.search`, and `feed.save`; all require
+   the `mcp` permission and a sidecar endpoint.
 7. **Retention.** Default: 90 days for items, saved forever. Revisit after
    measuring DB growth and actual reading patterns.
 8. **Reddit.** Default: not in v1. Official API requires OAuth and app

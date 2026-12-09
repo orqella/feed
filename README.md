@@ -131,9 +131,9 @@ orqella module install https://github.com/orqella/feed
 ```
 
 Open **Feed** from the Orqella app launcher. The module requests `backend`,
-`storage`, `downloads`, and `mcp`; approve `backend` and, when prompted,
-`downloads` (config-file export) and `mcp` (agent tools) in
-**Settings → Modules → Feed**.
+`storage`, `downloads`, `mcp`, and `agent`; approve `backend` and, when
+prompted, `downloads` (config-file export), `mcp` (agent tools), and `agent`
+(the **Ask AI** source/channel assistant) in **Settings → Modules → Feed**.
 
 From a checkout:
 
@@ -201,6 +201,8 @@ orqella mcp --profile dev
 ```
 
 Approve the module's `mcp` permission and keep its `backend` sidecar running.
+For the **Ask AI** source/channel assistant, also approve `agent` and use an
+agent configured with Orqella's MCP `dev` profile for the mutating Feed tools.
 Then try prompts such as:
 
 - "Use the Feed catalog and create an RSS source for this URL in a Tech

@@ -23,6 +23,7 @@
     loadToken: 0,
     openToken: 0,
     relatedToken: 0,
+    aiTimer: null,
     activeIndex: -1,
     selected: null,
     manageOpen: false,
@@ -434,6 +435,120 @@
     button.title = enabled
       ? "Automatic source refresh is on. Click to pause it."
       : "Automatic source refresh is paused. Manual refresh still works.";
+  };
+
+  const feedAiErrorMessage = (error) => {
+    const message = errorMessage(error);
+    if (/permission|agent/i.test(message)) {
+      return `${message.replace(/[.!?]$/, "")}. Approve the Agent permission in Settings → Modules → Feed, then try again.`;
+    }
+    return message;
+  };
+
+  const feedAiContext = () => {
+    const kinds = (state.meta?.source_kinds || [])
+      .filter((kind) => kind.available)
+      .map((kind) => kind.kind);
+    const channels = state.channels
+      .filter((channel) => !channel.builtin)
+      .map((channel) => channel.name);
+    const folders = state.folders.map((folder) => folder.name);
+    return [
+      `Current Feed state: ${state.sources.length} sources, ${channels.length} custom channels, ${folders.length} folders.`,
+      `Available source kinds: ${kinds.join(", ") || "unknown"}.`,
+      channels.length ? `Custom channels: ${channels.slice(0, 30).join(", ")}.` : "",
+      folders.length ? `Folders: ${folders.slice(0, 40).join(", ")}.` : "",
+      "Call module_feed_state for exact ids and module_feed_catalog for config schemas and presets.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  const pollFeedAi = (id) => {
+    clearTimeout(state.aiTimer);
+    window.orqella
+      .call("agent.status", { id })
+      .then(async (job) => {
+        const status = $("feed-ai-status");
+        const log = $("feed-ai-log");
+        const run = $("feed-ai-run");
+        const text = (job.log || "").slice(-6000);
+        if (log) {
+          log.textContent = text;
+          log.hidden = !text;
+          log.scrollTop = log.scrollHeight;
+        }
+        if (job.status === "succeeded") {
+          if (status) status.textContent = "Feed updated.";
+          if (run) run.disabled = false;
+          $("feed-ai-prompt").value = "";
+          showToast("Feed updated by AI");
+          await Promise.all([
+            loadSources(),
+            loadChannels(),
+            loadItems({ reset: true }),
+            loadStatus(),
+          ]);
+          return;
+        }
+        if (job.status === "failed") {
+          if (status) status.textContent = feedAiErrorMessage(job.error || "Agent failed.");
+          if (run) run.disabled = false;
+          return;
+        }
+        if (status) status.textContent = `Agent ${job.status || "running"}…`;
+        state.aiTimer = window.setTimeout(() => pollFeedAi(id), 2000);
+      })
+      .catch((error) => {
+        const status = $("feed-ai-status");
+        const run = $("feed-ai-run");
+        if (status) status.textContent = feedAiErrorMessage(error);
+        if (run) run.disabled = false;
+      });
+  };
+
+  const runFeedAi = async () => {
+    const prompt = String($("feed-ai-prompt")?.value || "").trim();
+    const status = $("feed-ai-status");
+    const log = $("feed-ai-log");
+    const run = $("feed-ai-run");
+    if (log) {
+      log.textContent = "";
+      log.hidden = true;
+    }
+    if (!prompt) {
+      if (status) status.textContent = "Describe what you want the agent to add or change.";
+      $("feed-ai-prompt")?.focus();
+      return;
+    }
+    const root = state.status?.data_dir;
+    if (!root) {
+      if (status) status.textContent = "The Feed data directory is unavailable. Reload the page and try again.";
+      return;
+    }
+    if (run) run.disabled = true;
+    if (status) status.textContent = "Starting the configured agent…";
+    const instruction = `You are updating the Feed module in Orqella. Work in this Feed data directory. Do not edit files or feed.db directly.\n\nUser request:\n${prompt}\n\n${feedAiContext()}\n\nUse these Orqella Feed MCP tools:\n- module_feed_state: read current sources, channels, folders, and credentials. Call this first.\n- module_feed_catalog: read source kinds, config fields, presets, and channel filter/view schemas. Call this before creating anything.\n- module_feed_create_source, module_feed_create_channel, module_feed_add_sources_to_channel, module_feed_create_folder: make the requested changes.\n\nRules:\n- Preserve existing sources, channels, and folders unless the request asks to remove them.\n- Do not put secrets in source configs. Use an existing credential id or tell the user to add a provider connection in Sources and data.\n- Mutating Feed MCP tools require Orqella's MCP dev profile. If they are unavailable, tell the user what to enable instead of editing files or the database.\n- Make only the requested changes, then summarize exactly what changed.`;
+    try {
+      const job = await window.orqella.hooks.run("agent.prompt", {
+        prompt: instruction,
+        root,
+        open: true,
+        wait_ms: 8000,
+        node: state.context?.node?.id || "local",
+      });
+      if (job.open_error) {
+        if (status) status.textContent = `Agent started, but could not open the conversation: ${job.open_error}`;
+      } else if (job.session_id) {
+        if (status) status.textContent = "Opened in the conversation viewer. Agent running…";
+      } else {
+        if (status) status.textContent = `Agent ${String(job.id || "").slice(0, 8)} running…`;
+      }
+      pollFeedAi(job.id);
+    } catch (error) {
+      if (status) status.textContent = feedAiErrorMessage(error);
+      if (run) run.disabled = false;
+    }
   };
 
   const loadStatus = async () => {
@@ -4710,6 +4825,7 @@
     $("feed-manage-add")?.addEventListener("click", () => {
       openSourceModal();
     });
+    $("feed-ai-run")?.addEventListener("click", runFeedAi);
     $("feed-refresh")?.addEventListener("click", refreshAll);
     $("feed-auto-refresh")?.addEventListener("click", async () => {
       const current = state.status?.scheduler?.auto_refresh !== false;
