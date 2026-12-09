@@ -89,6 +89,7 @@ pub struct ChannelPreview {
     pub hidden: bool,
     pub all_sources: bool,
     pub source_keys: Vec<String>,
+    pub views: usize,
     pub duplicate_name: bool,
     pub error: Option<String>,
 }
@@ -553,6 +554,7 @@ pub async fn inspect(
             hidden: channel.hidden,
             all_sources,
             source_keys: channel.source_keys.clone(),
+            views: channel.views.len(),
             duplicate_name: names.contains(&channel.name.to_lowercase()),
             error,
         });
@@ -796,9 +798,19 @@ mod tests {
             repo::NewChannel {
                 name: "Exported channel".to_string(),
                 filter: ChannelFilter {
+                    labels: vec!["systems".to_string()],
                     explicit_sources: true,
                     include_tags: vec!["rust".to_string()],
-                    ..ChannelFilter::default()
+                    exclude_tags: vec!["crypto".to_string()],
+                    include_keywords: vec!["compiler".to_string()],
+                    exclude_keywords: vec!["giveaway".to_string()],
+                    include_authors: vec!["Alice".to_string()],
+                    exclude_authors: vec!["Bob".to_string()],
+                    include_domains: vec!["github.com".to_string()],
+                    exclude_domains: vec!["example.com".to_string()],
+                    languages: vec!["en".to_string()],
+                    media_only: true,
+                    max_age_hours: Some(48),
                 },
                 sort: "top".to_string(),
                 position: None,
@@ -808,7 +820,18 @@ mod tests {
                     id: "clips".to_string(),
                     name: "Clips".to_string(),
                     source_labels: vec!["vtuber-clips".to_string()],
-                    ..crate::model::ChannelViewFilter::default()
+                    exclude_source_labels: vec!["news".to_string()],
+                    include_tags: vec!["clip".to_string()],
+                    exclude_tags: vec!["nsfw".to_string()],
+                    include_keywords: vec!["highlight".to_string()],
+                    exclude_keywords: vec!["rerun".to_string()],
+                    include_authors: vec!["Clipper".to_string()],
+                    exclude_authors: vec!["Spam".to_string()],
+                    include_domains: vec!["youtube.com".to_string()],
+                    exclude_domains: vec!["example.com".to_string()],
+                    languages: vec!["en".to_string()],
+                    media_only: true,
+                    max_age_hours: Some(24),
                 }],
                 source_ids: vec![source.id.clone()],
             },
@@ -830,6 +853,7 @@ mod tests {
         let inspected = inspect(&pool, &registry, &content).await.unwrap();
         assert!(inspected.sources[0].duplicate);
         assert!(!inspected.channels[0].all_sources);
+        assert_eq!(inspected.channels[0].views, 1);
 
         let result = import(
             &pool,
@@ -854,8 +878,39 @@ mod tests {
             repo::channel_source_ids(&pool, &imported.id).await.unwrap(),
             vec![source.id]
         );
-        assert_eq!(imported.views().len(), 1);
-        assert_eq!(imported.views()[0].source_labels, vec!["vtuber-clips"]);
+        let filter = imported.filter();
+        assert_eq!(filter.labels, vec!["systems"]);
+        assert!(filter.explicit_sources);
+        assert_eq!(filter.include_tags, vec!["rust"]);
+        assert_eq!(filter.exclude_tags, vec!["crypto"]);
+        assert_eq!(filter.include_keywords, vec!["compiler"]);
+        assert_eq!(filter.exclude_keywords, vec!["giveaway"]);
+        assert_eq!(filter.include_authors, vec!["Alice"]);
+        assert_eq!(filter.exclude_authors, vec!["Bob"]);
+        assert_eq!(filter.include_domains, vec!["github.com"]);
+        assert_eq!(filter.exclude_domains, vec!["example.com"]);
+        assert_eq!(filter.languages, vec!["en"]);
+        assert!(filter.media_only);
+        assert_eq!(filter.max_age_hours, Some(48));
+
+        let views = imported.views();
+        assert_eq!(views.len(), 1);
+        let view = &views[0];
+        assert_eq!(view.id, "clips");
+        assert_eq!(view.name, "Clips");
+        assert_eq!(view.source_labels, vec!["vtuber-clips"]);
+        assert_eq!(view.exclude_source_labels, vec!["news"]);
+        assert_eq!(view.include_tags, vec!["clip"]);
+        assert_eq!(view.exclude_tags, vec!["nsfw"]);
+        assert_eq!(view.include_keywords, vec!["highlight"]);
+        assert_eq!(view.exclude_keywords, vec!["rerun"]);
+        assert_eq!(view.include_authors, vec!["Clipper"]);
+        assert_eq!(view.exclude_authors, vec!["Spam"]);
+        assert_eq!(view.include_domains, vec!["youtube.com"]);
+        assert_eq!(view.exclude_domains, vec!["example.com"]);
+        assert_eq!(view.languages, vec!["en"]);
+        assert!(view.media_only);
+        assert_eq!(view.max_age_hours, Some(24));
     }
 
     #[tokio::test]

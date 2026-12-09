@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.18.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.19.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -1078,7 +1078,8 @@ items plus source, item, and saved counts.
 - While viewing a channel with presets, a chip row shows **All** plus each
   view. Toggling one reloads the channel with the view's rules; clicking the
   active chip or **All** clears it. The header eyebrow names the active view and
-  an empty view offers to turn it off.
+  an empty view offers to turn it off. Chips use the theme's panel, line, text,
+  and accent colors rather than the browser button background.
 - A live preview count ("42 items") is computed before saving. With the
   all-sources toggle off and no sources checked, the preview is zero and the
   saved channel stays empty.
@@ -1112,18 +1113,25 @@ items plus source, item, and saved counts.
   limit, warns when saved text alone reaches it, and lets **Prune now** run
   retention plus size pruning immediately.
 - **Export config** opens a picker of feeds and custom channels; selecting a
-  channel includes its source configs. **Import config** accepts a file or
-  direct URL, shows a validated preview, supports Select all, and auto-selects
+  channel includes its source configs, base filters, and named view filters.
+  **Import config** accepts a file or direct URL, shows a validated preview,
+  reports the channel's view-filter count, supports Select all, and auto-selects
   a channel's sources when the channel is chosen. The JSON download uses the
   `downloads` permission; the dialog also offers the JSON for copying if the
   permission is unavailable.
+- Feed config JSON and OPML are separate sections in **Sources and data**
+  because they carry different things. Config JSON carries sources, channels,
+  filters, view filters, and folders; OPML carries RSS/Atom subscriptions only.
 - The source context menu also offers **Move to folder**. It shows the nested
   folder tree with the current folder marked, expands the destination path,
   and moves the source immediately.
 - The **Sources and data** pane is a reader-pane surface, not a modal. It opens
   from the rail foot or an empty-list action, closes with the reader close
-  control or Escape, and returns focus to the opener. Source and folder
-  editors open over it; saving returns to the pane, which re-renders in place.
+  control or Escape, and returns focus to the opener. Sources and folders stay
+  visible; the remaining sections are collapsible disclosures with summary
+  counts where useful. A sticky Settings bar keeps the close control reachable
+  while scrolling. Source and folder editors open over the pane; saving returns
+  to it and re-renders in place.
 - The source context menu offers **Add to channel**. It lists custom channels,
   disables ones that already include the source (or already cover all
   sources), and updates the chosen channel's membership without opening the

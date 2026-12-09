@@ -2,6 +2,25 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.19.0
+
+- Turn the lower **Sources and data** sections into collapsible disclosures.
+  Sources and folders stay open; Connections, Channels, Hidden items, Feed
+  config, OPML, Maintenance, and How it works open on demand and keep their
+  state while the pane is alive. A sticky Settings bar keeps the close control
+  reachable while scrolling.
+- Split **Feed config file (JSON)** from **OPML subscriptions**. The config
+  section explains that JSON carries sources, channels, base filters, named
+  view filters, and folders; OPML is explicitly RSS/Atom subscriptions only.
+- Show named view-filter counts in channel export and import previews.
+  Config transfer already carried `views`; tests now cover every base channel
+  filter field and every named view-filter field through an export/import round
+  trip.
+- Use themed colors, spacing, and font size for the channel view-filter chips.
+  They no longer fall back to the browser's white button background with grey
+  text, and they follow the active Orqella theme.
+- No database migration or user-visible data change.
+
 ## 0.18.0
 
 - Open **Sources and data** as a reader pane instead of a wide modal. The pane

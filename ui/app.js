@@ -3606,6 +3606,10 @@
   const renderManageCredentials = () => {
     const container = $("feed-manage-credentials");
     if (!container) return;
+    setText(
+      "feed-manage-connections-count",
+      state.credentials.length ? fmtNumber(state.credentials.length) : ""
+    );
     if (!state.credentials.length) {
       const empty = document.createElement("p");
       empty.className = "small muted";
@@ -3738,6 +3742,10 @@
     const container = $("feed-manage-channels");
     if (!container) return;
     const custom = state.channels.filter((channel) => !channel.builtin);
+    setText(
+      "feed-manage-channels-count",
+      custom.length ? fmtNumber(custom.length) : ""
+    );
     if (!custom.length) {
       const empty = document.createElement("p");
       empty.className = "small muted";
@@ -3829,6 +3837,9 @@
         : "all sources"
     );
     pieces.push(`${fmtNumber(channel.total_count)} items`);
+    if (channel.views?.length) {
+      pieces.push(`${fmtNumber(channel.views.length)} view${channel.views.length === 1 ? "" : "s"}`);
+    }
     if (channel.hidden) pieces.push("hidden");
     return pieces.join(" · ");
   };
@@ -4062,6 +4073,9 @@
                 : `${channel.source_keys.length} source${
                     channel.source_keys.length === 1 ? "" : "s"
                   }`,
+              channel.views
+                ? `${fmtNumber(channel.views)} view${channel.views === 1 ? "" : "s"}`
+                : null,
               channel.duplicate_name ? "name exists" : null,
               channel.hidden ? "hidden" : null,
             ]
