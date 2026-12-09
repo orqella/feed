@@ -990,6 +990,10 @@ body.feed-resizing {
   margin-top: 18px;
 }
 
+.feed-reader-media.feed-reader-media-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .feed-reader-media img {
   width: 100%;
   height: auto;

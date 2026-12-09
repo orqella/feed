@@ -14,7 +14,7 @@
   <a href="https://orqella.io/docs/">Documentation</a>
 </p>
 
-![The Feed page showing ranked items, channels, sources, and article thumbnails](docs/screenshot.png)
+![The Feed page showing nested source folders, image-rich federated science posts, and the reader open on NASA Roman telescope images](docs/screenshot.png)
 
 A local-first reader and personal recommender for public feeds, APIs, and
 community sources. Feed keeps everything in one SQLite file, ranks it for one

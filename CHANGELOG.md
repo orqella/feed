@@ -2,6 +2,15 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.19.1
+
+- Let a single reader image use the full reader width instead of one column of
+  the two-column media grid. Multiple images keep the grid.
+- Replace the README screenshot with a source view that shows nested folders,
+  image-rich federated science posts, and the reader open on NASA's Roman
+  telescope images.
+- No database migration or user-visible data change.
+
 ## 0.19.0
 
 - Turn the lower **Sources and data** sections into collapsible disclosures.

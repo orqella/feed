@@ -2072,7 +2072,10 @@
     wrapReaderWarning(content, state.selected?.content_warning);
     content.prepend(note);
     const mediaHost = $("feed-reader-media");
-    if (mediaHost) mediaHost.hidden = true;
+    if (mediaHost) {
+      mediaHost.hidden = true;
+      mediaHost.classList.remove("feed-reader-media-single");
+    }
   };
 
   const loadReaderMode = async () => {
@@ -2153,6 +2156,7 @@
       const media = Array.isArray(detail.media) ? detail.media : [];
       mediaHost.replaceChildren();
       mediaHost.hidden = media.length === 0;
+      mediaHost.classList.toggle("feed-reader-media-single", media.length === 1);
       if (media.length && !state.meta?.features?.remote_images) {
         const note = document.createElement("p");
         note.className = "small muted";
