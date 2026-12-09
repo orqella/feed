@@ -4985,8 +4985,17 @@
       button.addEventListener("click", () => closeModal(button.dataset.close));
     });
     document.querySelectorAll(".feed-modal-backdrop").forEach((backdrop) => {
+      let pressedBackdrop = false;
+      backdrop.addEventListener("pointerdown", (event) => {
+        pressedBackdrop = event.target === backdrop;
+      });
+      backdrop.addEventListener("pointercancel", () => {
+        pressedBackdrop = false;
+      });
       backdrop.addEventListener("click", (event) => {
-        if (event.target === backdrop) closeModal(backdrop.id);
+        const shouldClose = pressedBackdrop && event.target === backdrop;
+        pressedBackdrop = false;
+        if (shouldClose) closeModal(backdrop.id);
       });
     });
 
