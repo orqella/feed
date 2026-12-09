@@ -54,6 +54,8 @@ pub struct ConfigChannel {
     pub name: String,
     #[serde(default)]
     pub filter: ChannelFilter,
+    #[serde(default)]
+    pub folder_paths: Vec<Vec<String>>,
     #[serde(default = "default_sort")]
     pub sort: String,
     #[serde(default = "default_true")]
@@ -328,7 +330,13 @@ pub async fn build_export(
     selected_channels.sort_by(|left, right| left.name.cmp(&right.name));
     let mut export_channels = Vec::new();
     for (index, channel) in selected_channels.iter().enumerate() {
-        let filter = channel.filter();
+        let mut filter = channel.filter();
+        let folder_paths = filter
+            .folder_ids
+            .iter()
+            .filter_map(|id| paths.get(id).cloned())
+            .collect::<Vec<_>>();
+        filter.folder_ids.clear();
         let all_sources = !filter.explicit_sources;
         let source_ids = repo::channel_source_ids(pool, &channel.id).await?;
         let source_keys = if all_sources {
@@ -343,6 +351,7 @@ pub async fn build_export(
             key: format!("channel-{}", index + 1),
             name: channel.name.clone(),
             filter,
+            folder_paths,
             sort: channel.sort.clone(),
             enabled: channel.enabled(),
             hidden: channel.hidden(),
@@ -674,7 +683,7 @@ pub async fn import(
             skipped_channels += 1;
             continue;
         }
-        let (filter, all_sources) = match channel_filter(channel) {
+        let (mut filter, all_sources) = match channel_filter(channel) {
             Ok(value) => value,
             Err(error) => {
                 errors.push(format!("{}: {error}", channel.name));
@@ -682,6 +691,33 @@ pub async fn import(
                 continue;
             }
         };
+        if !channel.folder_paths.is_empty() {
+            let mut folder_ids = Vec::new();
+            let mut folder_error = None;
+            for path in &channel.folder_paths {
+                if path.is_empty() {
+                    continue;
+                }
+                match ensure_folder_path(pool, path).await {
+                    Ok(id) => folder_ids.push(id),
+                    Err(error) => {
+                        folder_error = Some(format!(
+                            "{}: could not create channel folder: {error}",
+                            channel.name
+                        ));
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = folder_error {
+                errors.push(error);
+                skipped_channels += 1;
+                continue;
+            }
+            folder_ids.sort();
+            folder_ids.dedup();
+            filter.folder_ids = folder_ids;
+        }
         let mut views = Vec::new();
         let mut view_ids = std::collections::HashSet::new();
         let mut view_error = None;
@@ -778,6 +814,9 @@ mod tests {
     async fn export_inspect_and_import_channel_with_existing_source() {
         let pool = test_pool().await;
         let registry = AdapterRegistry::built_in();
+        let folder = repo::create_folder(&pool, "Config", None, false)
+            .await
+            .unwrap();
         let source = repo::create_source(
             &pool,
             repo::NewSource {
@@ -799,6 +838,7 @@ mod tests {
                 name: "Exported channel".to_string(),
                 filter: ChannelFilter {
                     labels: vec!["systems".to_string()],
+                    folder_ids: vec![folder.id.clone()],
                     explicit_sources: true,
                     include_tags: vec!["rust".to_string()],
                     exclude_tags: vec!["crypto".to_string()],
@@ -848,6 +888,11 @@ mod tests {
         assert!(!file.channels[0].all_sources);
         assert_eq!(file.channels[0].views.len(), 1);
         assert_eq!(file.channels[0].views[0].name, "Clips");
+        assert!(file.channels[0].filter.folder_ids.is_empty());
+        assert_eq!(
+            file.channels[0].folder_paths,
+            vec![vec!["Config".to_string()]]
+        );
 
         let content = serde_json::to_string(&file).unwrap();
         let inspected = inspect(&pool, &registry, &content).await.unwrap();
@@ -880,6 +925,7 @@ mod tests {
         );
         let filter = imported.filter();
         assert_eq!(filter.labels, vec!["systems"]);
+        assert_eq!(filter.folder_ids, vec![folder.id]);
         assert!(filter.explicit_sources);
         assert_eq!(filter.include_tags, vec!["rust"]);
         assert_eq!(filter.exclude_tags, vec!["crypto"]);

@@ -192,6 +192,10 @@ pub struct SourceView {
 pub struct ChannelFilter {
     #[serde(default)]
     pub labels: Vec<String>,
+    /// Source folder ids. A channel matches sources in any selected folder or
+    /// one of its descendants.
+    #[serde(default)]
+    pub folder_ids: Vec<String>,
     /// True when the channel was saved with an explicit source selection.
     /// This lets an emptied source list mean "no items" instead of "all
     /// enabled sources" after the selected sources are deleted.
@@ -226,6 +230,7 @@ impl ChannelFilter {
     /// absurd max-age values are rejected so the query stays cheap and safe.
     pub fn sanitize(mut self) -> Result<Self, String> {
         self.labels = clean_channel_list(self.labels, 24, 80, false);
+        self.folder_ids = clean_channel_list(self.folder_ids, 24, 80, false);
         self.include_tags = clean_channel_list(self.include_tags, 24, 80, false);
         self.exclude_tags = clean_channel_list(self.exclude_tags, 24, 80, false);
         self.include_keywords = clean_channel_list(self.include_keywords, 16, 80, false);

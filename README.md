@@ -97,8 +97,8 @@ For the per-endpoint research notes, quotas, and caveats, see
 
 A channel is a saved view, not a folder. The built-ins are **For You**,
 **Today**, **All**, and **Saved**. User channels add source membership and any
-combination of labels, include/exclude tags and keywords, authors, domains,
-languages, media-only, and maximum age. A custom channel can be hidden from
+combination of labels, source folders (including subfolders), include/exclude
+tags and keywords, authors, domains, languages, media-only, and maximum age. A custom channel can be hidden from
 the rail without deleting its rules or membership. Right-click or long-press a
 source to add it to a channel; the page switches to that channel and refreshes
 it. The Sources rail starts collapsed and expands into the folder tree.

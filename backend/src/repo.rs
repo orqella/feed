@@ -1824,6 +1824,24 @@ fn apply_channel_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ChannelFilt
         push_string_values(builder, &filter.labels, true);
         builder.push(")");
     }
+    if !filter.folder_ids.is_empty() {
+        let folder_ids = serde_json::to_string(&filter.folder_ids).unwrap_or_else(|_| "[]".into());
+        builder.push(
+            " AND s.folder_id IN (
+               WITH RECURSIVE selected_folder(id) AS (
+                 SELECT value FROM json_each(",
+        );
+        builder.push_bind(folder_ids);
+        builder.push(
+            ")
+                 UNION
+                 SELECT f.id FROM folders f
+                 JOIN selected_folder parent ON f.parent_id = parent.id
+               )
+               SELECT id FROM selected_folder
+             )",
+        );
+    }
     if !filter.include_tags.is_empty() {
         builder.push(
             " AND EXISTS (SELECT 1 FROM json_each(i.tags_json)
@@ -3482,6 +3500,114 @@ mod tests {
         let page = list_items(&pool, &query, false).await.unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].title, "New VTuber debut stream");
+    }
+
+    #[tokio::test]
+    async fn channel_folder_filter_includes_subfolders() {
+        let pool = test_pool().await;
+        let root = create_folder(&pool, "Root", None, false).await.unwrap();
+        let child = create_folder(&pool, "Child", Some(&root.id), false)
+            .await
+            .unwrap();
+        let outside = create_folder(&pool, "Outside", None, false).await.unwrap();
+        let source = |name: &str, folder_id: Option<String>, url: &str| {
+            let name = name.to_string();
+            let url = url.to_string();
+            let pool = pool.clone();
+            async move {
+                create_source(
+                    &pool,
+                    NewSource {
+                        kind: "rss".to_string(),
+                        name,
+                        config: serde_json::json!({ "url": url }),
+                        labels: Vec::new(),
+                        enabled: true,
+                        hidden: false,
+                        folder_id,
+                        interval_seconds: 1800,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let in_root = source(
+            "In root",
+            Some(root.id.clone()),
+            "https://root.example/feed",
+        )
+        .await;
+        let in_child = source(
+            "In child",
+            Some(child.id.clone()),
+            "https://child.example/feed",
+        )
+        .await;
+        let in_outside = source(
+            "In outside",
+            Some(outside.id.clone()),
+            "https://outside.example/feed",
+        )
+        .await;
+        for (src, id, title) in [
+            (&in_root, "root", "Root item"),
+            (&in_child, "child", "Child item"),
+            (&in_outside, "outside", "Outside item"),
+        ] {
+            upsert_items(
+                &pool,
+                &src.id,
+                &[channel_item(
+                    id,
+                    &format!("https://example.com/{id}"),
+                    title,
+                    &[],
+                    "en",
+                    Vec::new(),
+                )],
+                false,
+            )
+            .await
+            .unwrap();
+        }
+
+        let query = |folder_ids: Vec<String>| {
+            let pool = pool.clone();
+            async move {
+                let query = ItemQuery {
+                    channel: "all".to_string(),
+                    state: "all".to_string(),
+                    sort: "new".to_string(),
+                    limit: 10,
+                    filter: Some(ChannelFilter {
+                        folder_ids,
+                        ..ChannelFilter::default()
+                    }),
+                    ..ItemQuery::default()
+                };
+                list_items(&pool, &query, false).await.unwrap()
+            }
+        };
+        let mut titles = query(vec![root.id.clone()])
+            .await
+            .items
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        assert_eq!(titles, vec!["Child item", "Root item"]);
+
+        let titles = query(vec![child.id])
+            .await
+            .items
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>();
+        assert_eq!(titles, vec!["Child item"]);
+
+        let page = query(vec![root.id, outside.id]).await;
+        assert_eq!(page.items.len(), 3);
     }
 
     #[tokio::test]

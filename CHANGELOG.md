@@ -2,6 +2,14 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.23.0
+
+- Add a **Source folders** rule to channel filters. A channel can match one or
+  more source folders and automatically includes their subfolders. Folder
+  rules are combined with labels and the existing item-level rules.
+- Config export/import preserves channel folder rules as folder paths so they
+  survive a move between installs.
+
 ## 0.22.1
 
 - Add a Mastodon **Author** source mode. Feed resolves an account handle,

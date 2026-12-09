@@ -1111,6 +1111,32 @@ async fn validate_source_ids(
     Ok(out)
 }
 
+async fn validate_channel_folders(
+    state: &AppState,
+    filter: &ChannelFilter,
+) -> Result<(), ApiError> {
+    if filter.folder_ids.is_empty() {
+        return Ok(());
+    }
+    let existing: HashSet<String> = repo::list_folders(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("folders_unavailable", error))?
+        .into_iter()
+        .map(|folder| folder.id)
+        .collect();
+    if let Some(missing) = filter
+        .folder_ids
+        .iter()
+        .find(|folder_id| !existing.contains(*folder_id))
+    {
+        return Err(ApiError::bad_request(
+            "unknown_folder",
+            format!("The selected channel folder `{missing}` does not exist."),
+        ));
+    }
+    Ok(())
+}
+
 fn sanitize_channel_views(
     views: Vec<ChannelViewFilter>,
 ) -> Result<Vec<ChannelViewFilter>, ApiError> {
@@ -1160,6 +1186,7 @@ async fn insert_channel(
 ) -> Result<ChannelView, ApiError> {
     let name = channel_name(&body.name)?;
     let mut filter = sanitize_channel_filter(body.filter)?;
+    validate_channel_folders(state, &filter).await?;
     let sort = channel_sort(body.sort.as_deref())?;
     let source_ids = validate_source_ids(state, body.source_ids).await?;
     let views = sanitize_channel_views(body.views)?;
@@ -1259,6 +1286,7 @@ async fn update_channel(
         Some(filter) => sanitize_channel_filter(filter)?,
         None => existing.filter(),
     };
+    validate_channel_folders(&state, &filter).await?;
     let sort = channel_sort(body.sort.as_deref().or(Some(existing.sort.as_str())))?;
     let views = match body.views {
         Some(views) => sanitize_channel_views(views)?,
@@ -1372,6 +1400,7 @@ async fn preview_channel(
     Json(body): Json<PreviewChannelRequest>,
 ) -> Result<Json<Counts>, ApiError> {
     let mut filter = sanitize_channel_filter(body.filter)?;
+    validate_channel_folders(&state, &filter).await?;
     let source_ids = validate_source_ids(&state, body.source_ids).await?;
     filter.explicit_sources = !source_ids.is_empty() || filter.explicit_sources;
     let query = repo::ItemQuery {
@@ -2586,6 +2615,7 @@ async fn mcp_catalog(
         "builtin_channels": ["for-you", "today", "all", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],
+            "folder_ids": ["Match sources in these folders or their subfolders"],
             "include_tags": ["Require any listed tag"],
             "exclude_tags": ["Reject listed tags"],
             "include_keywords": ["Require any listed keyword"],

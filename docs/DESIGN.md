@@ -138,6 +138,7 @@ holds everything else:
 ```json
 {
   "labels": ["ai"],
+  "folder_ids": ["b2d1c7a4-…"],
   "explicit_sources": true,
   "include_tags": ["rust", "systems"],
   "exclude_tags": ["crypto"],
@@ -152,6 +153,11 @@ holds everything else:
   "max_age_hours": 168
 }
 ```
+
+`folder_ids` selects source folders. A source matches when it lives in any
+selected folder or one of its descendants, so selecting a parent folder also
+covers its subfolders. Multiple folder ids are ORed. Folder rules are ANDed
+with labels and the item-level rules.
 
 The `sort` lives on the channel row (`new` or `top`), not in the filter JSON.
 If `channel_sources` has no rows and `explicit_sources` is false, the channel
@@ -671,6 +677,7 @@ would have chosen to read, without hiding the rest." The ranker is therefore:
 For a channel, the SQL query applies hard filters:
 
 - enabled sources, channel membership/labels;
+- source folder filter, including every descendant folder;
 - not hidden;
 - published/fetched within `max_age_hours` (default 14 days for For You);
 - include/exclude tags, keywords, authors, domains, languages, media;
@@ -1134,7 +1141,8 @@ items plus source, item, and saved counts.
   limit, warns when saved text alone reaches it, and lets **Prune now** run
   retention plus size pruning immediately.
 - **Export config** opens a picker of feeds and custom channels; selecting a
-  channel includes its source configs, base filters, and named view filters.
+  channel includes its source configs, base filters (folder rules are written
+  as portable folder paths), and named view filters.
   **Import config** accepts a file or direct URL, shows a validated preview,
   reports the channel's view-filter count, supports Select all, and auto-selects
   a channel's sources when the channel is chosen. The JSON download uses the

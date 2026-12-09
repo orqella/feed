@@ -3327,6 +3327,9 @@
 
   const collectChannelFilter = () => ({
     labels: splitList("feed-channel-labels"),
+    folder_ids: [
+      ...document.querySelectorAll("[data-channel-folder]:checked"),
+    ].map((input) => input.value),
     include_tags: splitList("feed-channel-include-tags"),
     exclude_tags: splitList("feed-channel-exclude-tags"),
     include_keywords: splitList("feed-channel-include-keywords"),
@@ -3380,6 +3383,35 @@
         const name = document.createElement("span");
         name.textContent = source.name;
         name.title = source.name;
+        label.append(input, name);
+        return label;
+      })
+    );
+  };
+
+  const renderChannelFolderPicker = (selected = []) => {
+    const container = $("feed-channel-folders");
+    if (!container) return;
+    const rows = folderOptionRows();
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "feed-check-list-empty";
+      empty.textContent = "No folders yet. Create one with Sources +.";
+      container.replaceChildren(empty);
+      return;
+    }
+    const chosen = new Set(selected);
+    container.replaceChildren(
+      ...rows.map((folder) => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.dataset.channelFolder = "true";
+        input.value = folder.id;
+        input.checked = chosen.has(folder.id);
+        const name = document.createElement("span");
+        name.textContent = folder.label;
+        name.title = folderPath(folder.id) || folder.name;
         label.append(input, name);
         return label;
       })
@@ -3615,6 +3647,7 @@
     const allSources = $("feed-channel-all-sources");
     if (allSources) allSources.checked = !channel?.filter?.explicit_sources;
     renderChannelSourcePicker(channel?.source_ids || []);
+    renderChannelFolderPicker(channel?.filter?.folder_ids || []);
     applyChannelSourceScope();
     const remove = $("feed-channel-delete");
     if (remove) remove.hidden = !channel;
