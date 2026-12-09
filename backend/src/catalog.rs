@@ -446,11 +446,20 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             fields: vec![
                 number("app_id", "Steam App ID", 440),
                 with_help(
+                    select(
+                        "language",
+                        "Language",
+                        "all",
+                        &[("all", "All languages"), ("en", "English only")],
+                    ),
+                    "Steam's news API has no language parameter. Feed detects each item and keeps only English when selected.",
+                ),
+                with_help(
                     with_placeholder(
                         text("feeds", "Feed filter", false),
                         "steam_community_announcements",
                     ),
-                    "Optional comma-separated feed names. Blank uses the default news mix.",
+                    "Optional comma-separated feed names. Blank uses the default news mix; official announcements avoid third-party language noise.",
                 ),
             ],
         },

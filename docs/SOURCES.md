@@ -416,6 +416,11 @@ Fallback RSS:
 - Duplicate announcements can appear across feed types (community, updates,
   blog). Prefer `steam_community_announcements` and `steam_updates`, and dedupe
   by title+gid.
+- The API has no language parameter; `l=` is ignored. External news outlets
+  can therefore appear in several languages. The source's optional
+  `language = "en"` setting detects each item with `whatlang` and stores only
+  reliably English items, setting the item language to `en`. `language = "all"`
+  remains the default. The public store RSS fallback already requests English.
 - The API is stable but undocumented in places. The adapter falls back to the
   public store RSS feed when the Web API fails for a reason other than an
   explicit rate limit or invalid config.

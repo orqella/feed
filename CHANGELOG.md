@@ -4,6 +4,10 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 ## 0.19.1
 
+- Add an **English-only** option to Steam sources. The Steam API has no
+  language parameter, so Feed strips markup, detects each item's language, and
+  keeps only reliably English items when enabled. Existing Steam sources
+  default to `all` languages.
 - Let a single reader image use the full reader width instead of one column of
   the two-column media grid. Multiple images keep the grid.
 - Replace the README screenshot with a source view that shows nested folders,

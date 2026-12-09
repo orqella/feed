@@ -11,6 +11,9 @@ use crate::model::NormalizedItem;
 
 pub struct SteamAdapter;
 
+const LANGUAGE_ALL: &str = "all";
+const LANGUAGE_ENGLISH: &str = "en";
+
 #[derive(Debug, Deserialize)]
 struct Response {
     appnews: AppNews,
@@ -22,7 +25,7 @@ struct AppNews {
     newsitems: Vec<NewsItem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct NewsItem {
     gid: String,
     #[serde(default)]
@@ -58,9 +61,18 @@ impl Adapter for SteamAdapter {
             ));
         }
         let feeds = optional_text(config, "feeds");
+        let language =
+            optional_text(config, "language").unwrap_or_else(|| LANGUAGE_ALL.to_string());
+        let language = language.to_ascii_lowercase();
+        if !matches!(language.as_str(), LANGUAGE_ALL | LANGUAGE_ENGLISH) {
+            return Err(AdapterError::InvalidConfig(
+                "Steam language must be `all` or `en`".to_string(),
+            ));
+        }
         let mut normalized = config.clone();
         if let Value::Object(ref mut object) = normalized {
             object.insert("app_id".to_string(), Value::Number(app_id.into()));
+            object.insert("language".to_string(), Value::String(language));
             if let Some(feeds) = feeds {
                 object.insert("feeds".to_string(), Value::String(feeds));
             }
@@ -80,6 +92,8 @@ impl Adapter for SteamAdapter {
             .and_then(Value::as_u64)
             .ok_or_else(|| AdapterError::InvalidConfig("app_id is required".to_string()))?;
         let feeds = optional_text(ctx.config, "feeds");
+        let language =
+            optional_text(ctx.config, "language").unwrap_or_else(|| LANGUAGE_ALL.to_string());
         let mut url = url::Url::parse("https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/")
             .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
         {
@@ -117,7 +131,7 @@ impl Adapter for SteamAdapter {
             .newsitems
             .into_iter()
             .take(ctx.max_items)
-            .filter_map(|news| map_news(news, app_id))
+            .filter_map(|news| map_news(news, app_id, &language))
             .collect();
         Ok(FetchResult {
             items,
@@ -172,6 +186,8 @@ async fn steam_rss_fallback(
             item.tags.push("steam".to_string());
         }
         item.tags.push(app_id.to_string());
+        // The fallback URL explicitly requests Steam's English feed.
+        item.language.get_or_insert_with(|| "en".to_string());
     }
     // Do not mix RSS cache validators with the Steam Web API's validators.
     result.etag = None;
@@ -182,8 +198,21 @@ async fn steam_rss_fallback(
     Ok(result)
 }
 
-fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
+fn is_english(title: &str, contents: &str) -> bool {
+    // Steam contents often contain HTML tags and links. Strip markup first;
+    // otherwise Latin tag names and URLs can dominate language detection.
+    let text = format!("{title}\n{}", crate::normalize::html_to_text(contents));
+    whatlang::detect(&text)
+        .filter(|info| info.is_reliable())
+        .is_some_and(|info| info.lang() == whatlang::Lang::Eng)
+}
+
+fn map_news(news: NewsItem, app_id: u64, language_filter: &str) -> Option<NormalizedItem> {
     if news.title.trim().is_empty() {
+        return None;
+    }
+    let english = is_english(&news.title, &news.contents);
+    if language_filter == LANGUAGE_ENGLISH && !english {
         return None;
     }
     let published_at = news
@@ -211,7 +240,7 @@ fn map_news(news: NewsItem, app_id: u64) -> Option<NormalizedItem> {
         sensitive_media: false,
         content_html: None,
         content_text: Some(news.contents),
-        language: None,
+        language: english.then(|| "en".to_string()),
         tags,
         media,
         score: None,
@@ -249,10 +278,67 @@ mod tests {
                 feedlabel: Some("Product Update".to_string()),
             },
             440,
+            LANGUAGE_ALL,
         )
         .expect("news");
         assert_eq!(item.external_id, "1");
         assert_eq!(item.title, "Update");
         assert!(item.tags.contains(&"steam_updates".to_string()));
+    }
+
+    #[test]
+    fn filters_steam_news_by_detected_language() {
+        let english = NewsItem {
+            gid: "en".to_string(),
+            title: "Sea of Sorrow arrives December 11".to_string(),
+            url: None,
+            contents:
+                "The expansion brings a new region, new bosses, and a free update for all players."
+                    .to_string(),
+            author: None,
+            date: None,
+            feedname: Some("steam_community_announcements".to_string()),
+            feedlabel: None,
+        };
+        let russian = NewsItem {
+            gid: "ru".to_string(),
+            title: "Дополнение Sea of Sorrow выходит в декабре".to_string(),
+            url: None,
+            contents: "<strong>Valve</strong> <a href=\"https://store.steampowered.com/steamawards\">объявила</a> победителей Премии Steam 2025 года. Главным сюрпризом стало то, что награду «Игра года» получила Hollow Knight: Silksong.".to_string(),
+            author: None,
+            date: None,
+            feedname: Some("Gamemag.ru".to_string()),
+            feedlabel: None,
+        };
+
+        let mapped = map_news(english.clone(), 1030300, LANGUAGE_ENGLISH).expect("English news");
+        assert_eq!(mapped.language.as_deref(), Some("en"));
+        assert!(map_news(russian.clone(), 1030300, LANGUAGE_ENGLISH).is_none());
+        assert_eq!(
+            map_news(russian, 1030300, LANGUAGE_ALL)
+                .expect("all languages")
+                .language,
+            None
+        );
+    }
+
+    #[test]
+    fn validates_steam_language() {
+        let adapter = SteamAdapter;
+        assert!(
+            adapter
+                .validate(&serde_json::json!({"app_id": 440, "language": "en"}))
+                .is_ok()
+        );
+        assert!(
+            adapter
+                .validate(&serde_json::json!({"app_id": 440, "language": "all"}))
+                .is_ok()
+        );
+        assert!(
+            adapter
+                .validate(&serde_json::json!({"app_id": 440, "language": "fr"}))
+                .is_err()
+        );
     }
 }

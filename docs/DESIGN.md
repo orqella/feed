@@ -97,7 +97,7 @@ Examples:
 | `mastodon` | an instance plus a hashtag, public timeline, or trends |
 | `lemmy` | an instance plus a community (or an instance-wide listing) |
 | `piefed` | a PieFed instance plus a community/topic/feed |
-| `steam` | one app ID |
+| `steam` | one app ID and optional detected-language filter |
 | `arxiv` | one search query or category set |
 | `huggingface` | trending models, datasets, spaces, or daily papers |
 | `youtube` | one channel |
