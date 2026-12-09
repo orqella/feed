@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.17.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.18.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -977,9 +977,11 @@ items plus source, item, and saved counts.
 - The reader header is title plus close. Source name, author/time/engagement
   metadata, and tags sit in a collapsed **Source & tags** disclosure at the
   bottom, keeping the body area primary.
-- The Sources **+** button opens **New source / New folder**; the full folder
-  manager remains in Settings. The rail foot has an **Auto: on/off** toggle
-  for scheduled refreshes; manual refresh is unaffected.
+- The Sources **+** button opens **New source / New folder**. The rail foot
+  **Sources** button opens the **Sources and data** pane in the reader; the
+  same pane holds source folders, connections, channels, hidden items, import,
+  and maintenance. The rail foot has an **Auto: on/off** toggle for scheduled
+  refreshes; manual refresh is unaffected.
 - Save, hide, "more like this", and "less like this" update local state
   immediately and post the interaction in the background. Failures are shown
   in a toast; the optimistic state remains until the next load. Hiding offers
@@ -1008,8 +1010,8 @@ items plus source, item, and saved counts.
   Textual CWs and sensitive-media flags can coexist.
 - The navigation rail and reader pane have draggable splitters on wide screens;
   both widths persist in module storage and support keyboard arrow resizing.
-  The rail splitter is hidden in the single-column mobile layout. The source manager and source form scroll
-  independently of their headers.
+  The rail splitter is hidden in the single-column mobile layout. The source
+  manager scrolls with the reader pane; source and folder forms are modals.
 - The list can show thumbnails from item media when both "Load images from
   source sites" and "Show feed thumbnails" are enabled. The sidecar fetches
   them through the safe client and a bounded SQLite media cache, then the
@@ -1032,7 +1034,8 @@ items plus source, item, and saved counts.
 ### 10.3 Source management
 
 - Add source or folder: the Sources header **+** opens a two-item menu. Both
-  actions open their modal directly; Settings keeps the full folder manager.
+  actions open their modal directly; the **Sources and data** reader pane keeps
+  the full folder manager.
 - Add source: a modal with a kind picker, presets, and the fields from
   `/api/v1/meta`. The form validates locally for required fields, then calls
   `sources/test` before saving. The **Custom JSON API** kind exposes a JSON
@@ -1040,15 +1043,20 @@ items plus source, item, and saved counts.
   (with the error shown), because instances can be temporarily down.
 - Edit source: same form; changing the interval or config resets backoff.
 - Source health: last success, last error, next fetch, item count, a manual
-  refresh, and an "Older" action for backfill-capable kinds.
+  refresh, and an "Older" action for backfill-capable kinds. The source actions
+  menu also offers Edit, Duplicate, and Delete from both the rail and the
+  manager.
 - Folders have an independent hidden flag. Hidden folders leave the rail by
   default and return with the shared visibility toggle, marked `hidden`.
   Folder branches whose sources are all hidden disappear with those sources
   when the toggle is off; a folder with no sources stays visible. Hiding a
   folder is organizational and never hides its items from All or other views.
 - Source folders are optional nested groups. The source editor chooses a
-  folder; Settings creates, renames, moves, hides, and deletes folders. Folder
-  rows also have a context menu with Rename, Hide/Unhide, and Delete. Deleting a folder always
+  folder; the **Sources and data** pane creates, renames, moves, hides, and
+  deletes folders. Its tree combines folders and sources in the same nesting
+  as the rail. Folders start collapsed, each branch can be opened on its own,
+  and **Expand all / Collapse all** switches the whole tree. Folder rows also
+  have a context menu with Rename, Hide/Unhide, and Delete. Deleting a folder always
   re-homes child folders; by default sources move up one level, and an optional
   confirmation checkbox deletes every source in the subtree (including items
   and saved state). The rail starts with Sources collapsed and remembers the
@@ -1112,6 +1120,10 @@ items plus source, item, and saved counts.
 - The source context menu also offers **Move to folder**. It shows the nested
   folder tree with the current folder marked, expands the destination path,
   and moves the source immediately.
+- The **Sources and data** pane is a reader-pane surface, not a modal. It opens
+  from the rail foot or an empty-list action, closes with the reader close
+  control or Escape, and returns focus to the opener. Source and folder
+  editors open over it; saving returns to the pane, which re-renders in place.
 - The source context menu offers **Add to channel**. It lists custom channels,
   disables ones that already include the source (or already cover all
   sources), and updates the chosen channel's membership without opening the

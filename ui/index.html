@@ -98,7 +98,7 @@
         </p>
         <div class="row feed-empty-actions">
           <button class="button" type="button" id="feed-empty-add">Add source</button>
-          <button class="button ghost" type="button" id="feed-empty-manage">Import OPML</button>
+          <button class="button ghost" type="button" id="feed-empty-manage">Manage sources</button>
           <button class="button" type="button" id="feed-empty-edit-channel" hidden>Edit channel</button>
         </div>
       </div>
@@ -114,7 +114,7 @@
     <div class="feed-splitter" id="feed-splitter" role="separator" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="900" aria-valuenow="460" tabindex="0" title="Drag to resize the reader"></div>
 
     <aside class="feed-reader" id="feed-reader" tabindex="-1" hidden aria-label="Reader">
-      <article class="feed-reader-inner">
+      <article class="feed-reader-inner" id="feed-item-pane">
         <header class="feed-reader-head">
           <div class="row spread feed-reader-top">
             <p class="eyebrow">Reader</p>
@@ -137,6 +137,146 @@
           </div>
         </details>
         <div class="feed-why" id="feed-reader-why-box" hidden></div>
+      </article>
+      <article class="feed-reader-inner feed-manage-pane" id="feed-manage-pane" hidden aria-labelledby="feed-manage-title">
+        <header class="feed-reader-head feed-manage-head">
+          <div class="row spread feed-reader-top">
+            <p class="eyebrow">Settings</p>
+            <button class="icon-button" type="button" id="feed-manage-close" aria-label="Close sources and data">×</button>
+          </div>
+          <h2 id="feed-manage-title" tabindex="-1">Sources and data</h2>
+          <div class="row spread feed-manage-toolbar">
+            <div class="row">
+              <button class="button" type="button" id="feed-manage-add">Add source</button>
+              <button class="button ghost" type="button" id="feed-manage-add-folder">New folder</button>
+              <button class="button ghost" type="button" id="feed-manage-refresh">Refresh all</button>
+            </div>
+            <span class="small muted" id="feed-manage-status"></span>
+          </div>
+        </header>
+        <div class="feed-manage-section feed-manage-sources-section">
+          <div class="feed-manage-section-head">
+            <p class="eyebrow">Sources and folders</p>
+            <button class="button ghost feed-manage-tree-all" type="button" id="feed-manage-expand" hidden>Expand all</button>
+          </div>
+          <p class="small muted feed-manage-section-help">Nested the same way as the source rail. Open a folder to see its sources and subfolders; use its actions menu to edit, hide, or delete it.</p>
+          <div class="feed-manage-sources" id="feed-manage-sources"></div>
+        </div>
+        <div class="feed-manage-section">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow">Connections</p>
+              <p class="small muted">Local app credentials for authenticated sources. Twitch uses an app Client ID and Client Secret; secrets stay in this device's SQLite database.</p>
+            </div>
+            <button class="button ghost" type="button" id="feed-manage-add-credential">Add connection</button>
+          </div>
+          <div class="feed-manage-credentials" id="feed-manage-credentials"></div>
+        </div>
+        <div class="feed-manage-section">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow">Channels</p>
+              <p class="small muted">Saved views with source membership and filters. Built-in channels are always available.</p>
+            </div>
+            <button class="button ghost" type="button" id="feed-manage-add-channel">Add channel</button>
+          </div>
+          <div class="feed-manage-channels" id="feed-manage-channels"></div>
+        </div>
+        <div class="feed-manage-section">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow" id="feed-hidden-heading">Hidden items</p>
+              <p class="small muted">
+                Hiding removes an item from every channel but does not delete it.
+                Read and saved state stay. Use the brief Undo toast after hiding,
+                or restore it here. Hiding also teaches the ranker to show less
+                like it.
+              </p>
+              <label class="feed-check feed-hidden-source-toggle">
+                <input type="checkbox" id="feed-show-hidden-sources">
+                <span>Show hidden sources, folders, channels, and their items</span>
+              </label>
+              <label class="feed-check feed-hidden-source-toggle">
+                <input type="checkbox" id="feed-blur-sensitive" checked>
+                <span>Blur sensitive list thumbnails</span>
+              </label>
+            </div>
+            <button class="button ghost" type="button" id="feed-hidden-refresh">Refresh</button>
+          </div>
+          <div class="feed-hidden-list" id="feed-hidden-list"></div>
+        </div>
+        <div class="feed-manage-section">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow">Export / import</p>
+              <p class="small muted">OPML imports RSS subscriptions. Feed config JSON carries sources, channels, filters, and folders.</p>
+            </div>
+            <div class="row">
+              <button class="button ghost" type="button" id="feed-opml-export">Export OPML</button>
+              <button class="button ghost" type="button" id="feed-config-export">Export config…</button>
+              <button class="button ghost" type="button" id="feed-opml-import">Import OPML</button>
+              <button class="button ghost" type="button" id="feed-config-import">Import config…</button>
+              <input type="file" id="feed-opml-file" accept=".opml,.xml,text/xml,application/xml" hidden>
+            </div>
+          </div>
+          <textarea id="feed-opml-text" class="mono feed-opml-text" rows="5" readonly placeholder="Export appears here."></textarea>
+        </div>
+        <div class="feed-manage-section">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow">Maintenance</p>
+              <p class="small muted" id="feed-maintenance-description">Create a consistent SQLite backup or remove expired items now.</p>
+              <p class="small feed-form-status" id="feed-size-warning" role="status" hidden></p>
+            </div>
+            <div class="row">
+              <button class="button ghost" type="button" id="feed-manage-backup">Create backup</button>
+              <button class="button ghost" type="button" id="feed-manage-prune">Prune now</button>
+            </div>
+          </div>
+          <p class="small muted" id="feed-maintenance-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="feed-manage-section feed-about">
+          <p class="eyebrow">How it works</p>
+          <p class="small muted">
+            Sources are fetched by a Rust sidecar on this machine. Items and reading
+            state live in <span class="mono">data/feed.db</span>. Remote images are
+            off by default; when enabled, the sidecar fetches and caches them
+            through the SSRF-safe client. Reader mode fetches the original article
+            when you click it, so that site sees your IP just like opening it
+            directly. No account, analytics, or recommendation service is
+            contacted.
+          </p>
+          <p class="small muted">
+            Backups are written under <span class="mono">data/backups/</span> (the 20 newest are kept) with
+            SQLite <span class="mono">VACUUM INTO</span>. To restore, stop the
+            module, replace <span class="mono">data/feed.db</span> with the backup,
+            and start it again. Saved/read state and learned weights travel with
+            the file.
+          </p>
+          <div class="feed-rank-box">
+            <p class="small muted" id="feed-rank-status">Learned ranking: checking…</p>
+            <button class="button ghost" type="button" id="feed-rank-reset" disabled>
+              Reset learned ranking
+            </button>
+          </div>
+          <details class="feed-learn-help">
+            <summary>What does the learned ranking use?</summary>
+            <p class="small muted">
+              Strong signals: saves, hides, more/less-like, and dwell of 5 seconds
+              or more. A dwell under 2 seconds is a weak negative; opens also feed
+              a decaying source/kind/tag/author/domain affinity.
+            </p>
+            <p class="small muted">
+              Features: source, source kind, tags, author, domain, language, and
+              whether the item has media. It does not read article text, use an
+              embedding, contact a model service, or learn across people.
+            </p>
+            <p class="small muted">
+              Reset clears both the learned weights and the interaction history.
+              Read/saved/hidden state stays.
+            </p>
+          </details>
+        </div>
       </article>
     </aside>
   </div>
@@ -195,151 +335,6 @@
           </div>
         </div>
       </form>
-    </section>
-  </div>
-
-  <div class="feed-modal-backdrop" id="feed-manage-modal" hidden>
-    <section class="feed-modal feed-modal-wide" role="dialog" aria-modal="true" aria-labelledby="feed-manage-title">
-      <header class="row spread feed-modal-head">
-        <div>
-          <p class="eyebrow">Settings</p>
-          <h2 id="feed-manage-title">Sources and data</h2>
-        </div>
-        <button class="icon-button" type="button" data-close="feed-manage-modal" aria-label="Close">×</button>
-      </header>
-      <div class="row spread feed-manage-toolbar">
-        <div class="row">
-          <button class="button" type="button" id="feed-manage-add">Add source</button>
-          <button class="button ghost" type="button" id="feed-manage-add-folder">New folder</button>
-          <button class="button ghost" type="button" id="feed-manage-refresh">Refresh all</button>
-        </div>
-        <span class="small muted" id="feed-manage-status"></span>
-      </div>
-      <div class="feed-manage-sources" id="feed-manage-sources"></div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow">Source folders</p>
-            <p class="small muted">Optional nested groups for the source rail. Deleting a folder moves its sources and subfolders up one level.</p>
-          </div>
-        </div>
-        <div class="feed-manage-folders" id="feed-manage-folders"></div>
-      </div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow">Connections</p>
-            <p class="small muted">Local app credentials for authenticated sources. Twitch uses an app Client ID and Client Secret; secrets stay in this device's SQLite database.</p>
-          </div>
-          <button class="button ghost" type="button" id="feed-manage-add-credential">Add connection</button>
-        </div>
-        <div class="feed-manage-credentials" id="feed-manage-credentials"></div>
-      </div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow">Channels</p>
-            <p class="small muted">Saved views with source membership and filters. Built-in channels are always available.</p>
-          </div>
-          <button class="button ghost" type="button" id="feed-manage-add-channel">Add channel</button>
-        </div>
-        <div class="feed-manage-channels" id="feed-manage-channels"></div>
-      </div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow" id="feed-hidden-heading">Hidden items</p>
-            <p class="small muted">
-              Hiding removes an item from every channel but does not delete it.
-              Read and saved state stay. Use the brief Undo toast after hiding,
-              or restore it here. Hiding also teaches the ranker to show less
-              like it.
-            </p>
-            <label class="feed-check feed-hidden-source-toggle">
-              <input type="checkbox" id="feed-show-hidden-sources">
-              <span>Show hidden sources, folders, channels, and their items</span>
-            </label>
-            <label class="feed-check feed-hidden-source-toggle">
-              <input type="checkbox" id="feed-blur-sensitive" checked>
-              <span>Blur sensitive list thumbnails</span>
-            </label>
-          </div>
-          <button class="button ghost" type="button" id="feed-hidden-refresh">Refresh</button>
-        </div>
-        <div class="feed-hidden-list" id="feed-hidden-list"></div>
-      </div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow">Export / import</p>
-            <p class="small muted">OPML imports RSS subscriptions. Feed config JSON carries sources, channels, filters, and folders.</p>
-          </div>
-          <div class="row">
-            <button class="button ghost" type="button" id="feed-opml-export">Export OPML</button>
-            <button class="button ghost" type="button" id="feed-config-export">Export config…</button>
-            <button class="button ghost" type="button" id="feed-opml-import">Import OPML</button>
-            <button class="button ghost" type="button" id="feed-config-import">Import config…</button>
-            <input type="file" id="feed-opml-file" accept=".opml,.xml,text/xml,application/xml" hidden>
-          </div>
-        </div>
-        <textarea id="feed-opml-text" class="mono feed-opml-text" rows="5" readonly placeholder="Export appears here."></textarea>
-      </div>
-      <div class="feed-manage-section">
-        <div class="row spread">
-          <div>
-            <p class="eyebrow">Maintenance</p>
-            <p class="small muted" id="feed-maintenance-description">Create a consistent SQLite backup or remove expired items now.</p>
-            <p class="small feed-form-status" id="feed-size-warning" role="status" hidden></p>
-          </div>
-          <div class="row">
-            <button class="button ghost" type="button" id="feed-manage-backup">Create backup</button>
-            <button class="button ghost" type="button" id="feed-manage-prune">Prune now</button>
-          </div>
-        </div>
-        <p class="small muted" id="feed-maintenance-status" role="status" aria-live="polite"></p>
-      </div>
-      <div class="feed-manage-section feed-about">
-        <p class="eyebrow">How it works</p>
-        <p class="small muted">
-          Sources are fetched by a Rust sidecar on this machine. Items and reading
-          state live in <span class="mono">data/feed.db</span>. Remote images are
-          off by default; when enabled, the sidecar fetches and caches them
-          through the SSRF-safe client. Reader mode fetches the original article
-          when you click it, so that site sees your IP just like opening it
-          directly. No account, analytics, or recommendation service is
-          contacted.
-        </p>
-        <p class="small muted">
-          Backups are written under <span class="mono">data/backups/</span> (the 20 newest are kept) with
-          SQLite <span class="mono">VACUUM INTO</span>. To restore, stop the
-          module, replace <span class="mono">data/feed.db</span> with the backup,
-          and start it again. Saved/read state and learned weights travel with
-          the file.
-        </p>
-        <div class="feed-rank-box">
-          <p class="small muted" id="feed-rank-status">Learned ranking: checking…</p>
-          <button class="button ghost" type="button" id="feed-rank-reset" disabled>
-            Reset learned ranking
-          </button>
-        </div>
-        <details class="feed-learn-help">
-          <summary>What does the learned ranking use?</summary>
-          <p class="small muted">
-            Strong signals: saves, hides, more/less-like, and dwell of 5 seconds
-            or more. A dwell under 2 seconds is a weak negative; opens also feed
-            a decaying source/kind/tag/author/domain affinity.
-          </p>
-          <p class="small muted">
-            Features: source, source kind, tags, author, domain, language, and
-            whether the item has media. It does not read article text, use an
-            embedding, contact a model service, or learn across people.
-          </p>
-          <p class="small muted">
-            Reset clears both the learned weights and the interaction history.
-            Read/saved/hidden state stays.
-          </p>
-        </details>
-      </div>
     </section>
   </div>
 
@@ -651,8 +646,14 @@
 
   <div class="feed-source-menu" id="feed-source-menu" role="menu" hidden>
     <p class="feed-source-menu-name" id="feed-source-menu-name"></p>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-edit">
+      Edit source…
+    </button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-refresh">
       Refresh just this source
+    </button>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-older">
+      Fetch older items
     </button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-enabled">
       Pause refresh
@@ -667,6 +668,12 @@
       <span class="feed-source-menu-chevron" aria-hidden="true">›</span>
     </button>
     <div class="feed-source-submenu" id="feed-source-menu-folders" role="menu" hidden></div>
+    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-source-menu-duplicate">
+      Duplicate source
+    </button>
+    <button class="feed-source-menu-item is-danger" type="button" role="menuitem" id="feed-source-menu-delete">
+      Delete source…
+    </button>
   </div>
 
   <div class="feed-modal-backdrop" id="feed-confirm-modal" hidden>

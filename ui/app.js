@@ -24,6 +24,8 @@
     openToken: 0,
     activeIndex: -1,
     selected: null,
+    manageOpen: false,
+    manageReturnFocus: null,
     openedAt: 0,
     readTimer: null,
     editSourceId: null,
@@ -53,6 +55,7 @@
     blurSensitiveThumbnails: true,
     sourcesExpanded: false,
     collapsedFolders: new Set(),
+    manageExpandedFolders: new Set(),
     editFolderId: null,
     configImport: null,
   };
@@ -336,7 +339,7 @@
         const next = viewId && state.channelViewId !== viewId ? viewId : null;
         if (next === state.channelViewId) return;
         state.channelViewId = next;
-        if (state.selected) closeReader();
+        if (state.selected || state.manageOpen) closeReader();
         updateHeader();
         loadItems({ reset: true });
       });
@@ -404,9 +407,7 @@
       state.status = await api("GET", withVisibility("/api/v1/status"));
       updateAutoRefreshButton();
       updateCounts();
-      if ($("feed-manage-modal") && !$("feed-manage-modal").hidden) {
-        updateMaintenanceDescription();
-      }
+      if (state.manageOpen) updateMaintenanceDescription();
     } catch {
       // The list view already renders a useful error; status is supplementary.
     }
@@ -511,7 +512,6 @@
     }
     renderSources();
     renderManageSources();
-    renderManageFolders();
     renderManageCredentials();
     renderManageChannels();
     updateCounts();
@@ -544,7 +544,7 @@
   };
 
   const switchChannel = (id) => {
-    if (state.selected) closeReader();
+    if (state.selected || state.manageOpen) closeReader();
     state.channel = id;
     state.channelViewId = null;
     state.source = null;
@@ -996,6 +996,8 @@
         ? "Stop scheduled refresh; manual refresh still works"
         : "Resume scheduled refresh";
     }
+    const older = $("feed-source-menu-older");
+    if (older) older.hidden = !sourceSupportsOlder(source);
     renderSourceMenuChannels(source);
     renderSourceMenuFolders(source);
     closeSourceSubmenus();
@@ -1003,7 +1005,7 @@
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
     fitSourceMenu();
-    $("feed-source-menu-refresh")?.focus();
+    $("feed-source-menu-edit")?.focus();
   };
 
   const refreshSourceOnly = async (source) => {
@@ -1030,6 +1032,48 @@
     }
   };
 
+  const fetchOlderSource = async (source) => {
+    closeSourceMenu({ restoreFocus: false });
+    showToast("Fetching older items…");
+    try {
+      await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/backfill`);
+      await new Promise((resolve) => window.setTimeout(resolve, 1800));
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      showToast("Older items requested");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
+  const deleteSource = async (source) => {
+    const confirmed = await showConfirm({
+      title: "Delete source?",
+      message: `Delete “${source.name}” and all of its items? Saved items from this source are deleted too.`,
+      confirmLabel: "Delete source",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api("DELETE", `/api/v1/sources/${encodeURIComponent(source.id)}`);
+      if (state.source === source.id) state.source = null;
+      if (state.selected) closeReader();
+      await Promise.all([
+        loadSources(),
+        loadChannels(),
+        loadItems({ reset: true }),
+        loadStatus(),
+      ]);
+      showToast("Source deleted");
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    }
+  };
+
   const addSourceToChannel = async (source, channel) => {
     closeSourceMenu({ restoreFocus: false });
     const sourceIds = [...new Set([...(channel.source_ids || []), source.id])];
@@ -1037,7 +1081,7 @@
       await api("PATCH", `/api/v1/channels/${encodeURIComponent(channel.id)}`, {
         source_ids: sourceIds,
       });
-      if (state.selected) closeReader();
+      if (state.selected || state.manageOpen) closeReader();
       state.search = "";
       const search = $("feed-search");
       if (search) search.value = "";
@@ -1192,7 +1236,7 @@
         event.preventDefault();
         return;
       }
-      if (state.selected) closeReader();
+      if (state.selected || state.manageOpen) closeReader();
       state.source = state.source === source.id ? null : source.id;
       state.channel = "all";
       state.channelViewId = null;
@@ -1810,6 +1854,28 @@
     }
   };
 
+  const setReaderPane = (pane) => {
+    const itemPane = $("feed-item-pane");
+    const managePane = $("feed-manage-pane");
+    if (itemPane) itemPane.hidden = pane !== "item";
+    if (managePane) managePane.hidden = pane !== "manage";
+    $("feed-reader")?.setAttribute(
+      "aria-label",
+      pane === "manage" ? "Sources and data" : "Reader"
+    );
+  };
+
+  const openReaderPane = (pane) => {
+    setReaderPane(pane);
+    const reader = $("feed-reader");
+    if (reader) {
+      reader.hidden = false;
+      reader.scrollTop = 0;
+    }
+    const app = $("feed-app");
+    if (app) app.dataset.reader = "open";
+  };
+
   const openItem = async (id) => {
     const token = ++state.openToken;
     window.clearTimeout(state.readTimer);
@@ -1818,18 +1884,13 @@
       const detail = await api("GET", `/api/v1/items/${encodeURIComponent(id)}`);
       if (token !== state.openToken) return;
       state.selected = detail;
+      state.manageOpen = false;
       state.openedAt = Date.now();
       renderReader(detail);
       renderWhy(null);
       loadWhy(detail.id);
-      const reader = $("feed-reader");
-      if (reader) {
-        reader.hidden = false;
-        reader.scrollTop = 0;
-        reader.focus();
-      }
-      const app = $("feed-app");
-      if (app) app.dataset.reader = "open";
+      openReaderPane("item");
+      $("feed-reader")?.focus();
       state.activeIndex = state.items.findIndex((item) => item.id === id);
       renderList();
       api("POST", `/api/v1/items/${encodeURIComponent(id)}/interactions`, {
@@ -2158,14 +2219,24 @@
     flushDwell();
     window.clearTimeout(state.readTimer);
     const focusId = state.selected?.id;
+    const wasManage = state.manageOpen;
     const reader = $("feed-reader");
     if (reader) reader.hidden = true;
     const app = $("feed-app");
     if (app) app.dataset.reader = "closed";
     state.selected = null;
+    state.manageOpen = false;
     state.activeIndex = -1;
+    setReaderPane("item");
     renderWhy(null);
     renderList();
+    if (wasManage) {
+      const returnFocus = state.manageReturnFocus;
+      state.manageReturnFocus = null;
+      if (returnFocus?.isConnected) returnFocus.focus();
+      else $("feed-manage")?.focus();
+      return;
+    }
     const target = focusId
       ? document.querySelector(`.feed-item[data-id="${focusId}"]`)
       : null;
@@ -2235,6 +2306,14 @@
   };
 
   const kindMeta = (kind) => (state.meta?.source_kinds || []).find((entry) => entry.kind === kind);
+
+  const sourceSupportsOlder = (source) => {
+    const kind = kindMeta(source.kind);
+    return Boolean(
+      kind?.supports_backfill &&
+        !(source.kind === "huggingface" && source.config?.mode !== "daily_papers")
+    );
+  };
 
   const renderSourcePresets = (kind) => {
     const container = $("feed-source-presets");
@@ -2813,172 +2892,192 @@
   const renderManageSources = () => {
     const list = $("feed-manage-sources");
     if (!list) return;
-    if (!state.sources.length) {
+    const expandButton = $("feed-manage-expand");
+    const allExpanded =
+      state.folders.length > 0 &&
+      state.folders.every((folder) => state.manageExpandedFolders.has(folder.id));
+    if (expandButton) {
+      expandButton.hidden = !state.folders.length;
+      expandButton.textContent = allExpanded ? "Collapse all" : "Expand all";
+    }
+
+    if (!state.sources.length && !state.folders.length) {
       const empty = document.createElement("p");
-      empty.className = "small muted";
-      empty.style.padding = "12px";
-      empty.textContent = "No sources yet.";
+      empty.className = "small muted feed-manage-empty";
+      empty.textContent = "No sources yet. Use Add source to create one.";
       list.replaceChildren(empty);
       return;
     }
-    list.replaceChildren(
-      ...state.sources.map((source) => {
-        const row = document.createElement("div");
-        row.className = "feed-manage-source";
-        row.dataset.error = String(Boolean(source.last_error));
-        row.dataset.attention = String(Boolean(source.needs_attention));
-        row.dataset.hidden = String(Boolean(source.hidden));
 
-        const info = document.createElement("div");
-        const name = document.createElement("div");
-        name.className = "feed-manage-source-name";
-        const dot = document.createElement("span");
-        dot.className = "feed-source-dot";
-        dot.dataset.kind = source.kind;
-        const label = document.createElement("span");
-        label.textContent = source.name;
-        name.append(dot, label);
-
-        const meta = document.createElement("p");
-        meta.className = "feed-manage-source-meta";
-        const intervalMinutes = Math.max(1, Math.round(source.interval_seconds / 60));
-        const pieces = [
-          source.kind,
-          `${intervalMinutes}m`,
-          `${fmtNumber(source.item_count)} items`,
-        ];
-        if (!source.enabled) pieces.push("paused");
-        if (source.hidden) pieces.push("hidden");
-        const path = folderPath(source.folder_id);
-        if (path) pieces.push(path);
-        if (source.needs_attention) pieces.push("needs attention");
-        if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
-        if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
-        if (source.last_error) pieces.push(source.last_error);
-        meta.textContent = pieces.join(" · ");
-        info.append(name, meta);
-
-        const actions = document.createElement("div");
-        actions.className = "feed-manage-source-actions";
-
-        const kind = kindMeta(source.kind);
-        const supportsOlder =
-          kind?.supports_backfill &&
-          !(source.kind === "huggingface" && source.config?.mode !== "daily_papers");
-        if (supportsOlder) {
-          const older = document.createElement("button");
-          older.type = "button";
-          older.className = "button ghost";
-          older.textContent = "Older";
-          older.title = "Fetch one older upstream page";
-          older.addEventListener("click", async () => {
-            older.disabled = true;
-            try {
-              await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/backfill`);
-              showToast("Fetching older items…");
-              window.setTimeout(async () => {
-                await Promise.all([
-                  loadSources(),
-                  loadChannels(),
-                  loadItems({ reset: true }),
-                  loadStatus(),
-                ]);
-              }, 1800);
-            } catch (error) {
-              showToast(errorMessage(error), "bad");
-            } finally {
-              older.disabled = false;
-            }
-          });
-          actions.append(older);
-        }
-
-        const edit = document.createElement("button");
-        edit.type = "button";
-        edit.className = "button ghost";
-        edit.textContent = "Edit";
-        edit.addEventListener("click", () => {
-          closeModal("feed-manage-modal");
-          openSourceModal(source);
-        });
-
-        const duplicate = document.createElement("button");
-        duplicate.type = "button";
-        duplicate.className = "button ghost";
-        duplicate.textContent = "Duplicate";
-        duplicate.title = "Create a new source from this configuration";
-        duplicate.addEventListener("click", () => {
-          closeModal("feed-manage-modal");
-          openSourceModal(source, { duplicate: true });
-        });
-
-        const refresh = document.createElement("button");
-        refresh.type = "button";
-        refresh.className = "button ghost";
-        refresh.textContent = "Refresh";
-        refresh.addEventListener("click", async () => {
-          refresh.disabled = true;
-          try {
-            await api("POST", `/api/v1/sources/${encodeURIComponent(source.id)}/refresh`);
-            showToast("Refresh queued");
-            window.setTimeout(async () => {
-              await Promise.all([loadSources(), loadChannels(), loadStatus()]);
-            }, 1200);
-          } catch (error) {
-            showToast(errorMessage(error), "bad");
-          } finally {
-            refresh.disabled = false;
-          }
-        });
-
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "button ghost";
-        toggle.textContent = source.enabled ? "Pause" : "Resume";
-        toggle.addEventListener("click", async () => {
-          try {
-            await api("PATCH", `/api/v1/sources/${encodeURIComponent(source.id)}`, {
-              enabled: !source.enabled,
-            });
-            await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true })]);
-            showToast(source.enabled ? "Source paused" : "Source resumed");
-          } catch (error) {
-            showToast(errorMessage(error), "bad");
-          }
-        });
-
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "button ghost";
-        remove.textContent = "Delete";
-        remove.addEventListener("click", async () => {
-          const confirmed = await showConfirm({
-            title: "Delete source?",
-            message: `Delete “${source.name}” and all of its items? Saved items from this source are deleted too.`,
-            confirmLabel: "Delete source",
-            danger: true,
-          });
-          if (!confirmed) return;
-          remove.disabled = true;
-          remove.textContent = "Deleting…";
-          try {
-            await api("DELETE", `/api/v1/sources/${encodeURIComponent(source.id)}`);
-            if (state.source === source.id) state.source = null;
-            if (state.selected) closeReader();
-            await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
-            showToast("Source deleted");
-          } catch (error) {
-            remove.disabled = false;
-            remove.textContent = "Delete";
-            showToast(errorMessage(error), "bad");
-          }
-        });
-
-        actions.append(edit, duplicate, refresh, toggle, remove);
-        row.append(info, actions);
-        return row;
-      })
+    const knownFolders = new Set(state.folders.map((folder) => folder.id));
+    const rootSources = state.sources.filter(
+      (source) => !source.folder_id || !knownFolders.has(source.folder_id)
     );
+
+    const badge = (text) => {
+      const element = document.createElement("span");
+      element.className = "feed-source-hidden";
+      element.textContent = text;
+      return element;
+    };
+
+    const renderSourceRow = (source, depth) => {
+      const row = document.createElement("div");
+      row.className = "feed-manage-source";
+      row.style.paddingLeft = `${10 + depth * 16}px`;
+      row.dataset.error = String(Boolean(source.last_error));
+      row.dataset.attention = String(Boolean(source.needs_attention));
+      row.dataset.hidden = String(Boolean(source.hidden));
+
+      const info = document.createElement("div");
+      info.className = "feed-manage-source-info";
+      const name = document.createElement("div");
+      name.className = "feed-manage-source-name";
+      const dot = document.createElement("span");
+      dot.className = "feed-source-dot";
+      dot.dataset.kind = source.kind;
+      const label = document.createElement("span");
+      label.textContent = source.name;
+      name.append(dot, label);
+      if (!source.enabled) name.append(badge("paused"));
+      if (source.hidden) name.append(badge("hidden"));
+
+      const meta = document.createElement("p");
+      meta.className = "feed-manage-source-meta";
+      const intervalMinutes = Math.max(1, Math.round(source.interval_seconds / 60));
+      const pieces = [
+        source.kind,
+        `${intervalMinutes}m`,
+        `${fmtNumber(source.item_count)} items`,
+      ];
+      if (source.needs_attention) pieces.push("needs attention");
+      if (source.last_success_at) pieces.push(`ok ${fmtAgo(source.last_success_at)}`);
+      if (source.next_fetch_at) pieces.push(`next ${fmtNext(source.next_fetch_at)}`);
+      if (source.last_error) pieces.push(source.last_error);
+      meta.textContent = pieces.join(" · ");
+      info.append(name, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "feed-manage-source-actions";
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "button ghost";
+      edit.textContent = "Edit";
+      edit.addEventListener("click", () => openSourceModal(source));
+
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "icon-button feed-manage-more";
+      more.textContent = "⋯";
+      more.title = "Source actions";
+      more.setAttribute("aria-label", `Actions for ${source.name}`);
+      more.setAttribute("aria-haspopup", "menu");
+      more.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const rect = more.getBoundingClientRect();
+        openSourceMenu(source, rect.left, rect.bottom + 4, more);
+      });
+
+      actions.append(edit, more);
+      row.append(info, actions);
+      return row;
+    };
+
+    const renderFolder = (folder, depth) => {
+      const branch = document.createElement("div");
+      branch.className = "feed-manage-branch";
+      const expanded = state.manageExpandedFolders.has(folder.id);
+      const count = folderSourceCount(folder.id, state.sources);
+      const subfolders = state.folders.filter(
+        (child) => child.parent_id === folder.id
+      ).length;
+
+      const row = document.createElement("div");
+      row.className = "feed-manage-folder-row";
+      row.dataset.hidden = String(Boolean(folder.hidden));
+      row.style.paddingLeft = `${8 + depth * 16}px`;
+
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "feed-manage-folder-toggle";
+      toggle.setAttribute("aria-expanded", String(expanded));
+      const chevron = document.createElement("span");
+      chevron.className = "feed-manage-folder-chevron";
+      chevron.textContent = "›";
+      chevron.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.className = "feed-manage-folder-label";
+      const name = document.createElement("span");
+      name.className = "feed-manage-folder-name";
+      name.textContent = folder.name;
+      const meta = document.createElement("span");
+      meta.className = "feed-manage-folder-meta";
+      const pieces = [
+        `${fmtNumber(count)} source${count === 1 ? "" : "s"}`,
+      ];
+      if (subfolders) {
+        pieces.push(`${fmtNumber(subfolders)} subfolder${subfolders === 1 ? "" : "s"}`);
+      }
+      if (folder.hidden) pieces.push("hidden");
+      meta.textContent = pieces.join(" · ");
+      label.append(name, meta);
+      toggle.append(chevron, label);
+      toggle.addEventListener("click", () => {
+        if (state.manageExpandedFolders.has(folder.id)) {
+          state.manageExpandedFolders.delete(folder.id);
+        } else {
+          state.manageExpandedFolders.add(folder.id);
+        }
+        renderManageSources();
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "feed-manage-folder-actions";
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "icon-button feed-manage-more";
+      more.textContent = "⋯";
+      more.title = "Folder actions";
+      more.setAttribute("aria-label", `Actions for ${folder.name}`);
+      more.setAttribute("aria-haspopup", "menu");
+      more.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const rect = more.getBoundingClientRect();
+        openFolderMenu(folder, rect.left, rect.bottom + 4, more);
+      });
+      actions.append(more);
+      row.append(toggle, actions);
+
+      const children = document.createElement("div");
+      children.className = "feed-manage-folder-children";
+      children.hidden = !expanded;
+      children.append(
+        ...state.sources
+          .filter((source) => source.folder_id === folder.id)
+          .map((source) => renderSourceRow(source, depth + 1)),
+        ...state.folders
+          .filter((child) => (child.parent_id || null) === folder.id)
+          .sort((left, right) => left.name.localeCompare(right.name))
+          .map((child) => renderFolder(child, depth + 1))
+      );
+      branch.append(row, children);
+      return branch;
+    };
+
+    const folders = state.folders
+      .filter((folder) => !folder.parent_id)
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map((folder) => renderFolder(folder, 0));
+
+    const nodes = [...folders];
+    if (rootSources.length && folders.length) {
+      const heading = document.createElement("div");
+      heading.className = "feed-manage-group-label";
+      heading.textContent = "Unfiled sources";
+      nodes.push(heading);
+    }
+    nodes.push(...rootSources.map((source) => renderSourceRow(source, 0)));
+    list.replaceChildren(...nodes);
   };
 
   const renderHiddenItems = (items) => {
@@ -3059,24 +3158,30 @@
   };
 
   const openManage = () => {
-    rememberModalFocus();
+    state.manageReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.openToken += 1;
+    flushDwell();
+    window.clearTimeout(state.readTimer);
+    state.selected = null;
+    state.activeIndex = -1;
+    state.manageOpen = true;
+    renderWhy(null);
+    renderList();
     const hiddenToggle = $("feed-show-hidden-sources");
     if (hiddenToggle) hiddenToggle.checked = state.showHiddenSources;
     const blurToggle = $("feed-blur-sensitive");
     if (blurToggle) blurToggle.checked = state.blurSensitiveThumbnails;
     renderManageSources();
-    renderManageFolders();
     renderManageCredentials();
     renderManageChannels();
     renderRankStatus();
     updateMaintenanceDescription();
     loadRankStatus();
     loadHiddenItems();
-    const modal = $("feed-manage-modal");
-    if (modal) {
-      modal.hidden = false;
-      $("feed-manage-add")?.focus();
-    }
+    openReaderPane("manage");
+    closeRail();
+    $("feed-manage-title")?.focus();
   };
 
 
@@ -3440,7 +3545,7 @@
         saved = await api("POST", "/api/v1/channels", body);
       }
       closeModal("feed-channel-modal");
-      if (state.selected) closeReader();
+      if (state.selected || state.manageOpen) closeReader();
       state.channel = saved?.id || state.channel;
       state.channelViewId = null;
       state.source = null;
@@ -3629,80 +3734,6 @@
     }
   };
 
-  const renderManageFolders = () => {
-    const container = $("feed-manage-folders");
-    if (!container) return;
-    if (!state.folders.length) {
-      const empty = document.createElement("p");
-      empty.className = "small muted";
-      empty.textContent = "No folders yet. Folders are optional.";
-      container.replaceChildren(empty);
-      return;
-    }
-    const rows = [];
-    const walk = (parentId, depth) => {
-      state.folders
-        .filter((folder) => (folder.parent_id || null) === parentId)
-        .sort((left, right) => left.name.localeCompare(right.name))
-        .forEach((folder) => {
-          const row = document.createElement("div");
-          row.className = "feed-manage-folder";
-          row.dataset.hidden = String(Boolean(folder.hidden));
-          row.style.paddingLeft = `${10 + depth * 18}px`;
-          const info = document.createElement("div");
-          const name = document.createElement("div");
-          name.className = "feed-manage-folder-name";
-          name.textContent = folder.name;
-          const meta = document.createElement("p");
-          meta.className = "feed-manage-folder-meta";
-          const count = folderSourceCount(folder.id, state.sources);
-          const subfolders = state.folders.filter(
-            (child) => child.parent_id === folder.id
-          ).length;
-          const pieces = [
-            `${fmtNumber(count)} source${count === 1 ? "" : "s"}`,
-          ];
-          if (folder.hidden) pieces.push("hidden");
-          if (subfolders) {
-            pieces.push(
-              `${fmtNumber(subfolders)} subfolder${subfolders === 1 ? "" : "s"}`
-            );
-          }
-          meta.textContent = pieces.join(" · ");
-          info.append(name, meta);
-
-          const actions = document.createElement("div");
-          actions.className = "feed-manage-folder-actions";
-          const edit = document.createElement("button");
-          edit.type = "button";
-          edit.className = "button ghost";
-          edit.textContent = "Edit";
-          edit.addEventListener("click", () => {
-            closeModal("feed-manage-modal");
-            openFolderModal(folder);
-          });
-          const visibility = document.createElement("button");
-          visibility.type = "button";
-          visibility.className = "button ghost";
-          visibility.textContent = folder.hidden ? "Unhide" : "Hide";
-          visibility.addEventListener("click", async () => {
-            await setFolderHidden(folder.id, !folder.hidden);
-          });
-          const remove = document.createElement("button");
-          remove.type = "button";
-          remove.className = "button ghost";
-          remove.textContent = "Delete";
-          remove.addEventListener("click", () => deleteFolder(folder.id));
-          actions.append(edit, visibility, remove);
-          row.append(info, actions);
-          rows.push(row);
-          walk(folder.id, depth + 1);
-        });
-    };
-    walk(null, 0);
-    container.replaceChildren(...rows);
-  };
-
   const renderManageChannels = () => {
     const container = $("feed-manage-channels");
     if (!container) return;
@@ -3766,7 +3797,6 @@
         edit.className = "button ghost";
         edit.textContent = "Edit";
         edit.addEventListener("click", () => {
-          closeModal("feed-manage-modal");
           openChannelModal(channel);
         });
         const remove = document.createElement("button");
@@ -4548,7 +4578,6 @@
   const wireEvents = () => {
     $("feed-add-channel")?.addEventListener("click", () => openChannelModal());
     $("feed-manage-add-channel")?.addEventListener("click", () => {
-      closeModal("feed-manage-modal");
       openChannelModal();
     });
     $("feed-channel-form")?.addEventListener("submit", saveChannel);
@@ -4616,19 +4645,27 @@
       openFolderModal();
     });
     $("feed-manage-add-credential")?.addEventListener("click", () => {
-      closeModal("feed-manage-modal");
       openCredentialModal();
     });
     $("feed-credential-form")?.addEventListener("submit", saveCredential);
     $("feed-manage-add-folder")?.addEventListener("click", () => {
-      closeModal("feed-manage-modal");
       openFolderModal();
+    });
+    $("feed-manage-expand")?.addEventListener("click", () => {
+      const ids = state.folders.map((folder) => folder.id);
+      const allExpanded =
+        ids.length > 0 && ids.every((id) => state.manageExpandedFolders.has(id));
+      state.manageExpandedFolders = allExpanded ? new Set() : new Set(ids);
+      renderManageSources();
     });
     $("feed-folder-form")?.addEventListener("submit", saveFolder);
     $("feed-folder-delete")?.addEventListener("click", () => {
       if (state.editFolderId) deleteFolder(state.editFolderId);
     });
-    $("feed-manage")?.addEventListener("click", openManage);
+    $("feed-manage")?.addEventListener("click", () => {
+      if (state.manageOpen) closeReader();
+      else openManage();
+    });
     $("feed-empty-add")?.addEventListener("click", () => {
       const channel = channelMeta();
       if (channel && !channel.builtin) {
@@ -4643,7 +4680,6 @@
       if (channel) openChannelModal(channel);
     });
     $("feed-manage-add")?.addEventListener("click", () => {
-      closeModal("feed-manage-modal");
       openSourceModal();
     });
     $("feed-refresh")?.addEventListener("click", refreshAll);
@@ -4700,10 +4736,30 @@
         closeSourceMenu({ restoreFocus: false });
       }
     });
+    $("feed-source-menu-edit")?.addEventListener("click", () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      closeSourceMenu({ restoreFocus: false });
+      if (source) openSourceModal(source);
+    });
     $("feed-source-menu-refresh")?.addEventListener("click", () => {
       const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
       if (source) refreshSourceOnly(source);
       else closeSourceMenu();
+    });
+    $("feed-source-menu-older")?.addEventListener("click", () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      if (source) fetchOlderSource(source);
+      else closeSourceMenu();
+    });
+    $("feed-source-menu-duplicate")?.addEventListener("click", () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      closeSourceMenu({ restoreFocus: false });
+      if (source) openSourceModal(source, { duplicate: true });
+    });
+    $("feed-source-menu-delete")?.addEventListener("click", () => {
+      const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
+      closeSourceMenu({ restoreFocus: false });
+      if (source) deleteSource(source);
     });
     $("feed-source-menu-enabled")?.addEventListener("click", async () => {
       const source = state.sources.find((entry) => entry.id === state.sourceMenuId);
@@ -4793,7 +4849,7 @@
       window.clearTimeout(state.searchTimer);
       state.searchTimer = window.setTimeout(() => {
         state.search = search.value.trim();
-        if (state.selected) closeReader();
+        if (state.selected || state.manageOpen) closeReader();
         updateHeader();
         loadItems({ reset: true });
       }, 280);
@@ -4802,7 +4858,7 @@
       if (event.key === "Escape") {
         search.value = "";
         state.search = "";
-        if (state.selected) closeReader();
+        if (state.selected || state.manageOpen) closeReader();
         updateHeader();
         loadItems({ reset: true });
       }
@@ -4810,6 +4866,7 @@
 
     $("feed-load-more")?.addEventListener("click", () => loadItems({ append: true }));
     $("feed-reader-close")?.addEventListener("click", closeReader);
+    $("feed-manage-close")?.addEventListener("click", closeReader);
     $("feed-reader")?.addEventListener("contextmenu", (event) => {
       if (!state.selected) return;
       if (event.target instanceof Element && event.target.closest("a")) return;
@@ -5079,7 +5136,7 @@
           });
           return;
         }
-        if (state.selected) {
+        if (state.selected || state.manageOpen) {
           closeReader();
           return;
         }

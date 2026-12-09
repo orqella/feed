@@ -2,6 +2,24 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.18.0
+
+- Open **Sources and data** as a reader pane instead of a wide modal. The pane
+  uses the existing reader splitter and full-screen mobile sheet, keeps its
+  scroll position, and returns focus to the control that opened it.
+- Replace the flat source list and separate folder list with one collapsible
+  **source tree**. Folders, nested folders, and their sources are shown
+  together like the rail, including hidden sources with a `hidden` badge.
+  Folders start collapsed and a single **Expand all / Collapse all** control
+  switches the whole tree.
+- Add **Edit**, **Fetch older items**, **Duplicate**, and **Delete** to the
+  source actions menu, and use a compact per-row actions menu in the manager.
+  Source and folder editor dialogs now open over the pane and return to it
+  after saving.
+- Rename the empty-state **Import OPML** action to **Manage sources**, matching
+  what it actually opens.
+- No database migration or user-visible data change.
+
 ## 0.17.0
 
 - Remove the click-to-load **YouTube and Twitch players** added in 0.16.0.
