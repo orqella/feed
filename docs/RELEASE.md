@@ -33,7 +33,7 @@ Add one artifact per platform to `module.toml`:
 ```toml
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.21.0/feed-server-linux-x86_64"
+url = "https://github.com/orqella/feed/releases/download/v0.21.1/feed-server-linux-x86_64"
 sha256 = "..."
 ```
 
@@ -50,7 +50,7 @@ Commit all release files first, then sign the committed tree:
 # produce a signature that a clean clone cannot reproduce.
 ./scripts/sign-release.sh
 git add ORQELLA_SIGNATURE.json
-git commit -m "Sign Feed 0.21.0"
+git commit -m "Sign Feed 0.21.1"
 
 # Print the public key/fingerprint for trust instructions.
 orqella module key
