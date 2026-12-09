@@ -77,15 +77,15 @@ async fn resolve_channel_id(ctx: &FetchContext<'_>, channel: &str) -> Result<Str
         return Ok(channel.to_string());
     }
 
-    if let Ok(url) = url::Url::parse(channel) {
-        if let Some(path) = url.path_segments() {
-            let parts: Vec<&str> = path.collect();
-            if let Some(index) = parts.iter().position(|part| *part == "channel")
-                && let Some(id) = parts.get(index + 1)
-                && is_channel_id(id)
-            {
-                return Ok((*id).to_string());
-            }
+    if let Ok(url) = url::Url::parse(channel)
+        && let Some(path) = url.path_segments()
+    {
+        let parts: Vec<&str> = path.collect();
+        if let Some(index) = parts.iter().position(|part| *part == "channel")
+            && let Some(id) = parts.get(index + 1)
+            && is_channel_id(id)
+        {
+            return Ok((*id).to_string());
         }
     }
 

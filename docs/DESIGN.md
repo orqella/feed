@@ -1,11 +1,12 @@
 # Feed — design
 
-Status: v0.20.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.21.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
-accessibility, release workflow) are implemented. Optional embeddings and
-hosted signed artifacts remain external follow-ups. The implementation plan is
+accessibility, release workflow) are implemented. Optional local semantic
+embeddings are implemented behind a setting; hosted signed artifacts remain an
+external follow-up. The implementation plan is
 in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
 in [`SOURCES.md`](SOURCES.md).
@@ -44,9 +45,9 @@ The product has three layers:
 2. **Channels** — user-defined views that combine sources and filters
    ("Rust", "AI research", "Gaming"). Built-in views are All, For You, and
    Saved.
-3. **Ranking** — deterministic channel filters plus a transparent, locally
-   learned score. The user can always see why an item was ranked, hide or mute
-   signals, and reset the model.
+3. **Ranking** — deterministic channel filters plus a local score driven by
+   explicit actions, affinity, and optional semantic similarity. The user can
+   hide or mute signals and reset the model.
 
 The first usable version covered Hacker News, Lobsters, Civitai, and generic
 RSS. The federated, research, and gaming adapters followed once storage,
@@ -395,6 +396,12 @@ CREATE TABLE embeddings (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE embedding_clusters (
+  item_id    TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  cluster_id INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE fetch_runs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   source_id    TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -685,6 +692,8 @@ Deterministic features are computed from the item and its source:
 | `tag_affinity` | mean affinity for the item's tags |
 | `author_affinity` | deterministic affinity for the author |
 | `domain_affinity` | deterministic affinity for the URL host |
+| `semantic_similarity` | cosine similarity to the local explicit-interest vector |
+| `semantic_cluster` | local k-means cluster over item embeddings |
 | `channel_match` | boost for explicit channel sources/labels |
 | `seen_penalty` | `min(seen_count, 5) * w_seen` without an open |
 | `read_penalty` | large negative for already read, unless "show read" |
@@ -697,11 +706,12 @@ research 3d, releases 7d, games 7d. These are priors, not hard rules.
 ### 8.4 Score v1 (hand-tuned)
 
 ```text
-base = 0.45 * freshness
-     + 0.10 * engagement
+base = 0.40 * freshness
+     + 0.05 * engagement
      + 0.15 * channel_match
      + 0.15 * (tag_affinity + author_affinity + domain_affinity) / 3
      + 0.15 * (source_affinity + kind_affinity) / 2
+     + 0.10 * semantic_similarity
      - 0.15 * seen_penalty
      - 0.50 * read_penalty
 ```
@@ -721,8 +731,11 @@ The local logistic layer is implemented in `rank.rs` and `interest_weights`:
 - Neutral: reader open, dwell < 20s, hide/unhide, mark-read, and impressions.
 - Hides are a visibility control and never train the ranker or the affinity
   snapshot.
-- The update is `w_f += learning_rate * (label - p) * x_f`, with a bias term,
-  weights clamped to ±5, and a learning rate that decays as interactions
+- Explicit positive and negative items train a pairwise RankNet-style update
+  when both sides exist: `w += learning_rate * sigmoid(score_negative -
+  score_positive) * (x_positive - x_negative)`. Without an opposite example,
+  the pointwise update `w_f += learning_rate * (label - p) * x_f` is used.
+  Bias and weights are clamped to ±5, and the rate decays as interactions
   accumulate.
 - The model influence is `blend = min(1, learned_events / 50)`, mixed with the
   hand-tuned score. Before the first learned event the hand-tuned score is used
@@ -749,31 +762,33 @@ to pool data.
 
 Greedy selection after scoring:
 
-- At most 2 items per source, 2 per author, and 3 per domain in the last 20
-  selected items. The first 100 positions are diversified; the remaining
-  candidates follow in score order. If the candidate set cannot satisfy the
-  caps, it is filled in score order (relaxation).
-- The implemented v1 does not yet use MMR/tag similarity; that is a later
-  refinement.
-- 1 in 20 slots (5%) is reserved for exploration: a deferred item from a source
-  not represented in the recent window. Explorations are labeled in the "Why
-  this?" panel.
+- At most 2 items per source, 2 per author, 3 per domain, and 4 per semantic
+  cluster in the last 20 selected items. The first 100 positions are
+  diversified; the remaining candidates follow in score order. If the candidate
+  set cannot satisfy the caps, it is filled in score order (relaxation).
+- 1 in 20 slots (5%) is reserved for exploration, preferring a deferred item
+  from a semantic cluster not represented in the recent window, then a new
+  source.
 
 This prevents a single prolific source or a single interest from taking over
 the page without hiding content.
 
-### 8.7 Optional embeddings (later)
+### 8.7 Local semantic embeddings
 
-- Crate: `fastembed` with a small local model (for example a 384-dimension
-  sentence-transformer), ONNX runtime, model cached under `data/models/`.
-- Embed `title + summary` (truncated) for new items; batch on a background
-  task; store f32 or int8 in `embeddings`.
-- Interest vector = weighted mean of saved/opened embeddings minus hidden/
-  skipped embeddings, with time decay.
-- Cosine similarity is one extra feature; brute-force over the 2,000 most
-  recent candidates is cheap.
-- This is behind a build/runtime flag and is never required. The default
-  binary is keyword/tag-only, so first run has no model download.
+- `model2vec-rs` loads a pinned static embedding model
+  (`minishlab/potion-base-8M`, 256 dimensions) from `data/models/`. The first
+  download is about 30 MB and is checksum-verified. The model is opt-in via
+  **Semantic embeddings and related items**.
+- A background worker embeds recent items from title, body text, and tags in
+  batches, storing f32 vectors in `embeddings`. A k-means pass assigns
+  `embedding_clusters`, capped at 24 clusters, when enough vectors change.
+- The interest vector is a time-decayed weighted mean of explicit positive
+  embeddings minus explicit negative embeddings. Long dwell contributes at
+  0.1; hides contribute nothing.
+- Cosine similarity is one ranking feature. The reader's **Related** list uses
+  nearest neighbours over recent vectors.
+- Everything is local. No text or vector is sent to a model service, and the
+  default install stays keyword/tag-only until the user enables the model.
 
 ### 8.8 Evaluation
 
@@ -782,8 +797,8 @@ the page without hiding content.
   and source coverage against chronological and engagement-only baselines.
 - `feed-server eval [--json]` runs the replay without starting the HTTP server,
   using `FEED_DATA_DIR` (or `data/`) to find `feed.db`.
-- The UI exposes the learned-event count, blend, reset, and the "Why this?"
-  feature contributions. There is no hidden model.
+- The UI exposes the learned-event count, blend, reset, and semantic indexing
+  status. There is no hidden model.
 - Never optimize for raw click-through alone; saves, more-like, and
   open-original are stronger than dwell, and the diversity caps are part of the
   objective.
@@ -811,7 +826,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/items/:id/state` | Set read/saved/hidden |
 | POST | `/api/v1/items/:id/interactions` | Record open/dwell/save/hide/more/less |
 | POST | `/api/v1/impressions` | Batch seen counts for a rendered page |
-| GET | `/api/v1/items/:id/why` | Feature contributions for the current rank |
+| GET | `/api/v1/items/:id/related` | Semantically related items from local embeddings |
 | POST | `/api/v1/items/:id/reader` | Opt-in safe article extraction |
 | GET | `/media?url=...` | SSRF-safe, cached image bytes for the module media capability |
 | GET | `/api/v1/search` | FTS search with the same filters |
@@ -893,8 +908,7 @@ Response:
       "tags": ["rust"],
       "score": 42.0,
       "comments": 18,
-      "state": { "read": false, "saved": false, "hidden": false },
-      "why": ["saved tag:rust", "source:lobsters", "fresh"]
+      "state": { "read": false, "saved": false, "hidden": false }
     }
   ],
   "next_cursor": "...",
@@ -903,8 +917,8 @@ Response:
 }
 ```
 
-`why` is not embedded in list responses; the reader fetches it on demand from
-`/api/v1/items/:id/why?channel=:channel` so the list stays small.
+Related items are fetched on demand from `/api/v1/items/:id/related` and are
+not embedded in list responses.
 
 ### 9.3 Cursors and pagination
 
@@ -945,8 +959,8 @@ Desktop:
 │  For You     │  [source] Title       2h     │  Title                    │
 │  All         │  summary…                    │  by author · source       │
 │  Saved       │                              │  sanitized content        │
-│  Rust        │  ...                         │  tags · actions           │
-│ Sources      │                              │  why this?                │
+│  Rust        │  ...                         │  tags · related           │
+│ Sources      │                              │                           │
 │  HN          │                              │                           │
 │  Lobsters    │                              │                           │
 └──────────────┴──────────────────────────────┴───────────────────────────┘
@@ -972,9 +986,8 @@ items plus source, item, and saved counts.
   deletes every source in the folder subtree and their items/saved state.
   Unchecked, sources and child folders move up one level.
 - Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
-  this, Why this?, Reader mode/Feed view, and Open original. The same menu
-  opens from the reader pane. These actions are no longer duplicated in the
-  reader header.
+  this, Reader mode/Feed view, and Open original. The same menu opens from the
+  reader pane. These actions are no longer duplicated in the reader header.
 - Right-click or long-press a custom channel for **Configure…**. The
   empty-state action for a custom channel opens the same editor with the
   source picker focused, rather than the new-source form.
@@ -992,10 +1005,10 @@ items plus source, item, and saved counts.
   a short Undo action before the item leaves the list for good.
 - Impressions are batched (one request per rendered page, max 100 ids).
 - The reader title is followed directly by the body. Source, author, published
-  time, score/comments, and tags are available in a collapsed footer; "Why
-  this?" renders on demand from the item menu.
-- The "Why this?" endpoint returns the deterministic feature contributions and
-  reasons; the UI shows the top contributions on demand.
+  time, score/comments, and tags are available in a collapsed footer.
+- When semantic embeddings are ready, the reader shows a **Related** list
+  built from nearest neighbour vectors. It is hidden when embeddings are off
+  or no neighbours are available.
 - More/less-like controls post interactions that feed the affinity snapshot
   and the online logistic update.
 - **Reader mode** fetches the original page through the safe client, prefers
@@ -1391,8 +1404,8 @@ archive file. That is outside the v1 envelope.
 | HTTP | axum + reqwest/rustls | actix, native-tls | Small, current, portable TLS |
 | Feed parsing | feed-rs | hand-written XML | Handles RSS/Atom/JSON Feed |
 | HTML | ammonia allow-list | raw HTML, DOMPurify in the page | Server-side trust boundary |
-| Ranking | transparent linear + online logistic | collaborative filtering, LLM ranking | One user, local, explainable |
-| Embeddings | optional fastembed | cloud embeddings, Ollama | No service, optional download |
+| Ranking | linear + online logistic + pairwise explicit updates | collaborative filtering, LLM ranking | One user, local, explainable |
+| Embeddings | optional model2vec-rs static model | fastembed/ONNX, cloud embeddings, Ollama | Small local model, no service, optional download |
 | Auth | anonymous first | OAuth/app passwords in v1 | Most public content works; avoids secrets |
 | Scope | `hub` | `node`/`aggregate` | One ingestion point; recommendations are personal |
 | UI | static HTML/CSS/JS | React/esbuild | No build step, small module, easy to audit |
@@ -1408,8 +1421,9 @@ continue.
 2. **Authenticated timelines.** Default: later. Bluesky search/home, Mastodon
    home, and Reddit need credentials. Add them only with a secret-storage design
    and a clear warning.
-3. **Embeddings.** Default: off. Ship keyword/tag ranking first; measure whether
-   embeddings materially improve offline nDCG before adding a model download.
+3. **Embeddings.** Default: off. The pinned local static model can be enabled
+   per install; measure whether semantic similarity materially improves offline
+   nDCG before enabling it by default.
 4. **Starter pack contents.** Default: curated but opt-in. The exact RSS/blog
    list should be chosen by the user, not hard-coded as a default subscription.
 5. **Notifications/digest.** Default: none in v1. A daily "unread digest" card

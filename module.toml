@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.20.0"
+version = "0.21.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -70,7 +70,14 @@ key = "recommendations"
 type = "boolean"
 label = "Personal recommendations"
 default = true
-help = "Rank the For You view from local reading, saving, and hiding signals."
+help = "Rank the For You view from explicit local actions, long dwell, and local affinity. Hides do not train the ranker."
+
+[[config.fields]]
+key = "semantic_embeddings"
+type = "boolean"
+label = "Semantic embeddings and related items"
+default = false
+help = "Download a local ~30 MB static embedding model once. Item text stays on this machine; the model powers semantic ranking and related items."
 
 [[config.fields]]
 key = "load_remote_images"

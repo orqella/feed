@@ -26,7 +26,7 @@ M1, M2, M3, and M4 are implemented in this repository:
 - [x] M2/M3 polish: backfill, content warnings, presets, error classification,
   Steam RSS fallback.
 - [x] Deterministic ranking v1: 5k candidates, freshness/engagement/affinity,
-  diversity, exploration, and "Why this?".
+  semantic similarity, diversity, exploration, and **Related** items.
 - [x] Online learning: local logistic weights, decay, reset, status, and replay.
 - [x] Build/check scripts, CI skeleton, and local smoke tests.
 - [ ] Lobsters RSS fallback (JSON works; add only if the JSON shape changes).
@@ -253,18 +253,20 @@ This is the first version worth using daily.
 
 - [x] Candidate query with hard filters and a 5k cap.
 - [x] Deterministic features: freshness, engagement, channel match, seen/read
-  penalties, source/kind/tag/author/domain affinity.
+  penalties, source/kind/tag/author/domain affinity, and semantic similarity.
 - [x] Hand-tuned score with unit tests and normalization.
-- [x] Diversity caps (2/source, 2/author, 3/domain per 20) with relaxation.
-- [x] Exploration slot (1 in 20) with an explanation label.
-- [x] `why` endpoint and "Why this?" UI.
-- [x] Save/hide/more/less interactions update state immediately.
+- [x] Diversity caps (2/source, 2/author, 3/domain, 4/cluster per 20) with
+  relaxation.
+- [x] Exploration slot (1 in 20), preferring an unrepresented semantic cluster.
+- [x] `related` endpoint and semantic **Related** list.
+- [x] Save/hide/more/less/open-original interactions update state immediately.
 
 ### Online learning
 
 - [x] `interest_weights` load/update, bias, blend with prior, clamp.
 - [x] Feature extraction from item/source metadata.
-- [x] Logistic update on save/open-with-dwell/hide/more/less; weak skip.
+- [x] Pointwise update on explicit actions and long dwell; hides are ignored.
+- [x] Pairwise RankNet-style update when an explicit opposite item exists.
 - [x] 180-day lazy half-life; reset endpoint and UI.
 - [x] "Based on N interactions" indicator.
 - [x] Offline replay harness (`feed-server eval`) comparing chronological,
@@ -272,20 +274,23 @@ This is the first version worth using daily.
   diversity, coverage).
 - [x] A deterministic seed for replay tests.
 
-### Optional embeddings (spike, only if needed)
+### Local semantic embeddings
 
-- [ ] `fastembed` behind a feature flag; model download to `data/models/`.
-- [ ] Embed title+summary; store f32/int8; cosine over top 2k candidates.
-- [ ] Offline comparison: does it improve nDCG over tags/BM25? If not, drop it.
-- [ ] UI shows model status/size and an off switch.
+- [x] `model2vec-rs` static model pinned and checksum-verified under
+  `data/models/`.
+- [x] Embed title/body/tags; store normalized f32 vectors and semantic clusters.
+- [x] Cosine similarity as a ranking feature; related items via nearest
+  neighbours.
+- [x] Optional config toggle, semantic indexing status, and graceful fallback
+  when the model is unavailable.
 
 ### Acceptance
 
 - For You uses the blended local model; All stays chronological.
-- Every ranked item can return a readable explanation; the reader shows the
-  top feature contributions and learned-event blend.
-- Save/hide/more/less/dwell updates the model; reset restores the hand-tuned
-  behavior.
+- The reader shows semantically related items; the model and semantic index
+  status are visible under Sources.
+- Save/more/open-original/less/unsave and long dwell update the model; hides
+  do not. Reset restores the hand-tuned behavior.
 - Top 20 is diversified when enough distinct sources exist; exploration is
   labeled.
 - Ranking v1 is sub-millisecond warm and ~70–120 ms cold at 50k items for 5k

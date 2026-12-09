@@ -2,6 +2,27 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.21.0
+
+- Add optional **local semantic embeddings** using a pinned
+  `model2vec-rs` static model (`minishlab/potion-base-8M`, 256 dimensions).
+  The ~30 MB model is downloaded once into `data/models/`, checksum-verified,
+  and never sends item text to a remote service. A background worker embeds
+  recent items and stores normalized vectors in `feed.db`.
+- Add **semantic similarity** to the ranking score and semantic **Related**
+  items in the reader from nearest-neighbour vectors. Semantic clusters cap
+  repeated topics and guide exploration slots.
+- Add **pairwise explicit learning**: when a save, More-like, or Open-original
+  positive has a recent explicit negative (or the reverse), the local model is
+  updated pairwise instead of pointwise. Long dwell remains a weak pointwise
+  positive; hides and short dwell stay out of training.
+- Remove the **Why this?** panel, item-menu action, and HTTP endpoint. The
+  reader now shows **Related** instead.
+- Add the **Semantic embeddings and related items** module setting, semantic
+  indexing status, and a new `embeddings` / `embedding_clusters` migration.
+- Raise the Rust minimum to 1.88 for the embedding runtime.
+- No destructive data migration.
+
 ## 0.20.0
 
 - Simplify the learning policy around user agency. **Save**, **More like

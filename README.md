@@ -33,9 +33,8 @@ person, and never asks for an account or sends behavioral data anywhere.
   into the sidecar; there is no database service. A configurable database size
   limit prunes the oldest unsaved items when needed.
 - **Keeps actions at the item.** Right-click or long-press an item for save,
-  hide, feedback, reader mode, ranking explanation, or the original page. The
-  reader puts source and tags in a small collapsed footer so the body gets the
-  space.
+  hide, feedback, reader mode, or the original page. The reader puts source and
+  tags in a small collapsed footer so the body gets the space.
 - **Separates views from organization.** Channels combine source membership
   with labels, tags, keywords, authors, domains, languages, media-only filters,
   and maximum age. Channels can define named **view filters** that appear as
@@ -43,12 +42,15 @@ person, and never asks for an account or sends behavioral data anywhere.
   other slice without duplicating channels. Nested source folders keep the rail
   navigable without changing item membership. Built-ins cover a ranked feed, the last 24 hours,
   everything, and saved items.
-- **Explains its ranking.** Freshness, engagement, channel fit, affinity, and
-  seen/read penalties are broken down in **Why this?**. An optional local
-  logistic layer learns from saves, More like this, opening the original page,
-  less-like, and long dwell. Hides only control visibility and are not a
-  ranking signal. Read state is tracked only as an internal ranking signal;
-  there are no unread counts or mailbox-style bulk actions.
+- **Ranks locally, not by engagement.** Freshness, channel fit, local affinity,
+  and optional semantic similarity form the score. Saves, More like this, and
+  opening the original page are strong signals; long dwell is a weak positive;
+  hides only control visibility. Read state is tracked only as an internal
+  ranking signal; there are no unread counts or mailbox-style bulk actions.
+- **Finds related reading on-device.** An optional ~30 MB static embedding
+  model is cached under `data/models/`. It powers a semantic ranking feature
+  and a **Related** list in the reader. Item text never leaves the machine and
+  no model service is called.
 - **Reads the article when asked.** Reader mode extracts the page through the
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
@@ -102,19 +104,24 @@ source to add it to a channel; the page switches to that channel and refreshes
 it. The Sources rail starts collapsed and expands into the folder tree.
 
 For You and channels with the **Recommended** sort use a local score:
-freshness, engagement, channel fit, source/kind/tag/author/domain affinity, and
-seen/read penalties. The first 100 positions are diversified with per-source,
-per-author, and per-domain caps plus exploration slots.
+freshness, channel fit, source/kind/tag/author/domain affinity, optional
+semantic similarity, and seen/read penalties. External engagement is only a
+small prior. The first 100 positions are diversified with per-source,
+per-author, per-domain, and semantic-cluster caps plus exploration slots.
 
-A local logistic layer learns feature weights from saves, More like this,
-opening the original page, less-like, and long dwell (20 seconds or more).
-Hiding an item only removes it from view; it does not train the ranker. The
-layer also keeps a decaying affinity snapshot from opens and long dwell.
-Explicit actions are deliberately stronger than passive reading signals, and
-external engagement is only a small quality prior. Influence ramps up over the
-first 50 learned interactions, weights decay over 180 days, and **Sources →
-Reset learned ranking** clears the weights and interaction history. The model
-lives in the same SQLite file; there is no text model, embedding, or remote
+A local logistic layer learns from saves, More like this, opening the original
+page, less-like, and long dwell (20 seconds or more). Explicit positive and
+negative actions train pairwise when both sides are available; otherwise they
+fall back to pointwise updates. Hiding an item only removes it from view; it
+does not train the ranker. The layer also keeps a decaying affinity snapshot
+from opens and long dwell. Influence ramps up over the first 50 learned
+interactions, weights decay over 180 days, and **Sources → Reset learned
+ranking** clears the weights and interaction history.
+
+When **Semantic embeddings and related items** is enabled in module settings,
+Feed downloads a pinned static embedding model once, stores vectors in
+`feed.db`, and computes local semantic clusters. The same vectors power the
+reader's **Related** list. There is no text-generation model and no remote
 service.
 
 ## Install
@@ -149,7 +156,7 @@ single binary; no runtime toolchain is required.
    channel. Channels are saved views; their editor chooses source membership
    and filters.
 6. Open an item to read it. Right-click or long-press items for save, hide,
-   feedback, reader mode, **Why this?**, or the original page.
+   feedback, reader mode, or the original page.
 
 Nothing is fetched until you add a source. The page remains usable when the
 sidecar is stopped.

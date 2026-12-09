@@ -1059,6 +1059,7 @@ pub struct CandidateRow {
     pub seen_count: i64,
     pub dwell_ms: i64,
     pub dedupe_key: Option<String>,
+    pub cluster_id: Option<i64>,
 }
 
 impl CandidateRow {
@@ -1130,6 +1131,265 @@ pub struct ItemFeatureRow {
     pub tags_json: String,
     pub language: Option<String>,
     pub media_json: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct EmbeddingSourceRow {
+    pub id: String,
+    pub title: String,
+    pub content_text: String,
+    pub summary_html: String,
+    pub tags_json: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmbeddingVector {
+    pub item_id: String,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SemanticInterestEvent {
+    pub vector: Vec<f32>,
+    pub kind: String,
+    pub value: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelatedCandidate {
+    pub item_id: String,
+    pub vector: Vec<f32>,
+    pub dedupe_key: Option<String>,
+}
+
+pub async fn items_missing_embeddings(
+    pool: &SqlitePool,
+    limit: i64,
+) -> sqlx::Result<Vec<EmbeddingSourceRow>> {
+    sqlx::query_as::<_, EmbeddingSourceRow>(
+        "SELECT i.id, i.title, COALESCE(i.content_text, '') AS content_text,
+                COALESCE(i.summary_html, '') AS summary_html, i.tags_json
+         FROM items i
+         LEFT JOIN embeddings e ON e.item_id = i.id
+         WHERE e.item_id IS NULL
+         ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+         LIMIT ?",
+    )
+    .bind(limit.clamp(1, 512))
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn upsert_embeddings(
+    pool: &SqlitePool,
+    model: &str,
+    values: &[(String, Vec<f32>)],
+) -> sqlx::Result<()> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (item_id, vector) in values {
+        let mut bytes = Vec::with_capacity(vector.len() * 4);
+        for value in vector {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        sqlx::query(
+            "INSERT INTO embeddings (item_id, model, dim, vector, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(item_id) DO UPDATE SET
+               model = excluded.model, dim = excluded.dim, vector = excluded.vector,
+               created_at = excluded.created_at",
+        )
+        .bind(item_id)
+        .bind(model)
+        .bind(vector.len() as i64)
+        .bind(bytes)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn embedding_stats(pool: &SqlitePool) -> sqlx::Result<(i64, i64, i64)> {
+    let row = sqlx::query(
+        "SELECT
+           (SELECT COUNT(*) FROM embeddings) AS embedded,
+           (SELECT COUNT(*) FROM items i LEFT JOIN embeddings e ON e.item_id = i.id
+             WHERE e.item_id IS NULL) AS pending,
+           (SELECT COUNT(DISTINCT cluster_id) FROM embedding_clusters) AS clusters",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?))
+}
+
+fn decode_embedding(bytes: &[u8], dim: i64) -> Vec<f32> {
+    if dim <= 0 {
+        return Vec::new();
+    }
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(dim as usize)
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect()
+}
+
+pub async fn recent_embedding_vectors(
+    pool: &SqlitePool,
+    limit: i64,
+) -> sqlx::Result<Vec<EmbeddingVector>> {
+    let rows = sqlx::query(
+        "SELECT e.item_id, e.vector, e.dim
+         FROM embeddings e
+         JOIN items i ON i.id = e.item_id
+         ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+         LIMIT ?",
+    )
+    .bind(limit.clamp(1, 20_000))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let item_id: String = row.try_get("item_id").ok()?;
+            let bytes: Vec<u8> = row.try_get("vector").ok()?;
+            let dim: i64 = row.try_get("dim").ok()?;
+            Some(EmbeddingVector {
+                item_id,
+                vector: decode_embedding(&bytes, dim),
+            })
+        })
+        .collect())
+}
+
+pub async fn semantic_interest_events(
+    pool: &SqlitePool,
+    limit: i64,
+) -> sqlx::Result<Vec<SemanticInterestEvent>> {
+    let rows = sqlx::query(
+        "SELECT it.kind, it.value, it.created_at, e.vector, e.dim
+         FROM interactions it
+         JOIN embeddings e ON e.item_id = it.item_id
+         WHERE (it.kind IN ('save', 'unsave', 'more_like', 'less_like', 'open_original')
+                OR (it.kind = 'dwell' AND it.value >= 20000))
+         ORDER BY it.created_at DESC
+         LIMIT ?",
+    )
+    .bind(limit.clamp(1, 20_000))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let bytes: Vec<u8> = row.try_get("vector").ok()?;
+            let dim: i64 = row.try_get("dim").ok()?;
+            Some(SemanticInterestEvent {
+                vector: decode_embedding(&bytes, dim),
+                kind: row.try_get("kind").ok()?,
+                value: row.try_get("value").ok()?,
+                created_at: row.try_get("created_at").ok()?,
+            })
+        })
+        .collect())
+}
+
+pub async fn set_embedding_clusters(
+    pool: &SqlitePool,
+    assignments: &[(String, i64)],
+) -> sqlx::Result<()> {
+    if assignments.is_empty() {
+        return Ok(());
+    }
+    let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (item_id, cluster_id) in assignments {
+        sqlx::query(
+            "INSERT INTO embedding_clusters (item_id, cluster_id, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(item_id) DO UPDATE SET
+               cluster_id = excluded.cluster_id, updated_at = excluded.updated_at",
+        )
+        .bind(item_id)
+        .bind(cluster_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn item_embedding(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Vec<f32>>> {
+    let row = sqlx::query("SELECT vector, dim FROM embeddings WHERE item_id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.and_then(|row| {
+        let bytes: Vec<u8> = row.try_get("vector").ok()?;
+        let dim: i64 = row.try_get("dim").ok()?;
+        Some(decode_embedding(&bytes, dim))
+    }))
+}
+
+pub async fn related_candidates(
+    pool: &SqlitePool,
+    exclude_id: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<RelatedCandidate>> {
+    let rows = sqlx::query(
+        "SELECT e.item_id, e.vector, e.dim, i.dedupe_key
+         FROM embeddings e
+         JOIN items i ON i.id = e.item_id
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE e.item_id <> ?
+           AND s.hidden = 0
+           AND (st.hidden_at IS NULL OR st.hidden_at = '')
+         ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
+         LIMIT ?",
+    )
+    .bind(exclude_id)
+    .bind(limit.clamp(1, 20_000))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let bytes: Vec<u8> = row.try_get("vector").ok()?;
+            let dim: i64 = row.try_get("dim").ok()?;
+            Some(RelatedCandidate {
+                item_id: row.try_get("item_id").ok()?,
+                vector: decode_embedding(&bytes, dim),
+                dedupe_key: row.try_get("dedupe_key").ok()?,
+            })
+        })
+        .collect())
+}
+
+pub async fn item_summary_by_id(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemSummary>> {
+    let row = sqlx::query_as::<_, ItemSummaryRow>(
+        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+                i.url, i.author, i.published_at, i.fetched_at,
+                substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
+                i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                st.read_at, st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
+                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         LEFT JOIN item_state st ON st.item_id = i.id
+         WHERE i.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(ItemSummaryRow::into_summary))
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1310,10 +1570,11 @@ pub async fn candidate_rows(
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
                 st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
-                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
+                COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key, ec.cluster_id
          FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
+         LEFT JOIN embedding_clusters ec ON ec.item_id = i.id
          WHERE 1 = 1",
     );
     apply_filters(&mut builder, query, "new", fts_enabled, None);
@@ -1401,6 +1662,43 @@ pub async fn item_feature_row(
     .bind(item_id)
     .fetch_optional(pool)
     .await
+}
+
+pub async fn item_dedupe_key(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT dedupe_key FROM items WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.flatten())
+}
+
+pub async fn recent_opposite_feature_row(
+    pool: &SqlitePool,
+    positive: bool,
+    exclude_id: &str,
+) -> sqlx::Result<Option<ItemFeatureRow>> {
+    let sql = if positive {
+        "SELECT i.source_id, s.kind, i.author, i.canonical_url, i.tags_json, i.language,
+                i.media_json
+         FROM interactions it
+         JOIN items i ON i.id = it.item_id
+         JOIN sources s ON s.id = i.source_id
+         WHERE it.kind IN ('save', 'more_like', 'open_original') AND it.item_id <> ?
+         ORDER BY it.created_at DESC LIMIT 1"
+    } else {
+        "SELECT i.source_id, s.kind, i.author, i.canonical_url, i.tags_json, i.language,
+                i.media_json
+         FROM interactions it
+         JOIN items i ON i.id = it.item_id
+         JOIN sources s ON s.id = i.source_id
+         WHERE it.kind IN ('unsave', 'less_like') AND it.item_id <> ?
+         ORDER BY it.created_at DESC LIMIT 1"
+    };
+    sqlx::query_as::<_, ItemFeatureRow>(sql)
+        .bind(exclude_id)
+        .fetch_optional(pool)
+        .await
 }
 
 pub async fn save_interest_weights(

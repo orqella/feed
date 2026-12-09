@@ -172,14 +172,13 @@ impl Adapter for BlueskyAdapter {
         };
 
         let mut warnings = Vec::new();
-        if ctx.mode == FetchMode::Backfill {
-            if let Some(cursor) = ctx
+        if ctx.mode == FetchMode::Backfill
+            && let Some(cursor) = ctx
                 .backfill
                 .and_then(|value| value.get("cursor"))
                 .and_then(Value::as_str)
-            {
-                url.query_pairs_mut().append_pair("cursor", cursor);
-            }
+        {
+            url.query_pairs_mut().append_pair("cursor", cursor);
         }
 
         let Some((mut payload, mut response)) =
@@ -361,35 +360,35 @@ fn extract_media(embed: &Value, media: &mut Vec<Media>) {
             }
         }
     }
-    if let Some(external) = embed.get("external") {
-        if let Some(url) = external.get("thumb").and_then(Value::as_str) {
-            media.push(Media {
-                url: url.to_string(),
-                preview_url: None,
-                kind: "image".to_string(),
-                alt: external
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                width: None,
-                height: None,
-            });
-        }
+    if let Some(external) = embed.get("external")
+        && let Some(url) = external.get("thumb").and_then(Value::as_str)
+    {
+        media.push(Media {
+            url: url.to_string(),
+            preview_url: None,
+            kind: "image".to_string(),
+            alt: external
+                .get("title")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            width: None,
+            height: None,
+        });
     }
-    if let Some(video) = embed.get("video") {
-        if let Some(url) = video.get("thumbnail").and_then(Value::as_str) {
-            media.push(Media {
-                url: url.to_string(),
-                preview_url: None,
-                kind: "image".to_string(),
-                alt: video
-                    .get("alt")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                width: None,
-                height: None,
-            });
-        }
+    if let Some(video) = embed.get("video")
+        && let Some(url) = video.get("thumbnail").and_then(Value::as_str)
+    {
+        media.push(Media {
+            url: url.to_string(),
+            preview_url: None,
+            kind: "image".to_string(),
+            alt: video
+                .get("alt")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            width: None,
+            height: None,
+        });
     }
     if let Some(inner) = embed.get("media") {
         extract_media(inner, media);

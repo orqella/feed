@@ -34,6 +34,7 @@ use crate::{
         ItemStateView, SourceView,
     },
     opml, rank, readability, repo,
+    semantic::{SemanticService, SemanticStatus},
 };
 
 const API_VERSION: &str = "1";
@@ -56,6 +57,7 @@ pub struct AppState {
     pub registry: Arc<AdapterRegistry>,
     pub ingestor: Arc<Ingestor>,
     pub fts_enabled: bool,
+    pub semantic: Arc<SemanticService>,
     reader_client: SafeClient,
     media_client: SafeClient,
     channel_counts: Arc<Mutex<HashMap<String, (Instant, Counts)>>>,
@@ -71,6 +73,11 @@ impl AppState {
         ingestor: Arc<Ingestor>,
         fts_enabled: bool,
     ) -> Self {
+        let semantic = Arc::new(SemanticService::new(
+            pool.clone(),
+            settings.data_dir.clone(),
+            settings.module_config.semantic_embeddings,
+        ));
         Self {
             pool,
             token: Arc::from(settings.token),
@@ -83,6 +90,7 @@ impl AppState {
             registry,
             ingestor,
             fts_enabled,
+            semantic,
             reader_client: SafeClient::new(format!(
                 "Feed/{} (+https://orqella.io; Orqella module)",
                 env!("CARGO_PKG_VERSION")
@@ -112,7 +120,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/items/read-all", post(mark_all_read))
         .route("/api/v1/items/hidden", get(list_hidden_items))
         .route("/api/v1/items/{id}", get(get_item))
-        .route("/api/v1/items/{id}/why", get(get_item_why))
+        .route("/api/v1/items/{id}/related", get(get_item_related))
         .route("/api/v1/items/{id}/reader", post(get_item_reader))
         .route("/api/v1/items/{id}/state", post(set_item_state))
         .route("/api/v1/items/{id}/interactions", post(record_interaction))
@@ -261,7 +269,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             recommendations: state.config.recommendations,
             search: state.fts_enabled,
             fts5: state.fts_enabled,
-            embeddings: false,
+            embeddings: state.semantic.enabled(),
             online_learning: state.config.recommendations,
             reader_mode: true,
             remote_images: state.config.load_remote_images,
@@ -523,6 +531,7 @@ struct StatusResponse {
     config: ModuleConfigView,
     storage: StatusSnapshot,
     scheduler: SchedulerStatus,
+    semantic: SemanticStatus,
 }
 
 #[derive(Serialize)]
@@ -533,6 +542,7 @@ struct ModuleConfigView {
     db_size_limit_mb: u64,
     db_size_limit_bytes: u64,
     recommendations: bool,
+    semantic_embeddings: bool,
     load_remote_images: bool,
     show_thumbnails: bool,
     log_level: String,
@@ -577,6 +587,7 @@ async fn status(
             db_size_limit_mb: state.config.db_size_limit_mb,
             db_size_limit_bytes: state.config.db_size_limit_bytes(),
             recommendations: state.config.recommendations,
+            semantic_embeddings: state.config.semantic_embeddings,
             load_remote_images: state.config.load_remote_images,
             show_thumbnails: state.config.show_thumbnails,
             log_level: state.config.log_filter(),
@@ -589,6 +600,7 @@ async fn status(
                 .unwrap_or(true),
             due_sources,
         },
+        semantic: state.semantic.status().await,
     }))
 }
 
@@ -1642,9 +1654,28 @@ async fn ranked_items_for_query(
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
     let learned = rank::LearnedModel::from_rows(&learned_rows, learned_events, Utc::now());
+    let semantic = if state.semantic.enabled() {
+        let events = repo::semantic_interest_events(&state.pool, 5_000)
+            .await
+            .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+        if let Some(interest) = crate::semantic::interest_vector(&events, Utc::now()) {
+            let rows = repo::recent_embedding_vectors(&state.pool, 5_000)
+                .await
+                .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+            Some(rank::SemanticSignals {
+                interest,
+                items: crate::semantic::vectors_to_map(&rows),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let context = rank::RankContext {
         affinity: &affinity,
         learned: Some(&learned),
+        semantic: semantic.as_ref(),
         now: Utc::now(),
         explicit_sources,
     };
@@ -1725,111 +1756,61 @@ async fn ranked_list_response(
     })
 }
 
-#[derive(Deserialize)]
-struct WhyParams {
-    #[serde(default)]
-    channel: Option<String>,
-    #[serde(default)]
-    view: Option<String>,
-    #[serde(default)]
-    include_hidden_sources: Option<bool>,
-}
-
 #[derive(Serialize)]
-struct WhyFeature {
-    name: &'static str,
-    value: f64,
-    weight: f64,
-    contribution: f64,
+struct RelatedResponse {
+    items: Vec<crate::model::ItemSummary>,
 }
 
-#[derive(Serialize)]
-struct WhyResponse {
-    item_id: String,
-    score: f64,
-    exploration: bool,
-    learned_blend: f64,
-    learned_events: i64,
-    reasons: Vec<String>,
-    features: Vec<WhyFeature>,
-}
-
-async fn get_item_why(
+async fn get_item_related(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(params): Query<WhyParams>,
-) -> Result<Json<WhyResponse>, ApiError> {
-    let channel_id = params.channel.unwrap_or_else(|| "for-you".to_string());
-    let spec = resolve_channel_query(
-        &state,
-        ChannelQueryInput {
-            channel_id,
-            state_name: "all".to_string(),
-            sort: "new".to_string(),
-            source: None,
-            q: None,
-            cursor: None,
-            limit: 1,
-            view: params.view,
-            include_hidden_sources: params.include_hidden_sources.unwrap_or(false),
-        },
-    )
-    .await?;
-    if !spec.ranked {
-        return Err(ApiError::bad_request(
-            "channel_not_ranked",
-            "This channel is not ranked; switch to For You or a recommended channel.",
-        ));
+) -> Result<Json<RelatedResponse>, ApiError> {
+    if !state.semantic.enabled() {
+        return Ok(Json(RelatedResponse { items: Vec::new() }));
     }
-    let learned_events_for_rank = repo::learned_event_count(&state.pool)
+    let target = repo::item_embedding(&state.pool, &id)
         .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let interactions = repo::interaction_count(&state.pool)
+        .map_err(|error| ApiError::internal("semantic_unavailable", error))?;
+    let Some(target) = target else {
+        return Ok(Json(RelatedResponse { items: Vec::new() }));
+    };
+    let dedupe_key = repo::item_dedupe_key(&state.pool, &id)
         .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let generation = repo::content_generation(&state.pool)
+        .map_err(|error| ApiError::internal("semantic_unavailable", error))?;
+    let candidates = repo::related_candidates(&state.pool, &id, 5_000)
         .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let rank_generation = repo::rank_generation(&state.pool)
-        .await
-        .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
-    let ranked = ranked_items_for_query(
-        &state,
-        &spec.query,
-        spec.explicit_sources,
-        learned_events_for_rank,
-        interactions,
-        generation,
-        rank_generation,
-    )
-    .await?;
-    let item = ranked
-        .iter()
-        .find(|entry| entry.candidate.id == id)
-        .ok_or_else(|| {
-            ApiError::not_found(
-                "item_not_ranked",
-                "This item is not in the channel's ranked candidates.",
+        .map_err(|error| ApiError::internal("semantic_unavailable", error))?;
+    let mut scored: Vec<(f64, String)> = candidates
+        .into_iter()
+        .filter(|candidate| {
+            dedupe_key.is_none() || candidate.dedupe_key.as_ref() != dedupe_key.as_ref()
+        })
+        .map(|candidate| {
+            (
+                crate::semantic::cosine(&target, &candidate.vector),
+                candidate.item_id,
             )
-        })?;
-    Ok(Json(WhyResponse {
-        item_id: item.candidate.id.clone(),
-        score: item.summary_score(),
-        exploration: item.exploration,
-        learned_blend: item.learned_blend,
-        learned_events: learned_events_for_rank,
-        reasons: item.reasons(),
-        features: item
-            .contributions
-            .iter()
-            .map(|entry| WhyFeature {
-                name: entry.name,
-                value: (entry.value * 1000.0).round() / 1000.0,
-                weight: entry.weight,
-                contribution: (entry.contribution * 1000.0).round() / 1000.0,
-            })
-            .collect(),
-    }))
+        })
+        .filter(|(score, _)| *score > 0.05)
+        .collect();
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .partial_cmp(&left.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    scored.truncate(5);
+    let mut items = Vec::new();
+    for (_, item_id) in scored {
+        if let Some(summary) = repo::item_summary_by_id(&state.pool, &item_id)
+            .await
+            .map_err(|error| ApiError::internal("semantic_unavailable", error))?
+        {
+            items.push(summary);
+        }
+    }
+    Ok(Json(RelatedResponse { items }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2241,6 +2222,43 @@ async fn learn_from_interaction(
         feature_row.language.as_deref(),
         &feature_row.media_json,
     );
+
+    if let Some(positive) = rank::explicit_polarity(kind)
+        && let Some(opposite) = repo::recent_opposite_feature_row(&state.pool, !positive, item_id)
+            .await
+            .map_err(|error| ApiError::internal("ranking_unavailable", error))?
+    {
+        let opposite_features = rank::features_for_item(
+            &opposite.source_id,
+            &opposite.kind,
+            opposite.author.as_deref(),
+            opposite.canonical_url.as_deref(),
+            &opposite.tags_json,
+            opposite.language.as_deref(),
+            &opposite.media_json,
+        );
+        let mut union: Vec<String> = features
+            .iter()
+            .chain(opposite_features.iter())
+            .cloned()
+            .collect();
+        union.sort();
+        union.dedup();
+        let rows = repo::interest_weights_for(&state.pool, &union)
+            .await
+            .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+        let mut model = rank::LearnedModel::from_rows(&rows, learned_events, Utc::now());
+        if positive {
+            model.pairwise_update(&features, &opposite_features, learning_rate);
+        } else {
+            model.pairwise_update(&opposite_features, &features, learning_rate);
+        }
+        repo::save_interest_weights(&state.pool, &model.exported_weights_for(&union), model.bias)
+            .await
+            .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
+        return Ok(());
+    }
+
     let rows = repo::interest_weights_for(&state.pool, &features)
         .await
         .map_err(|error| ApiError::internal("ranking_unavailable", error))?;
@@ -4031,7 +4049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ranks_for_you_and_returns_an_explanation() {
+    async fn ranks_for_you() {
         let state = test_state().await;
         let source = repo::create_source(
             &state.pool,
@@ -4063,7 +4081,6 @@ mod tests {
         let app = router(state.clone());
         let (name, value) = token_header();
         let response = app
-            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/items?channel=for-you&state=all&limit=10")
@@ -4077,33 +4094,8 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(page["items"][0]["title"], "Fresh item");
-        let item_id = page["items"][0]["id"].as_str().unwrap().to_string();
-
-        let (name, value) = token_header();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/v1/items/{item_id}/why?channel=for-you"))
-                    .header(name, value)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let why: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            why["reasons"]
-                .as_array()
-                .is_some_and(|values| !values.is_empty())
-        );
-        assert!(
-            why["features"]
-                .as_array()
-                .is_some_and(|values| !values.is_empty())
-        );
     }
+
     #[tokio::test]
     async fn imports_sources_from_json() {
         let app = router(test_state().await);

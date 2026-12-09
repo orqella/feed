@@ -2,7 +2,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
 
 use crate::repo::{AffinityEvent, CandidateRow, InterestWeightRow};
 
@@ -110,6 +109,21 @@ fn normalize(map: &mut HashMap<String, f64>) {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct SemanticSignals {
+    pub interest: Vec<f32>,
+    pub items: HashMap<String, Vec<f32>>,
+}
+
+impl SemanticSignals {
+    pub fn similarity(&self, item_id: &str) -> f64 {
+        self.items
+            .get(item_id)
+            .map(|vector| crate::semantic::cosine(&self.interest, vector))
+            .unwrap_or(0.0)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct LearnedModel {
     pub bias: f64,
     pub weights: HashMap<String, f64>,
@@ -162,17 +176,49 @@ impl LearnedModel {
         }
     }
 
-    pub fn probability(&self, features: &[String]) -> f64 {
-        let z = self.bias
+    pub fn score(&self, features: &[String]) -> f64 {
+        self.bias
             + features
                 .iter()
                 .map(|feature| self.weights.get(feature).copied().unwrap_or(0.0))
-                .sum::<f64>();
-        sigmoid(z)
+                .sum::<f64>()
+    }
+
+    pub fn probability(&self, features: &[String]) -> f64 {
+        sigmoid(self.score(features))
     }
 
     pub fn update(&mut self, features: &[String], label: f64, learning_rate: f64) {
         self.update_weights(features, label, learning_rate);
+        self.learned_events += 1;
+    }
+
+    /// RankNet-style pairwise update. Explicit positive items are preferred
+    /// over explicit negative items; no implicit negatives are synthesized.
+    pub fn pairwise_update(
+        &mut self,
+        positive: &[String],
+        negative: &[String],
+        learning_rate: f64,
+    ) {
+        let difference = (self.score(positive) - self.score(negative)).clamp(-40.0, 40.0);
+        let gradient = 1.0 / (1.0 + difference.exp());
+        let delta = learning_rate * gradient;
+        self.bias = (self.bias + delta).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+        for feature in positive {
+            let current = self.weights.get(feature).copied().unwrap_or(0.0);
+            self.weights.insert(
+                feature.clone(),
+                (current + delta).clamp(-MAX_WEIGHT, MAX_WEIGHT),
+            );
+        }
+        for feature in negative {
+            let current = self.weights.get(feature).copied().unwrap_or(0.0);
+            self.weights.insert(
+                feature.clone(),
+                (current - delta).clamp(-MAX_WEIGHT, MAX_WEIGHT),
+            );
+        }
         self.learned_events += 1;
     }
 
@@ -212,6 +258,14 @@ pub fn train_model(items: &[(Vec<String>, f64)]) -> LearnedModel {
     }
     model.learned_events = items.len() as i64;
     model
+}
+
+pub fn explicit_polarity(interaction_kind: &str) -> Option<bool> {
+    match interaction_kind {
+        "save" | "more_like" | "open_original" => Some(true),
+        "unsave" | "less_like" => Some(false),
+        _ => None,
+    }
 }
 
 pub fn learning_signal(
@@ -293,73 +347,18 @@ fn sigmoid(value: f64) -> f64 {
 pub struct RankContext<'a> {
     pub affinity: &'a AffinitySnapshot,
     pub learned: Option<&'a LearnedModel>,
+    pub semantic: Option<&'a SemanticSignals>,
     pub now: DateTime<Utc>,
     /// A channel with explicit sources/labels gets a small channel-match
     /// boost. For You has no explicit membership and uses a neutral prior.
     pub explicit_sources: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Contribution {
-    pub name: &'static str,
-    pub value: f64,
-    pub weight: f64,
-    pub contribution: f64,
-}
-
 #[derive(Debug, Clone)]
 pub struct ScoredItem {
     pub candidate: CandidateRow,
     pub score: f64,
-    pub contributions: Vec<Contribution>,
     pub exploration: bool,
-    pub learned_probability: Option<f64>,
-    pub learned_blend: f64,
-}
-
-impl ScoredItem {
-    pub fn reasons(&self) -> Vec<String> {
-        let mut reasons = Vec::new();
-        for contribution in &self.contributions {
-            let label = match contribution.name {
-                "Freshness" if contribution.contribution > 0.14 => Some("Fresh"),
-                "Engagement" if contribution.contribution > 0.04 => Some("Popular"),
-                "Channel match" if contribution.contribution > 0.08 => Some("Matches this channel"),
-                "Tag/author/domain affinity" if contribution.contribution > 0.01 => {
-                    Some("Matches your reading")
-                }
-                "Source/kind affinity" if contribution.contribution > 0.01 => {
-                    Some("From a source you engage with")
-                }
-                "Seen penalty" if contribution.contribution < -0.01 => Some("Seen before"),
-                "Read penalty" if contribution.contribution < -0.01 => Some("Already read"),
-                _ => None,
-            };
-            if let Some(label) = label {
-                reasons.push(label.to_string());
-            }
-        }
-        if let Some(probability) = self.learned_probability
-            && self.learned_blend > 0.1
-        {
-            if probability > 0.6 {
-                reasons.push("Matches learned interests".to_string());
-            } else if probability < 0.4 {
-                reasons.push("Outside learned interests".to_string());
-            }
-        }
-        if self.exploration {
-            reasons.push("Exploration".to_string());
-        }
-        if reasons.is_empty() {
-            reasons.push("Newest in this channel".to_string());
-        }
-        reasons
-    }
-
-    pub fn summary_score(&self) -> f64 {
-        (self.score * 1000.0).round() / 1000.0
-    }
 }
 
 pub fn rank(candidates: Vec<CandidateRow>, context: &RankContext<'_>) -> Vec<ScoredItem> {
@@ -439,66 +438,37 @@ fn score(candidate: CandidateRow, context: &RankContext<'_>) -> ScoredItem {
     } else {
         0.0
     };
+    let semantic = context
+        .semantic
+        .map(|signals| signals.similarity(&candidate.id))
+        .unwrap_or(0.0);
 
-    let base_contributions = vec![
-        contribution("Freshness", freshness, 0.45),
-        // External engagement stays a small quality prior. Local affinity and
-        // explicit actions carry more weight than a typical social feed.
-        contribution("Engagement", engagement, 0.10),
-        contribution("Channel match", channel_match, 0.15),
-        contribution(
-            "Tag/author/domain affinity",
-            tag_author_domain.clamp(-1.0, 1.0),
-            0.15,
-        ),
-        contribution("Source/kind affinity", source_kind.clamp(-1.0, 1.0), 0.15),
-        contribution("Seen penalty", seen_penalty, -0.15),
-        contribution("Read penalty", read_penalty, -0.50),
-    ];
-    let base_score = base_contributions
-        .iter()
-        .map(|entry| entry.contribution)
-        .sum::<f64>();
-
-    let (score, contributions, learned_probability, learned_blend) =
-        if let Some(model) = context.learned {
-            let blend = model.blend();
-            if blend > 0.0 {
-                let features = candidate_features(&candidate);
-                let probability = model.probability(&features);
-                let mut contributions: Vec<Contribution> = base_contributions
-                    .into_iter()
-                    .map(|mut entry| {
-                        entry.contribution *= 1.0 - blend;
-                        entry
-                    })
-                    .collect();
-                contributions.push(contribution("Learned preference", probability, blend));
-                let score = contributions.iter().map(|entry| entry.contribution).sum();
-                (score, contributions, Some(probability), blend)
-            } else {
-                (base_score, base_contributions, None, 0.0)
-            }
+    let base_score = 0.40 * freshness
+        // External engagement is only a small quality prior. Local affinity,
+        // explicit actions, and semantic similarity carry more weight.
+        + 0.05 * engagement
+        + 0.15 * channel_match
+        + 0.15 * tag_author_domain.clamp(-1.0, 1.0)
+        + 0.15 * source_kind.clamp(-1.0, 1.0)
+        + 0.10 * semantic
+        - 0.15 * seen_penalty
+        - 0.50 * read_penalty;
+    let score = if let Some(model) = context.learned {
+        let blend = model.blend();
+        if blend > 0.0 {
+            let features = candidate_features(&candidate);
+            base_score * (1.0 - blend) + model.probability(&features) * blend
         } else {
-            (base_score, base_contributions, None, 0.0)
-        };
+            base_score
+        }
+    } else {
+        base_score
+    };
 
     ScoredItem {
         candidate,
         score,
-        contributions,
         exploration: false,
-        learned_probability,
-        learned_blend,
-    }
-}
-
-fn contribution(name: &'static str, value: f64, weight: f64) -> Contribution {
-    Contribution {
-        name,
-        value,
-        weight,
-        contribution: value * weight,
     }
 }
 
@@ -554,7 +524,17 @@ pub fn diversify(mut scored: Vec<ScoredItem>) -> Vec<ScoredItem> {
                     .count()
             })
             .unwrap_or(0);
-        if source_count < 2 && author_count < 2 && domain_count < 3 {
+        let cluster_count = item
+            .candidate
+            .cluster_id
+            .map(|cluster| {
+                recent
+                    .iter()
+                    .filter(|entry| entry.candidate.cluster_id == Some(cluster))
+                    .count()
+            })
+            .unwrap_or(0);
+        if source_count < 2 && author_count < 2 && domain_count < 3 && cluster_count < 4 {
             selected.push(item);
         } else {
             deferred.push(item);
@@ -571,10 +551,26 @@ pub fn diversify(mut scored: Vec<ScoredItem>) -> Vec<ScoredItem> {
             .iter()
             .map(|entry| entry.candidate.source_id.as_str())
             .collect();
-        let Some(position) = deferred.iter().position(|entry| {
-            !recent_sources.contains(entry.candidate.source_id.as_str())
-                && !selected_ids.contains(&entry.candidate.id)
-        }) else {
+        let recent_clusters: HashSet<i64> = selected[start..slot]
+            .iter()
+            .filter_map(|entry| entry.candidate.cluster_id)
+            .collect();
+        let position = deferred
+            .iter()
+            .position(|entry| {
+                entry
+                    .candidate
+                    .cluster_id
+                    .is_some_and(|cluster| !recent_clusters.contains(&cluster))
+                    && !selected_ids.contains(&entry.candidate.id)
+            })
+            .or_else(|| {
+                deferred.iter().position(|entry| {
+                    !recent_sources.contains(entry.candidate.source_id.as_str())
+                        && !selected_ids.contains(&entry.candidate.id)
+                })
+            });
+        let Some(position) = position else {
             continue;
         };
         let mut exploration = deferred.remove(position);
@@ -620,6 +616,7 @@ mod tests {
             seen_count: 0,
             dwell_ms: 0,
             dedupe_key: Some(format!("key-{id}")),
+            cluster_id: None,
         }
     }
 
@@ -635,6 +632,7 @@ mod tests {
             &RankContext {
                 affinity: &affinity,
                 learned: None,
+                semantic: None,
                 now,
                 explicit_sources: false,
             },
@@ -654,12 +652,13 @@ mod tests {
             &RankContext {
                 affinity: &affinity,
                 learned: None,
+                semantic: None,
                 now,
                 explicit_sources: false,
             },
         );
         assert_eq!(ranked[0].candidate.id, "fresh");
-        assert!(ranked[1].reasons().contains(&"Already read".to_string()));
+        assert!(ranked[0].score > ranked[1].score);
     }
 
     #[test]
@@ -733,6 +732,7 @@ mod tests {
             &RankContext {
                 affinity: &affinity,
                 learned: None,
+                semantic: None,
                 now,
                 explicit_sources: false,
             },
@@ -757,6 +757,7 @@ mod tests {
             &RankContext {
                 affinity: &affinity,
                 learned: None,
+                semantic: None,
                 now,
                 explicit_sources: false,
             },
@@ -786,6 +787,7 @@ mod tests {
             &RankContext {
                 affinity: &affinity,
                 learned: None,
+                semantic: None,
                 now,
                 explicit_sources: false,
             },
@@ -802,6 +804,40 @@ mod tests {
         }
         assert!(model.probability(&features) > 0.7);
         assert!(model.blend() > 0.0);
+    }
+
+    #[test]
+    fn pairwise_update_prefers_explicit_positive_features() {
+        let mut model = LearnedModel::default();
+        model.pairwise_update(&["tag:rust".to_string()], &["tag:crypto".to_string()], 0.5);
+        assert!(model.score(&["tag:rust".to_string()]) > model.score(&["tag:crypto".to_string()]));
+    }
+
+    #[test]
+    fn semantic_similarity_changes_ranking() {
+        let affinity = AffinitySnapshot::default();
+        let now = Utc::now();
+        let mut items = HashMap::new();
+        items.insert("liked".to_string(), vec![1.0, 0.0]);
+        items.insert("other".to_string(), vec![0.0, 1.0]);
+        let semantic = SemanticSignals {
+            interest: vec![1.0, 0.0],
+            items,
+        };
+        let ranked = rank(
+            vec![
+                candidate("other", "one", 0, 0.0),
+                candidate("liked", "one", 0, 0.0),
+            ],
+            &RankContext {
+                affinity: &affinity,
+                learned: None,
+                semantic: Some(&semantic),
+                now,
+                explicit_sources: false,
+            },
+        );
+        assert_eq!(ranked[0].candidate.id, "liked");
     }
 
     #[test]

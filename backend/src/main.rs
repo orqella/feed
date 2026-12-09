@@ -14,6 +14,7 @@ mod opml;
 mod rank;
 mod readability;
 mod repo;
+mod semantic;
 
 use std::sync::Arc;
 
@@ -95,6 +96,7 @@ async fn main() -> Result<()> {
         ingestor.clone(),
         fts_enabled,
     );
+    let semantic = state.semantic.clone();
     let app = http::router(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", settings.port))
@@ -105,6 +107,7 @@ async fn main() -> Result<()> {
         tokio::spawn(ingestor.clone().run_scheduler());
         tokio::spawn(ingestor.run_maintenance());
     }
+    tokio::spawn(semantic.run());
 
     tracing::info!(port = settings.port, "feed-server listening on loopback");
 

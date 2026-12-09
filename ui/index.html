@@ -128,6 +128,10 @@
           <p class="eyebrow">Also on</p>
           <div id="feed-reader-also-list"></div>
         </div>
+        <div class="feed-related" id="feed-reader-related" hidden>
+          <p class="eyebrow">Related</p>
+          <div class="feed-related-list" id="feed-reader-related-list"></div>
+        </div>
         <details class="feed-reader-info" id="feed-reader-info">
           <summary>Source &amp; tags</summary>
           <div class="feed-reader-info-body">
@@ -136,7 +140,6 @@
             <div class="feed-tags" id="feed-reader-tags"></div>
           </div>
         </details>
-        <div class="feed-why" id="feed-reader-why-box" hidden></div>
       </article>
       <article class="feed-reader-inner feed-manage-pane" id="feed-manage-pane" hidden aria-labelledby="feed-manage-title">
         <div class="feed-manage-sticky">
@@ -293,6 +296,7 @@
             </p>
             <div class="feed-rank-box">
               <p class="small muted" id="feed-rank-status">Learned ranking: checking…</p>
+              <p class="small muted feed-form-status" id="feed-semantic-status"></p>
               <button class="button ghost" type="button" id="feed-rank-reset" disabled>
                 Reset learned ranking
               </button>
@@ -307,9 +311,10 @@
                 source/kind/tag/author/domain affinity.
               </p>
               <p class="small muted">
-                Features: source, source kind, tags, author, domain, language, and
-                whether the item has media. It does not read article text, use an
-                embedding, contact a model service, or learn across people.
+                Features: source, source kind, tags, author, domain, language,
+                whether the item has media, and optional semantic similarity.
+                Embeddings are computed locally and never sent to a model
+                service. Nothing is learned across people.
               </p>
               <p class="small muted">
                 Reset clears both the learned weights and the interaction history.
@@ -673,7 +678,6 @@
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-hide">Hide</button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-more">More like this</button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-less">Less like this</button>
-    <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-why">Why this?</button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-reader">Reader mode</button>
     <button class="feed-source-menu-item" type="button" role="menuitem" id="feed-item-menu-open">Open original</button>
   </div>

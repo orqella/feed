@@ -22,6 +22,7 @@
     loading: false,
     loadToken: 0,
     openToken: 0,
+    relatedToken: 0,
     activeIndex: -1,
     selected: null,
     manageOpen: false,
@@ -390,6 +391,39 @@
     return `${path}${path.includes("?") ? "&" : "?"}include_hidden_sources=true`;
   };
 
+  const updateSemanticStatus = () => {
+    const element = $("feed-semantic-status");
+    if (!element) return;
+    const semantic = state.status?.semantic;
+    element.dataset.tone = "";
+    if (!semantic) {
+      element.textContent = "";
+      return;
+    }
+    if (!semantic.enabled) {
+      element.textContent = "Semantic embeddings: off.";
+      return;
+    }
+    if (semantic.error) {
+      element.textContent = `Semantic model: ${semantic.error}`;
+      element.dataset.tone = "bad";
+      return;
+    }
+    if (!semantic.ready) {
+      element.textContent = `Semantic model: preparing… ${fmtNumber(
+        semantic.pending_items || 0
+      )} items pending.`;
+      return;
+    }
+    const pieces = [
+      "Semantic model: ready",
+      `${fmtNumber(semantic.embedded_items || 0)} items embedded`,
+    ];
+    if (semantic.clusters) pieces.push(`${fmtNumber(semantic.clusters)} semantic clusters`);
+    if (semantic.pending_items) pieces.push(`${fmtNumber(semantic.pending_items)} pending`);
+    element.textContent = `${pieces.join(" · ")}.`;
+  };
+
   const updateAutoRefreshButton = () => {
     const button = $("feed-auto-refresh");
     if (!button) return;
@@ -407,6 +441,7 @@
       state.status = await api("GET", withVisibility("/api/v1/status"));
       updateAutoRefreshButton();
       updateCounts();
+      updateSemanticStatus();
       if (state.manageOpen) updateMaintenanceDescription();
     } catch {
       // The list view already renders a useful error; status is supplementary.
@@ -967,8 +1002,6 @@
         state.selected?.id === item.id && state.readerMode ? "Feed view" : "Reader mode";
       reader.disabled = !safeLink(item.url);
     }
-    const why = $("feed-item-menu-why");
-    if (why) why.hidden = !channelIsRanked();
     const open = $("feed-item-menu-open");
     if (open) open.disabled = !safeLink(item.url);
     menu.hidden = false;
@@ -1810,9 +1843,6 @@
           kind: next ? "save" : "unsave",
           surface: "reader",
         }).catch(() => {});
-        if (state.selected?.id === id) {
-          window.setTimeout(() => loadWhy(id), 500);
-        }
         if (state.channel === "saved" && !next) {
           state.items = state.items.filter((entry) => entry.id !== id);
           state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
@@ -1887,8 +1917,7 @@
       state.manageOpen = false;
       state.openedAt = Date.now();
       renderReader(detail);
-      renderWhy(null);
-      loadWhy(detail.id);
+      loadRelated(detail.id);
       openReaderPane("item");
       $("feed-reader")?.focus();
       state.activeIndex = state.items.findIndex((item) => item.id === id);
@@ -1910,87 +1939,66 @@
     }
   };
 
-  const renderWhy = (why) => {
-    const box = $("feed-reader-why-box");
-    if (!box) return;
-    box.replaceChildren();
-    if (!why) {
-      box.hidden = true;
-      return;
-    }
-    const eyebrow = document.createElement("p");
-    eyebrow.className = "eyebrow";
-    eyebrow.textContent = why.exploration ? "Why this? · Exploration" : "Why this?";
-    const reasons = document.createElement("div");
-    reasons.className = "feed-why-reasons";
-    (why.reasons || []).forEach((reason) => {
-      const chip = document.createElement("span");
-      chip.className = "feed-why-reason";
-      chip.textContent = reason;
-      reasons.append(chip);
-    });
-    const features = document.createElement("ul");
-    features.className = "feed-why-features";
-    (why.features || [])
-      .slice()
-      .sort((left, right) => Math.abs(right.contribution) - Math.abs(left.contribution))
-      .slice(0, 6)
-      .forEach((feature) => {
-        const row = document.createElement("li");
-        const name = document.createElement("span");
-        name.textContent = feature.name;
-        const value = document.createElement("span");
-        value.className = feature.contribution >= 0 ? "feed-why-pos" : "feed-why-neg";
-        value.textContent = `${feature.contribution >= 0 ? "+" : ""}${Number(
-          feature.contribution
-        ).toFixed(3)}`;
-        row.append(name, value);
-        features.append(row);
-      });
-    box.append(eyebrow, reasons);
-    if (why.learned_events > 0 && why.learned_blend > 0) {
-      const learned = document.createElement("p");
-      learned.className = "small muted feed-why-learned";
-      learned.textContent = `Blended with ${fmtNumber(
-        why.learned_events
-      )} learned interactions (${Math.round(why.learned_blend * 100)}%).`;
-      box.append(learned);
-    }
-    box.append(features);
+  const clearRelated = () => {
+    state.relatedToken += 1;
+    const box = $("feed-reader-related");
+    const list = $("feed-reader-related-list");
+    if (box) box.hidden = true;
+    if (list) list.replaceChildren();
+  };
+
+  const loadRelated = async (id) => {
+    const box = $("feed-reader-related");
+    const list = $("feed-reader-related-list");
+    if (!box || !list) return;
+    const token = ++state.relatedToken;
     box.hidden = true;
-  };
-
-  const revealWhy = () => {
-    const box = $("feed-reader-why-box");
-    if (box && box.childElementCount) {
-      box.hidden = false;
-      box.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
-  };
-
-  const fetchWhy = async (id) => {
-    if (!channelIsRanked()) return null;
+    list.replaceChildren();
     try {
-      return await api(
+      const payload = await api(
         "GET",
-        withVisibility(
-          `/api/v1/items/${encodeURIComponent(id)}/why?channel=${encodeURIComponent(
-            state.channel
-          )}${
-            state.channelViewId
-              ? `&view=${encodeURIComponent(state.channelViewId)}`
-              : ""
-          }`
-        )
+        `/api/v1/items/${encodeURIComponent(id)}/related`
       );
+      if (token !== state.relatedToken || state.selected?.id !== id) return;
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      if (!items.length) return;
+      list.replaceChildren(
+        ...items.map((item) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "feed-related-row";
+          const thumbnail =
+            item.thumbnail && state.meta?.features?.remote_images
+              ? mediaUrl(item.thumbnail, true)
+              : null;
+          if (thumbnail) {
+            const image = document.createElement("img");
+            image.className = "feed-related-thumb";
+            image.src = thumbnail;
+            image.alt = "";
+            image.loading = "lazy";
+            button.append(image);
+          }
+          const text = document.createElement("span");
+          text.className = "feed-related-text";
+          const title = document.createElement("span");
+          title.className = "feed-related-title";
+          title.textContent = item.title;
+          const meta = document.createElement("span");
+          meta.className = "feed-related-meta";
+          meta.textContent = [item.source_name, item.published_at ? fmtRelative(item.published_at) : null]
+            .filter(Boolean)
+            .join(" · ");
+          text.append(title, meta);
+          button.append(text);
+          button.addEventListener("click", () => openItem(item.id));
+          return button;
+        })
+      );
+      box.hidden = false;
     } catch {
-      return null;
+      // Related items are optional; keep the reader usable without them.
     }
-  };
-
-  const loadWhy = async (id) => {
-    const why = await fetchWhy(id);
-    if (state.selected?.id === id) renderWhy(why);
   };
 
   const decorateReaderHtml = (host, html, baseHref = null) => {
@@ -2232,6 +2240,7 @@
     window.clearTimeout(state.readTimer);
     const focusId = state.selected?.id;
     const wasManage = state.manageOpen;
+    clearRelated();
     const reader = $("feed-reader");
     if (reader) reader.hidden = true;
     const app = $("feed-app");
@@ -2240,7 +2249,6 @@
     state.manageOpen = false;
     state.activeIndex = -1;
     setReaderPane("item");
-    renderWhy(null);
     renderList();
     if (wasManage) {
       const returnFocus = state.manageReturnFocus;
@@ -3178,7 +3186,7 @@
     state.selected = null;
     state.activeIndex = -1;
     state.manageOpen = true;
-    renderWhy(null);
+    clearRelated();
     renderList();
     const hiddenToggle = $("feed-show-hidden-sources");
     if (hiddenToggle) hiddenToggle.checked = state.showHiddenSources;
@@ -4915,9 +4923,6 @@
       if (!item) return;
       recordInteraction(item.id, "more_like", "menu");
       showToast("More like this");
-      if (state.selected?.id === item.id) {
-        window.setTimeout(() => loadWhy(item.id), 500);
-      }
     });
     $("feed-item-menu-less")?.addEventListener("click", () => {
       const item = itemById(state.itemMenuId);
@@ -4925,19 +4930,6 @@
       if (!item) return;
       recordInteraction(item.id, "less_like", "menu");
       showToast("Fewer like this");
-      if (state.selected?.id === item.id) {
-        window.setTimeout(() => loadWhy(item.id), 500);
-      }
-    });
-    $("feed-item-menu-why")?.addEventListener("click", async () => {
-      const item = itemById(state.itemMenuId);
-      closeItemMenu({ restoreFocus: false });
-      if (!item) return;
-      await openItem(item.id);
-      if (state.selected?.id !== item.id) return;
-      const why = await fetchWhy(item.id);
-      renderWhy(why);
-      revealWhy();
     });
     $("feed-item-menu-reader")?.addEventListener("click", async () => {
       const item = itemById(state.itemMenuId);
