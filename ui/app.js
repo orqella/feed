@@ -2511,7 +2511,9 @@
     if (app) app.dataset.reader = "closed";
     state.selected = null;
     state.manageOpen = false;
-    state.activeIndex = -1;
+    state.activeIndex = focusId
+      ? state.items.findIndex((item) => item.id === focusId)
+      : -1;
     setReaderPane("item");
     renderList();
     if (wasManage) {
@@ -2537,24 +2539,40 @@
     if (app) app.dataset.rail = "open";
   };
 
+  const revealActiveItem = () => {
+    document.querySelector(".feed-item.is-active")?.scrollIntoView({ block: "nearest" });
+  };
+
   const moveActive = (delta) => {
     if (!state.items.length) return;
-    if (state.selected?.id) {
-      const index = state.items.findIndex((item) => item.id === state.selected.id);
-      const next = Math.max(0, Math.min(state.items.length - 1, index + delta));
-      if (next !== index) openItem(state.items[next].id);
-      return;
-    }
-    state.activeIndex = Math.max(0, Math.min(state.items.length - 1, state.activeIndex + delta));
+    const currentIndex = state.selected?.id
+      ? state.items.findIndex((item) => item.id === state.selected.id)
+      : state.activeIndex;
+    const nextIndex = Math.max(
+      0,
+      Math.min(state.items.length - 1, currentIndex + delta)
+    );
+    state.activeIndex = nextIndex;
     renderList();
-    const active = document.querySelector(".feed-item.is-active");
-    active?.scrollIntoView({ block: "nearest" });
+    revealActiveItem();
+    if (state.selected && nextIndex !== currentIndex) {
+      openItem(state.items[nextIndex].id, { forceReader: true }).then(revealActiveItem);
+    }
   };
 
   const selectedOrActive = () => {
     if (state.selected) return state.selected;
     if (state.activeIndex >= 0) return state.items[state.activeIndex];
     return null;
+  };
+
+  const toggleReader = () => {
+    if (state.selected) {
+      closeReader();
+      return;
+    }
+    const item = selectedOrActive();
+    if (item) openItem(item.id, { forceReader: true });
   };
 
   const refreshAll = async () => {
@@ -5680,13 +5698,29 @@
         $("feed-search")?.focus();
         return;
       }
-      if (event.key === "j") {
+      const interactive =
+        target instanceof HTMLElement &&
+        Boolean(
+          target.closest(
+            "button, a, input, select, textarea, [role='button'], [role='menuitem'], [role='separator']"
+          )
+        );
+      if (event.key === "ArrowDown" || event.key === "j") {
         event.preventDefault();
         moveActive(1);
-      } else if (event.key === "k") {
+      } else if (event.key === "ArrowUp" || event.key === "k") {
         event.preventDefault();
         moveActive(-1);
-      } else if (event.key === "o" || event.key === "Enter") {
+      } else if (event.key === "Enter") {
+        if (
+          interactive &&
+          !(target instanceof HTMLElement && target.closest(".feed-item"))
+        ) {
+          return;
+        }
+        event.preventDefault();
+        toggleReader();
+      } else if (event.key === "o") {
         const item = selectedOrActive();
         if (item) {
           event.preventDefault();

@@ -2,6 +2,14 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.29.0
+
+- Add Up/Down arrow navigation. Arrows move the active item; with the reader
+  open they update the pane without opening external pages.
+- Enter now toggles the reader for the active or selected item. `o` still opens
+  the item through the normal click path.
+- Closing the reader preserves the active item so it can be reopened with Enter.
+
 ## 0.28.0
 
 - Add an optional per-source retention override. Leave it blank to use the

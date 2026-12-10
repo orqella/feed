@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.28.0. M1 (link feeds, RSS/Atom, gallery support, reader, source
+Status: v0.29.0. M1 (link feeds, RSS/Atom, gallery support, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -1045,15 +1045,18 @@ items plus source, item, and saved counts.
 
 ### 10.2 Interactions
 
-- Click/Enter opens the reader when the item has readable text or displayable
-  media, and marks read after the configured delay (default 5s; 0 disables
-  automatic marking). Link-only items—including YouTube/Twitch videos with no
+- Click opens the reader when the item has readable text or displayable media,
+  and marks read after the configured delay (default 5s; 0 disables automatic
+  marking). Link-only items—including YouTube/Twitch videos with no
   description—open the original page directly instead of an empty pane, and
   are marked read immediately when auto-read is on. The item menu's **Reader
   mode** still forces the pane for an explicit extraction attempt. `m` toggles
   read immediately.
-- `j`/`k` move, `o`/Enter open, `s` save, `h` hide, `r` refresh, `/` search,
-  `Esc` close.
+- Up/Down arrows and `j`/`k` move the active item. With the reader closed they
+  only move the highlight. With it open they also update the pane and never
+  open an external page. Enter toggles the reader for the active or selected
+  item; `o` opens the item through the normal click path. `s` save, `h` hide,
+  `r` refresh, `/` search, `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
   key on it to refresh it, pause/resume its scheduled polling, add it to a
   channel, or move it to a nested folder (including Top level).
