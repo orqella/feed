@@ -2,6 +2,19 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.26.0
+
+- Add an optional **YouTube** connection: paste a YouTube Data API v3 key in
+  Sources → Connections. YouTube sources use it automatically, fetch the
+  uploads playlist in pages of up to 50, and backfill older videos through
+  **Load more** / **Older**.
+- Keep the anonymous path: without a YouTube connection, sources read the
+  public channel feed and its latest 15 videos.
+- Reuse the RSS `yt:video:{id}` external id in API mode so adding a key
+  upgrades existing items instead of duplicating them.
+- Validate YouTube keys with a lightweight Data API request, and show the
+  provider-specific fields in the connection dialog.
+
 ## 0.25.0
 
 - **Load more** now falls back to fetching when the local cursor is exhausted.

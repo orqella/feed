@@ -417,21 +417,26 @@
             <span>Provider</span>
             <select id="feed-credential-provider">
               <option value="twitch">Twitch</option>
+              <option value="youtube">YouTube</option>
             </select>
           </label>
           <label class="field">
             <span>Name *</span>
             <input type="text" id="feed-credential-name" maxlength="80" required placeholder="My Twitch app">
           </label>
-          <label class="field">
+          <label class="field" id="feed-credential-client-id-field">
             <span>Client ID *</span>
             <input type="text" id="feed-credential-client-id" autocomplete="off" spellcheck="false" required>
           </label>
-          <label class="field">
+          <label class="field" id="feed-credential-client-secret-field">
             <span>Client Secret *</span>
             <input type="password" id="feed-credential-client-secret" autocomplete="new-password" required>
           </label>
-          <p class="small muted">Create a Twitch application at <span class="mono">dev.twitch.tv/console/apps</span>. The app only needs a client-credentials token; no redirect URL is required for Feed.</p>
+          <label class="field" id="feed-credential-api-key-field" hidden>
+            <span>YouTube API key *</span>
+            <input type="password" id="feed-credential-api-key" autocomplete="new-password" spellcheck="false">
+          </label>
+          <p class="small muted" id="feed-credential-help">Create a Twitch application at <span class="mono">dev.twitch.tv/console/apps</span>. The app only needs a client-credentials token; no redirect URL is required for Feed.</p>
           <p class="small feed-form-status" id="feed-credential-status" role="status"></p>
         </div>
         <div class="row spread feed-modal-actions">

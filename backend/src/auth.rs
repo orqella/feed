@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 use crate::{http_client::SafeClient, normalize::now_rfc3339, repo};
 
 pub const TWITCH_PROVIDER: &str = "twitch";
+pub const YOUTUBE_PROVIDER: &str = "youtube";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CredentialRow {
@@ -55,7 +56,7 @@ pub struct ProviderToken {
 
 pub fn validate_provider(provider: &str) -> Result<(), String> {
     match provider {
-        TWITCH_PROVIDER => Ok(()),
+        TWITCH_PROVIDER | YOUTUBE_PROVIDER => Ok(()),
         _ => Err(format!("unsupported credential provider `{provider}`")),
     }
 }
@@ -83,6 +84,18 @@ pub fn validate_secret(provider: &str, secret: &Value) -> Result<Value, String> 
                 "client_secret": client_secret,
             }))
         }
+        YOUTUBE_PROVIDER => {
+            let api_key = secret
+                .get("api_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "YouTube API key is required".to_string())?;
+            if api_key.len() > 300 {
+                return Err("YouTube API key is unexpectedly long".to_string());
+            }
+            Ok(json!({ "api_key": api_key }))
+        }
         _ => Err(format!("unsupported credential provider `{provider}`")),
     }
 }
@@ -96,14 +109,21 @@ pub async fn list_credentials(pool: &SqlitePool) -> sqlx::Result<Vec<CredentialV
     .await?;
     let mut out = Vec::new();
     for row in rows {
-        let source_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sources
-             WHERE json_extract(config_json, '$.credential_id') = ?",
-        )
-        .bind(&row.id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
+        let source_count: i64 = if row.provider == YOUTUBE_PROVIDER {
+            sqlx::query_scalar("SELECT COUNT(*) FROM sources WHERE kind = 'youtube'")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0)
+        } else {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sources
+                 WHERE json_extract(config_json, '$.credential_id') = ?",
+            )
+            .bind(&row.id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0)
+        };
         let has_token: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM provider_tokens WHERE credential_id = ?")
                 .bind(&row.id)
@@ -229,6 +249,17 @@ impl AuthManager {
         })
     }
 
+    pub async fn first_credential_id(&self, provider: &str) -> Result<Option<String>, AuthError> {
+        sqlx::query_scalar(
+            "SELECT id FROM provider_credentials
+             WHERE provider = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(provider)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| AuthError::Refresh(error.to_string()))
+    }
+
     pub async fn token(
         &self,
         provider: &str,
@@ -242,6 +273,18 @@ impl AuthManager {
             return Err(AuthError::ProviderMismatch);
         }
         let secret = row.secret();
+        if provider == YOUTUBE_PROVIDER {
+            let api_key = secret
+                .get("api_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| AuthError::Invalid("YouTube API key is missing".to_string()))?;
+            return Ok(ProviderToken {
+                access_token: api_key.to_string(),
+                client_id: String::new(),
+            });
+        }
         let client_id = secret
             .get("client_id")
             .and_then(Value::as_str)
@@ -351,8 +394,35 @@ impl AuthManager {
             .await
             .map_err(|error| AuthError::Refresh(error.to_string()))?
             .ok_or(AuthError::NotFound)?;
+        if row.provider == YOUTUBE_PROVIDER {
+            let token = self.token(&row.provider, credential_id).await?;
+            return self.test_youtube(&token.access_token).await;
+        }
         self.token(&row.provider, credential_id).await?;
         Ok(())
+    }
+
+    async fn test_youtube(&self, api_key: &str) -> Result<(), AuthError> {
+        let mut url = url::Url::parse("https://www.googleapis.com/youtube/v3/videos")
+            .map_err(|error| AuthError::Refresh(error.to_string()))?;
+        url.query_pairs_mut()
+            .append_pair("part", "id")
+            .append_pair("id", "dQw4w9WgXcQ")
+            .append_pair("key", api_key);
+        let response = self
+            .client
+            .get(url.as_str(), &[], 128 * 1024)
+            .await
+            .map_err(|error| AuthError::Refresh(error.to_string()))?;
+        if response.is_success() {
+            return Ok(());
+        }
+        let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        let message = value
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("YouTube rejected the API key");
+        Err(AuthError::Refresh(message.to_string()))
     }
 }
 
@@ -370,5 +440,13 @@ mod tests {
         assert_eq!(value["client_id"], "abc");
         assert_eq!(value["client_secret"], "def");
         assert!(validate_secret(TWITCH_PROVIDER, &json!({"client_id": "x"})).is_err());
+    }
+
+    #[test]
+    fn accepts_youtube_api_keys() {
+        let value =
+            validate_secret(YOUTUBE_PROVIDER, &json!({"api_key": " AIzaSyExampleKey "})).unwrap();
+        assert_eq!(value["api_key"], "AIzaSyExampleKey");
+        assert!(validate_secret(YOUTUBE_PROVIDER, &json!({})).is_err());
     }
 }

@@ -44,7 +44,7 @@ any deliberate follow-ups.
 | `civitai` | Trending models | `civitai.com/api/v1/models` | none | 60 min | 1 |
 | `arxiv` | One query/category set | `export.arxiv.org/api/query` | none | 24 h | 3 |
 | `huggingface` | Models/datasets/spaces/papers | `huggingface.co/api/...` | none | 60 min | 3 |
-| `youtube` | One channel | `youtube.com/feeds/videos.xml` | none | 60 min | 3 |
+| `youtube` | One channel | `youtube.com/feeds/videos.xml` or YouTube Data API | optional key | 60 min | 3 |
 | `github` | One repo + feed type | `github.com/{owner}/{repo}/releases.atom` | none | 60 min | 3 |
 | `wander` | Random discovery sampler | indieblog.page, Wikipedia, Hacker News, Wiby | none | 6 h | 3 |
 | `opml` | Import/export (not ingestion) | OPML file | n/a | n/a | 1 |
@@ -635,18 +635,39 @@ source config is edited (which clears the cursor).
 - Summary: `media:description` (plain text), thumbnail URL.
 - Tags: channel name, `youtube`.
 
+### Optional Data API mode
+
+When **Sources → Connections** contains a YouTube API key, YouTube sources
+use it automatically:
+
+- `GET https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=UU...&maxResults=50&key=...`
+- The channel's uploads playlist is derived by replacing the `UC` prefix with
+  `UU`.
+- Each page returns up to 50 videos. `nextPageToken` is stored as the backfill
+  cursor, so **Load more** / **Older** fetches the next page.
+- Mapping uses the same `yt:video:{id}` external id as RSS, so adding a key
+  upgrades existing items instead of duplicating them.
+- The key is validated with a one-item `videos.list` request from the
+  Connections test action.
+
+The default YouTube Data API quota is 10,000 units/day; a playlist page costs
+one unit. Key restrictions must allow server-side requests (IP restriction or
+no application restriction).
+
 ### Caveats
 
 - Channel RSS is an undocumented public feed. It is stable in practice but not
   covered by a contract; treat failures as expected and allow removal.
-- Only the latest 15 videos; no search or historical backfill. **Load more**
-  reports this limit instead of implying that older videos are available.
+- Without a connection, only the latest 15 videos are available. **Load more**
+  reports the connection requirement instead of implying older videos exist.
 - Region/language can affect the page; the feed itself is usually neutral.
+- The module retention window still applies to unsaved videos. Raise retention
+  if you want a deeper YouTube archive; saved videos are never pruned.
 - YouTube's terms may restrict automated access; keep it optional and
   user-enabled, and do not scrape watch pages.
 
 Docs: no official feed docs; the feed format is widely documented. The
-YouTube Data API is a quota-limited alternative and is not used in v1.
+YouTube Data API v3 is the optional, quota-limited history path.
 
 **Verified 2026-12-07:** the Fireship channel feed returned the expected Atom
 + Media RSS structure.

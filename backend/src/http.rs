@@ -2067,10 +2067,9 @@ async fn fetch_more_items(
                 total_new += outcome.new;
                 total_seen += outcome.seen;
                 new_ids.extend(outcome.new_ids);
-                let note = (outcome.new == 0 && source.kind == "youtube").then(|| {
-                    "YouTube's public channel feed only exposes the latest 15 videos; older videos need the YouTube Data API."
-                        .to_string()
-                });
+                let note = (outcome.new == 0 && source.kind == "youtube")
+                    .then(|| outcome.warnings.first().cloned())
+                    .flatten();
                 results.push(FetchMoreSource {
                     id: source.id,
                     name: source.name,

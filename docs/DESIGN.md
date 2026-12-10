@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.25.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.26.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -668,7 +668,7 @@ known items and stops.
 | arXiv | 24 h | 3 s between calls; once/day per query |
 | Hugging Face | 60 min | Public Hub API; conservative |
 | Twitch | 30 min | App token; live + VOD endpoints; Helix points |
-| YouTube | 60 min | Channel RSS; one request |
+| YouTube | 60 min | Channel RSS; optional Data API key for upload history; one page per fetch |
 | GitHub | 60 min | Atom feeds; conditional GET |
 
 Adapters can declare a higher minimum; the scheduler never goes below it. The
@@ -1330,13 +1330,16 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
 
 Anonymous sources remain the default. A new `provider_credentials` table stores
 optional provider app credentials selected by sources via `config.credential_id`.
-`provider_tokens` caches short-lived access tokens. The first implemented
-provider is Twitch (app client-credentials flow); future providers can extend
-the same `AuthManager` and credential API without changing source records.
+`provider_tokens` caches short-lived access tokens. Twitch uses the app
+client-credentials flow. YouTube optionally stores a Data API key and uses it
+automatically for all YouTube sources; no per-source credential field is
+needed.
 
 - The API never returns `secret_json`; connection views expose only provider,
   name, source count, and whether a token is cached.
-- Deleting a connection is blocked while any source references it.
+- Deleting a Twitch connection is blocked while any source references it.
+  Deleting the YouTube connection is allowed; YouTube sources fall back to the
+  public 15-video feed.
 - Secrets and cached tokens are plaintext in `feed.db`; use full-disk
   encryption and treat backups/exports as secrets.
 - Twitch source configs hold only `credential_id`, `channel`, and `content`
@@ -1344,6 +1347,10 @@ the same `AuthManager` and credential API without changing source records.
   `/helix/users`, `/helix/streams`, and `/helix/videos` (archives and
   highlights) through the SSRF-safe client. `AuthManager` refreshes and caches
   the app token.
+- YouTube source configs keep only `channel`. If a YouTube connection exists,
+  the adapter uses the newest one to page the uploads playlist through the Data
+  API and backfills older pages. Without one it reads the public channel RSS
+  feed, which is limited to the latest 15 videos.
 - Third-party video embedding is not used: the module shell CSP allows
   `frame-src 'self'`, so YouTube/Twitch iframes are blocked. Items open the
   provider page instead.

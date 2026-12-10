@@ -564,20 +564,20 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         SourceKindMeta {
             kind: "youtube",
             label: "YouTube channel",
-            description: "The latest 15 videos from one channel, via the public channel feed.",
+            description: "A YouTube channel. The public feed exposes 15 videos; a YouTube connection unlocks upload history.",
             auth: "none",
             available: true,
-            supports_backfill: false,
+            supports_backfill: true,
             phase: 3,
             default_interval_seconds: 3600,
             min_interval_seconds: 900,
-            docs: "https://www.youtube.com/feeds/videos.xml",
+            docs: "https://developers.google.com/youtube/v3/docs/playlistItems/list",
             fields: vec![with_help(
                 with_placeholder(
                     text("channel", "Channel URL, handle, or ID", true),
                     "https://www.youtube.com/@Fireship",
                 ),
-                "Resolved to a UC... channel id on the first fetch and cached.",
+                "Resolved to a UC... channel id on the first fetch and cached. Add a YouTube API key in Sources → Connections for full upload history.",
             )],
         },
         SourceKindMeta {

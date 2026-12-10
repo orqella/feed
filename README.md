@@ -66,9 +66,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   SSRF-safe client and sanitizes it. Remote images and thumbnails are fetched
   and cached by the sidecar, never by the browser.
 - **Supports a small authenticated path.** Twitch uses a local Twitch app
-  Client ID/Secret to fetch live streams and VODs. Credentials and cached
-  tokens stay in `feed.db`; no secret is written to source configs or returned
-  by the API.
+  Client ID/Secret to fetch live streams and VODs. An optional YouTube Data API
+  key unlocks a channel's upload history beyond the public 15-video feed.
+  Credentials and cached tokens stay in `feed.db`; no secret is written to
+  source configs or returned by the API.
 - **Moves configuration between installs.** Export selected feeds or whole
   channels to JSON, optionally downloading the file, then preview a config
   from a file or URL and import only the feeds and channels you choose.

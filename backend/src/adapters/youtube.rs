@@ -1,12 +1,63 @@
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Adapter, AdapterError, FetchContext, FetchResult, ValidatedConfig, require_text,
+    Adapter, AdapterError, FetchContext, FetchMode, FetchResult, ValidatedConfig, require_text,
     rss::RssAdapter,
 };
+use crate::auth::YOUTUBE_PROVIDER;
+use crate::model::{Media, NormalizedItem};
+
+const PLAYLIST_ITEMS: &str = "https://www.googleapis.com/youtube/v3/playlistItems";
 
 pub struct YouTubeAdapter;
+
+#[derive(Debug, Deserialize)]
+struct PlaylistResponse {
+    #[serde(default)]
+    items: Vec<PlaylistItem>,
+    #[serde(default, rename = "nextPageToken")]
+    next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaylistItem {
+    snippet: PlaylistSnippet,
+    #[serde(default, rename = "contentDetails")]
+    content_details: Option<PlaylistContentDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaylistSnippet {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, rename = "publishedAt")]
+    published_at: Option<String>,
+    #[serde(default, rename = "channelTitle")]
+    channel_title: Option<String>,
+    #[serde(default, rename = "videoOwnerChannelTitle")]
+    video_owner_channel_title: Option<String>,
+    #[serde(default)]
+    thumbnails: Value,
+    #[serde(default, rename = "resourceId")]
+    resource_id: Option<ResourceId>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResourceId {
+    #[serde(rename = "videoId")]
+    video_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaylistContentDetails {
+    #[serde(default, rename = "videoPublishedAt")]
+    video_published_at: Option<String>,
+}
 
 #[async_trait]
 impl Adapter for YouTubeAdapter {
@@ -30,28 +81,38 @@ impl Adapter for YouTubeAdapter {
 
     async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError> {
         let channel = require_text(ctx.config, "channel")?;
+        let credential_id = ctx
+            .config
+            .get("credential_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .or(ctx
+                .auth
+                .first_credential_id(YOUTUBE_PROVIDER)
+                .await
+                .map_err(|error| AdapterError::Auth(error.to_string()))?);
         let channel_id = resolve_channel_id(ctx, &channel).await?;
-        let url = format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}");
-        let rss_config = json!({ "url": url });
-        let rss_ctx = FetchContext {
-            client: ctx.client,
-            auth: ctx.auth,
-            config: &rss_config,
-            cursor: None,
-            backfill: None,
-            oldest_external_id: None,
-            mode: crate::adapters::FetchMode::Scheduled,
-            etag: ctx.etag,
-            last_modified: ctx.last_modified,
-            max_items: ctx.max_items,
-        };
-        let mut result = RssAdapter.fetch(&rss_ctx).await?;
-        result.items.truncate(ctx.max_items);
-        for item in &mut result.items {
-            item.tags.push("youtube".to_string());
+        if let Some(credential_id) = credential_id {
+            let token = ctx
+                .auth
+                .token(YOUTUBE_PROVIDER, &credential_id)
+                .await
+                .map_err(|error| AdapterError::Auth(error.to_string()))?;
+            return fetch_api(ctx, &channel_id, &token.access_token).await;
         }
-        result.next_cursor = Some(json!({ "channel_id": channel_id }));
-        Ok(result)
+        if ctx.mode == FetchMode::Backfill {
+            return Ok(FetchResult {
+                next_cursor: Some(json!({ "channel_id": channel_id })),
+                warnings: vec![
+                    "Add a YouTube connection to fetch older videos; the public channel feed only exposes the latest 15."
+                        .to_string(),
+                ],
+                ..FetchResult::default()
+            });
+        }
+        fetch_rss(ctx, channel_id).await
     }
 
     fn default_interval_seconds(&self) -> u64 {
@@ -61,6 +122,222 @@ impl Adapter for YouTubeAdapter {
     fn min_interval_seconds(&self) -> u64 {
         900
     }
+
+    fn supports_backfill(&self) -> bool {
+        true
+    }
+}
+
+async fn fetch_rss(
+    ctx: &FetchContext<'_>,
+    channel_id: String,
+) -> Result<FetchResult, AdapterError> {
+    let url = format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}");
+    let rss_config = json!({ "url": url });
+    let rss_ctx = FetchContext {
+        client: ctx.client,
+        auth: ctx.auth,
+        config: &rss_config,
+        cursor: None,
+        backfill: None,
+        oldest_external_id: None,
+        mode: FetchMode::Scheduled,
+        etag: ctx.etag,
+        last_modified: ctx.last_modified,
+        max_items: ctx.max_items,
+    };
+    let mut result = RssAdapter.fetch(&rss_ctx).await?;
+    result.items.truncate(ctx.max_items);
+    for item in &mut result.items {
+        item.tags.push("youtube".to_string());
+    }
+    result.next_cursor = Some(json!({ "channel_id": channel_id }));
+    Ok(result)
+}
+
+async fn fetch_api(
+    ctx: &FetchContext<'_>,
+    channel_id: &str,
+    api_key: &str,
+) -> Result<FetchResult, AdapterError> {
+    let playlist_id = uploads_playlist_id(channel_id)?;
+    let page_token = ctx
+        .backfill
+        .and_then(|value| value.get("page_token"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let mut url = url::Url::parse(PLAYLIST_ITEMS)
+        .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("part", "snippet,contentDetails")
+            .append_pair("playlistId", &playlist_id)
+            .append_pair("maxResults", &ctx.max_items.clamp(1, 50).to_string())
+            .append_pair("key", api_key);
+        if let Some(token) = page_token {
+            query.append_pair("pageToken", token);
+        }
+    }
+    let response = ctx.client.get(url.as_str(), &[], 5 * 1024 * 1024).await?;
+    if !response.is_success() {
+        let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        let message = value
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("YouTube API request failed")
+            .to_string();
+        let reason = value
+            .pointer("/error/errors/0/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if reason.contains("quota") || response.status == 429 {
+            return Err(AdapterError::RateLimited {
+                message,
+                retry_after: response.retry_after.clone(),
+            });
+        }
+        if matches!(response.status, 400 | 401 | 403) {
+            return Err(AdapterError::Auth(message));
+        }
+        return Err(AdapterError::Transient(message));
+    }
+    let (response, http) = (
+        serde_json::from_slice::<PlaylistResponse>(&response.body)
+            .map_err(|error| AdapterError::Parse(error.to_string()))?,
+        response,
+    );
+    let PlaylistResponse {
+        items: raw_items,
+        next_page_token,
+    } = response;
+    let items = raw_items
+        .into_iter()
+        .filter_map(|item| map_api_item(item, channel_id))
+        .take(ctx.max_items)
+        .collect();
+    let next_backfill = if ctx.mode == FetchMode::Backfill || ctx.backfill.is_none() {
+        next_page_token.map(|token| json!({ "page_token": token }))
+    } else {
+        None
+    };
+    Ok(FetchResult {
+        items,
+        next_cursor: Some(json!({ "channel_id": channel_id })),
+        next_backfill,
+        etag: http.etag,
+        last_modified: http.last_modified,
+        not_modified: false,
+        warnings: Vec::new(),
+    })
+}
+
+fn uploads_playlist_id(channel_id: &str) -> Result<String, AdapterError> {
+    if let Some(rest) = channel_id.strip_prefix("UC") {
+        return Ok(format!("UU{rest}"));
+    }
+    if let Some(rest) = channel_id.strip_prefix("UU") {
+        return Ok(format!("UU{rest}"));
+    }
+    Err(AdapterError::InvalidConfig(
+        "YouTube channel id must start with UC".to_string(),
+    ))
+}
+
+fn map_api_item(item: PlaylistItem, channel_id: &str) -> Option<NormalizedItem> {
+    let video_id = item
+        .snippet
+        .resource_id
+        .as_ref()
+        .map(|resource| resource.video_id.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    let title = item.snippet.title.trim().to_string();
+    if matches!(title.as_str(), "Deleted video" | "Private video") {
+        return None;
+    }
+    let title = if title.is_empty() {
+        "(untitled)".to_string()
+    } else {
+        title
+    };
+    let description = item
+        .snippet
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let published_at = item
+        .content_details
+        .as_ref()
+        .and_then(|details| details.video_published_at.as_deref())
+        .or(item.snippet.published_at.as_deref())
+        .and_then(parse_time);
+    let author = item
+        .snippet
+        .video_owner_channel_title
+        .or(item.snippet.channel_title);
+    let media = thumbnail(&item.snippet.thumbnails).into_iter().collect();
+    Some(NormalizedItem {
+        external_id: format!("yt:video:{video_id}"),
+        url: Some(format!("https://www.youtube.com/watch?v={video_id}")),
+        dedupe_url: None,
+        title,
+        author,
+        author_url: Some(format!("https://www.youtube.com/channel/{channel_id}")),
+        published_at,
+        summary_html: None,
+        content_warning: None,
+        sensitive_media: false,
+        content_html: None,
+        content_text: description,
+        language: None,
+        tags: vec!["video".to_string(), "youtube".to_string()],
+        media,
+        score: None,
+        comments_count: None,
+        raw_json: Some(
+            json!({
+                "provider": "youtube-data-api",
+                "channel_id": channel_id,
+                "video_id": video_id,
+            })
+            .to_string(),
+        ),
+    })
+}
+
+fn thumbnail(thumbnails: &Value) -> Option<Media> {
+    let pick = |key: &str| {
+        thumbnails
+            .get(key)
+            .and_then(|value| value.get("url"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let url = pick("maxres")
+        .or_else(|| pick("standard"))
+        .or_else(|| pick("high"))
+        .or_else(|| pick("medium"))
+        .or_else(|| pick("default"))?;
+    let preview = pick("high")
+        .or_else(|| pick("medium"))
+        .filter(|preview| *preview != url);
+    Some(Media {
+        url: url.to_string(),
+        preview_url: preview.map(ToOwned::to_owned),
+        kind: "image".to_string(),
+        alt: None,
+        width: None,
+        height: None,
+    })
+}
+
+fn parse_time(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| value.with_timezone(&Utc))
 }
 
 async fn resolve_channel_id(ctx: &FetchContext<'_>, channel: &str) -> Result<String, AdapterError> {
@@ -150,5 +427,46 @@ mod tests {
             extract_channel_id(r#"https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"#),
             Some("UCsBjURrPoezykLs9EqgamOA".to_string())
         );
+    }
+
+    #[test]
+    fn derives_uploads_playlists() {
+        assert_eq!(
+            uploads_playlist_id("UCsBjURrPoezykLs9EqgamOA").unwrap(),
+            "UUsBjURrPoezykLs9EqgamOA"
+        );
+        assert_eq!(
+            uploads_playlist_id("UUsBjURrPoezykLs9EqgamOA").unwrap(),
+            "UUsBjURrPoezykLs9EqgamOA"
+        );
+        assert!(uploads_playlist_id("nope").is_err());
+    }
+
+    #[test]
+    fn maps_api_videos_with_rss_compatible_ids() {
+        let item: PlaylistItem = serde_json::from_value(json!({
+            "snippet": {
+                "title": "A video",
+                "description": "Description",
+                "publishedAt": "2026-12-10T12:00:00Z",
+                "channelTitle": "Channel",
+                "thumbnails": {
+                    "high": { "url": "https://i.ytimg.com/vi/abc/hqdefault.jpg" }
+                },
+                "resourceId": { "videoId": "abc123" }
+            },
+            "contentDetails": {
+                "videoPublishedAt": "2026-12-10T12:00:00Z"
+            }
+        }))
+        .expect("playlist item");
+        let mapped = map_api_item(item, "UCsBjURrPoezykLs9EqgamOA").expect("mapped");
+        assert_eq!(mapped.external_id, "yt:video:abc123");
+        assert_eq!(
+            mapped.url.as_deref(),
+            Some("https://www.youtube.com/watch?v=abc123")
+        );
+        assert_eq!(mapped.media.len(), 1);
+        assert!(mapped.tags.contains(&"youtube".to_string()));
     }
 }

@@ -2570,6 +2570,12 @@
 
   const sourceSupportsOlder = (source) => {
     const kind = kindMeta(source.kind);
+    if (
+      source.kind === "youtube" &&
+      !state.credentials.some((credential) => credential.provider === "youtube")
+    ) {
+      return false;
+    }
     return Boolean(
       kind?.supports_backfill &&
         !(source.kind === "huggingface" && source.config?.mode !== "daily_papers")
@@ -2635,13 +2641,19 @@
       const value = Object.prototype.hasOwnProperty.call(config, field.key) ? config[field.key] : field.default;
       if (field.type === "credential") {
         input = document.createElement("select");
+        const credentials =
+          kind === "twitch"
+            ? state.credentials.filter(
+                (credential) => credential.provider === "twitch"
+              )
+            : state.credentials;
         const empty = document.createElement("option");
         empty.value = "";
-        empty.textContent = state.credentials.length
+        empty.textContent = credentials.length
           ? "Choose a connection…"
           : "No connections yet — add one in Sources → Connections";
         input.append(empty);
-        for (const credential of state.credentials) {
+        for (const credential of credentials) {
           const option = document.createElement("option");
           option.value = credential.id;
           option.textContent = `${credential.name} (${credential.provider})`;
@@ -3989,12 +4001,20 @@
         name.textContent = credential.name;
         const meta = document.createElement("p");
         meta.className = "feed-manage-credential-meta";
+        const providerLabel =
+          credential.provider === "youtube" ? "YouTube" : credential.provider;
+        const authLabel =
+          credential.provider === "youtube"
+            ? "API key stored"
+            : credential.has_token
+              ? "token cached"
+              : "not tested";
         const pieces = [
-          credential.provider,
+          providerLabel,
           `${fmtNumber(credential.source_count)} source${
             credential.source_count === 1 ? "" : "s"
           }`,
-          credential.has_token ? "token cached" : "not tested",
+          authLabel,
         ];
         meta.textContent = pieces.join(" · ");
         info.append(name, meta);
@@ -4025,9 +4045,12 @@
         remove.className = "button ghost";
         remove.textContent = "Delete";
         remove.addEventListener("click", async () => {
+          const youtube = credential.provider === "youtube";
           const confirmed = await showConfirm({
             title: "Delete connection?",
-            message: `Delete “${credential.name}”? Its cached token is removed. This is blocked while sources still use it.`,
+            message: youtube
+              ? `Delete “${credential.name}”? YouTube sources will fall back to the public feed and its 15-video limit.`
+              : `Delete “${credential.name}”? Its cached token is removed. This is blocked while sources still use it.`,
             confirmLabel: "Delete connection",
             danger: true,
           });
@@ -4050,10 +4073,40 @@
     );
   };
 
+  const updateCredentialProviderFields = () => {
+    const provider = $("feed-credential-provider")?.value || "twitch";
+    const youtube = provider === "youtube";
+    const clientIdField = $("feed-credential-client-id-field");
+    const clientSecretField = $("feed-credential-client-secret-field");
+    const apiKeyField = $("feed-credential-api-key-field");
+    if (clientIdField) clientIdField.hidden = youtube;
+    if (clientSecretField) clientSecretField.hidden = youtube;
+    if (apiKeyField) apiKeyField.hidden = !youtube;
+    const clientId = $("feed-credential-client-id");
+    const clientSecret = $("feed-credential-client-secret");
+    const apiKey = $("feed-credential-api-key");
+    if (clientId) clientId.required = !youtube;
+    if (clientSecret) clientSecret.required = !youtube;
+    if (apiKey) apiKey.required = youtube;
+    const name = $("feed-credential-name");
+    if (name) {
+      name.placeholder = youtube ? "My YouTube API key" : "My Twitch app";
+    }
+    const help = $("feed-credential-help");
+    if (help) {
+      help.textContent = youtube
+        ? "Create an API key in Google Cloud Console with the YouTube Data API v3 enabled. YouTube sources use it automatically and fetch upload history instead of only the latest 15 videos."
+        : "Create a Twitch application at dev.twitch.tv/console/apps. The app only needs a client-credentials token; no redirect URL is required for Feed.";
+    }
+  };
+
   const openCredentialModal = () => {
     rememberModalFocus();
     const form = $("feed-credential-form");
     form?.reset();
+    const provider = $("feed-credential-provider");
+    if (provider) provider.value = "twitch";
+    updateCredentialProviderFields();
     const status = $("feed-credential-status");
     if (status) {
       status.textContent = "";
@@ -4067,12 +4120,28 @@
   const saveCredential = async (event) => {
     event.preventDefault();
     const status = $("feed-credential-status");
+    const provider = $("feed-credential-provider")?.value || "twitch";
     const name = String($("feed-credential-name")?.value || "").trim();
     const clientId = String($("feed-credential-client-id")?.value || "").trim();
     const clientSecret = String(
       $("feed-credential-client-secret")?.value || ""
     ).trim();
-    if (!name || !clientId || !clientSecret) {
+    const apiKey = String($("feed-credential-api-key")?.value || "").trim();
+    if (!name) {
+      if (status) {
+        status.textContent = "A connection name is required.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
+    if (provider === "youtube" && !apiKey) {
+      if (status) {
+        status.textContent = "The YouTube API key is required.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
+    if (provider !== "youtube" && (!clientId || !clientSecret)) {
       if (status) {
         status.textContent = "Name, Client ID, and Client Secret are required.";
         status.dataset.tone = "bad";
@@ -4085,9 +4154,12 @@
         status.dataset.tone = "";
       }
       await api("POST", "/api/v1/credentials", {
-        provider: $("feed-credential-provider")?.value || "twitch",
+        provider,
         name,
-        secret: { client_id: clientId, client_secret: clientSecret },
+        secret:
+          provider === "youtube"
+            ? { api_key: apiKey }
+            : { client_id: clientId, client_secret: clientSecret },
       });
       closeModal("feed-credential-modal");
       await loadSources();
@@ -5024,6 +5096,10 @@
       openCredentialModal();
     });
     $("feed-credential-form")?.addEventListener("submit", saveCredential);
+    $("feed-credential-provider")?.addEventListener(
+      "change",
+      updateCredentialProviderFields
+    );
     $("feed-manage-add-folder")?.addEventListener("click", () => {
       openFolderModal();
     });
