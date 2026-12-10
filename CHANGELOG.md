@@ -9,10 +9,14 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
   belong to the visible scope, least recently fetched first.
 - Kinds with real backfill fetch an older page; other kinds refresh their
   current window. Wander therefore draws a fresh random batch on demand.
-- Keep the button visible for every non-saved channel with available sources,
-  instead of hiding it whenever the local page fits in one response.
+- Fetched items are appended below the current list and the scroll position is
+  preserved, instead of reloading the channel at the top.
+- **Load more** is revealed near the bottom of the list, or immediately when
+  the list is short enough not to scroll.
 - Source selection respects channel labels, source folders and views, explicit
   source membership, and the hidden-sources visibility toggle.
+- Explain the YouTube 15-video limit in the fetch result; the public channel
+  feed has no older pages.
 
 ## 0.24.1
 

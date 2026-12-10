@@ -639,7 +639,8 @@ source config is edited (which clears the cursor).
 
 - Channel RSS is an undocumented public feed. It is stable in practice but not
   covered by a contract; treat failures as expected and allow removal.
-- Only the latest 15 videos; no search or historical backfill.
+- Only the latest 15 videos; no search or historical backfill. **Load more**
+  reports this limit instead of implying that older videos are available.
 - Region/language can affect the page; the feed itself is usually neutral.
 - YouTube's terms may restrict automated access; keep it optional and
   user-enabled, and do not scrape watch pages.

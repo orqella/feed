@@ -1598,6 +1598,7 @@ async fn resolve_channel_query(
         query: repo::ItemQuery {
             channel,
             source,
+            ids: Vec::new(),
             state: state_name,
             q,
             sort,
@@ -1929,6 +1930,8 @@ struct FetchMoreRequest {
     #[serde(default)]
     view: Option<String>,
     #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
     include_hidden_sources: Option<bool>,
 }
 
@@ -1941,6 +1944,7 @@ struct FetchMoreSource {
     seen: usize,
     new: usize,
     error: Option<String>,
+    note: Option<String>,
 }
 
 /// Load more first walks the local item cursor. When that cursor is exhausted
@@ -1951,7 +1955,14 @@ async fn fetch_more_items(
     State(state): State<AppState>,
     Json(body): Json<FetchMoreRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let channel_id = body.channel.unwrap_or_else(|| "all".to_string());
+    let FetchMoreRequest {
+        channel,
+        source,
+        view,
+        q,
+        include_hidden_sources,
+    } = body;
+    let channel_id = channel.unwrap_or_else(|| "all".to_string());
     if channel_id == "saved" {
         return Ok(Json(json!({
             "attempted": 0,
@@ -1961,13 +1972,15 @@ async fn fetch_more_items(
             "seen": 0,
             "errors": [],
             "sources": [],
+            "items": [],
+            "counts": null,
         })));
     }
-    let include_hidden = body.include_hidden_sources.unwrap_or(false);
+    let include_hidden = include_hidden_sources.unwrap_or(false);
     let all_sources = repo::list_sources(&state.pool)
         .await
         .map_err(|error| ApiError::internal("sources_unavailable", error))?;
-    let mut selected = if let Some(source_id) = body.source {
+    let mut selected = if let Some(source_id) = source.clone() {
         let source = all_sources
             .into_iter()
             .find(|source| source.id == source_id)
@@ -1994,8 +2007,7 @@ async fn fetch_more_items(
             .await
             .map_err(|error| ApiError::internal("folders_unavailable", error))?;
         let views = row.views();
-        let view = body
-            .view
+        let view = view
             .as_deref()
             .and_then(|id| views.into_iter().find(|view| view.id == id));
         matching_channel_sources(
@@ -2023,6 +2035,7 @@ async fn fetch_more_items(
     let mut errors = Vec::new();
     let mut total_new = 0usize;
     let mut total_seen = 0usize;
+    let mut new_ids = Vec::new();
     for source in selected {
         let Some(adapter) = state.registry.get(&source.kind) else {
             let message = format!("unknown source kind `{}`", source.kind);
@@ -2035,6 +2048,7 @@ async fn fetch_more_items(
                 seen: 0,
                 new: 0,
                 error: Some(message),
+                note: None,
             });
             continue;
         };
@@ -2052,6 +2066,11 @@ async fn fetch_more_items(
             Ok(outcome) => {
                 total_new += outcome.new;
                 total_seen += outcome.seen;
+                new_ids.extend(outcome.new_ids);
+                let note = (outcome.new == 0 && source.kind == "youtube").then(|| {
+                    "YouTube's public channel feed only exposes the latest 15 videos; older videos need the YouTube Data API."
+                        .to_string()
+                });
                 results.push(FetchMoreSource {
                     id: source.id,
                     name: source.name,
@@ -2060,6 +2079,7 @@ async fn fetch_more_items(
                     seen: outcome.seen,
                     new: outcome.new,
                     error: None,
+                    note,
                 });
             }
             Err(error) => {
@@ -2073,11 +2093,53 @@ async fn fetch_more_items(
                     seen: 0,
                     new: 0,
                     error: Some(message),
+                    note: None,
                 });
             }
         }
     }
     let attempted = results.len();
+    new_ids.sort();
+    new_ids.dedup();
+    let mut items = Vec::new();
+    let mut counts = None;
+    if !new_ids.is_empty() {
+        let spec = resolve_channel_query(
+            &state,
+            ChannelQueryInput {
+                channel_id: channel_id.clone(),
+                state_name: "all".to_string(),
+                sort: "new".to_string(),
+                source: source.clone(),
+                q: q.clone(),
+                cursor: None,
+                limit: 100,
+                view: view.clone(),
+                include_hidden_sources: include_hidden,
+            },
+        )
+        .await?;
+        let mut count_query = spec.query.clone();
+        count_query.ids.clear();
+        count_query.limit = 1;
+        let total = repo::count_items(&state.pool, &count_query, state.fts_enabled, Some("all"))
+            .await
+            .map_err(|error| ApiError::internal("items_unavailable", error))?;
+        count_query.state = "unread".to_string();
+        let unread = repo::count_items(&state.pool, &count_query, state.fts_enabled, None)
+            .await
+            .map_err(|error| ApiError::internal("items_unavailable", error))?;
+        counts = Some(json!({ "unread": unread, "total": total }));
+        for chunk in new_ids.chunks(100) {
+            let mut query = spec.query.clone();
+            query.ids = chunk.to_vec();
+            query.limit = chunk.len() as i64;
+            let page = repo::list_items(&state.pool, &query, state.fts_enabled)
+                .await
+                .map_err(|error| ApiError::internal("items_unavailable", error))?;
+            items.extend(page.items);
+        }
+    }
     Ok(Json(json!({
         "attempted": attempted,
         "matching_sources": matching_sources,
@@ -2086,6 +2148,8 @@ async fn fetch_more_items(
         "seen": total_seen,
         "errors": errors,
         "sources": results,
+        "items": items,
+        "counts": counts,
     })))
 }
 

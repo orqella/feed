@@ -901,6 +901,7 @@ pub async fn finish_fetch_run(
 pub struct UpsertOutcome {
     pub seen: usize,
     pub new: usize,
+    pub new_ids: Vec<String>,
 }
 
 pub async fn upsert_items(
@@ -917,6 +918,7 @@ pub async fn upsert_items(
     let mut seen_external = HashSet::new();
     let mut new_count = 0usize;
     let mut seen_count = 0usize;
+    let mut new_ids = Vec::new();
 
     for prepared in items {
         if !seen_external.insert(prepared.item.external_id.clone()) {
@@ -1008,6 +1010,7 @@ pub async fn upsert_items(
                 .execute(&mut *tx)
                 .await?;
                 new_count += 1;
+                new_ids.push(id.clone());
                 id
             }
         };
@@ -1041,6 +1044,7 @@ pub async fn upsert_items(
     Ok(UpsertOutcome {
         seen: seen_count,
         new: new_count,
+        new_ids,
     })
 }
 
@@ -1048,6 +1052,9 @@ pub async fn upsert_items(
 pub struct ItemQuery {
     pub channel: String,
     pub source: Option<String>,
+    /// Optional explicit item ids, used to return a just-fetched batch without
+    /// re-paging the whole channel.
+    pub ids: Vec<String>,
     pub state: String,
     pub q: Option<String>,
     pub sort: String,
@@ -2052,6 +2059,10 @@ fn apply_filters(
     if let Some(source) = query.source.as_deref() {
         builder.push(" AND i.source_id = ");
         builder.push_bind(source.to_string());
+    }
+    if !query.ids.is_empty() {
+        builder.push(" AND i.id IN ");
+        push_string_values(builder, &query.ids, false);
     }
 
     if !query.channel_sources.is_empty() {

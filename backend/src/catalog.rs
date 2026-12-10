@@ -564,7 +564,7 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         SourceKindMeta {
             kind: "youtube",
             label: "YouTube channel",
-            description: "The latest videos from one channel, via the public channel feed.",
+            description: "The latest 15 videos from one channel, via the public channel feed.",
             auth: "none",
             available: true,
             supports_backfill: false,

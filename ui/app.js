@@ -1545,6 +1545,38 @@
     );
   };
 
+  const updateLoadMoreVisibility = () => {
+    const list = $("feed-list");
+    const more = $("feed-load-more");
+    if (!list || !more) return;
+    const activeChannel = channelMeta();
+    const needsSetup =
+      activeChannel?.filter?.explicit_sources &&
+      !activeChannel?.source_ids?.length;
+    const canFetch =
+      state.channel !== "saved" &&
+      !needsSetup &&
+      (Boolean(state.source) || state.sources.length > 0);
+    if (!state.items.length) {
+      more.hidden = !canFetch;
+      more.disabled = false;
+      more.textContent = "Load more";
+      return;
+    }
+    if (!state.cursor && !canFetch) {
+      more.hidden = true;
+      return;
+    }
+    const nearBottom =
+      list.scrollHeight <= list.clientHeight + 4 ||
+      list.scrollTop + list.clientHeight >= list.scrollHeight - 120;
+    more.hidden = !nearBottom;
+    if (!more.hidden) {
+      more.disabled = false;
+      more.textContent = "Load more";
+    }
+  };
+
   const renderList = () => {
     const list = $("feed-list");
     const empty = $("feed-empty");
@@ -1620,16 +1652,7 @@
       const manage = $("feed-empty-manage");
       if (manage) manage.hidden = customChannel;
       list.hidden = true;
-      const more = $("feed-load-more");
-      if (more) {
-        const canFetch =
-          state.channel !== "saved" &&
-          !needsChannelSetup &&
-          (Boolean(state.source) || state.sources.length > 0);
-        more.hidden = !canFetch;
-        more.disabled = false;
-        more.textContent = "Load more";
-      }
+      updateLoadMoreVisibility();
       setText("feed-list-note", "");
       return;
     }
@@ -1810,20 +1833,7 @@
 
     list.replaceChildren(...nodes);
     list.hidden = false;
-    const more = $("feed-load-more");
-    if (more) {
-      const activeChannel = channelMeta();
-      const needsSetup =
-        activeChannel?.filter?.explicit_sources &&
-        !activeChannel?.source_ids?.length;
-      const canFetch =
-        state.channel !== "saved" &&
-        !needsSetup &&
-        (Boolean(state.source) || state.sources.length > 0);
-      more.hidden = !(state.cursor || canFetch);
-      more.disabled = false;
-      more.textContent = "Load more";
-    }
+    updateLoadMoreVisibility();
     setText("feed-list-note", `${state.items.length} items`);
 
     const impressions = state.items
@@ -1906,23 +1916,66 @@
         channel: state.channel,
         source: state.source || undefined,
         view: state.channelViewId || undefined,
+        q: state.search || undefined,
         include_hidden_sources: state.showHiddenSources || undefined,
       });
       const attempted = Number(payload.attempted || 0);
       const found = Number(payload.new || 0);
       const errors = Array.isArray(payload.errors) ? payload.errors : [];
+      const returned = Array.isArray(payload.items) ? payload.items : [];
+      const known = new Set(state.items.map((item) => item.id));
+      const fresh = returned.filter((item) => !known.has(item.id));
+      const notes = (Array.isArray(payload.sources) ? payload.sources : [])
+        .map((source) => source.note)
+        .filter(Boolean);
       if (!attempted) {
         showToast("No sources match this channel to fetch.");
-      } else if (found > 0) {
+      } else if (fresh.length) {
+        const list = $("feed-list");
+        const scrollTop = list?.scrollTop ?? 0;
+        state.items = state.items.concat(fresh);
+        if (payload.counts) {
+          state.counts = payload.counts;
+        } else {
+          state.counts.total = (state.counts.total || 0) + fresh.length;
+          state.counts.unread = (state.counts.unread || 0) + fresh.length;
+        }
+        const active = channelMeta();
+        if (active) {
+          active.total_count = state.counts.total;
+          active.unread_count = state.counts.unread;
+        }
+        for (const result of Array.isArray(payload.sources)
+          ? payload.sources
+          : []) {
+          const source = state.sources.find((entry) => entry.id === result.id);
+          if (source && result.new) {
+            source.item_count = (source.item_count || 0) + result.new;
+            updateSourceCount(source.id);
+          }
+        }
+        renderList();
+        if (list) list.scrollTop = scrollTop;
+        updateLoadMoreVisibility();
+        updateHeader();
+        updateCounts();
+        loadChannels().catch(() => {});
         const suffix = errors.length
           ? ` (${fmtNumber(errors.length)} source${
               errors.length === 1 ? "" : "s"
             } failed)`
           : "";
         showToast(
-          `Fetched ${fmtNumber(found)} new item${found === 1 ? "" : "s"}${suffix}`
+          `Loaded ${fmtNumber(fresh.length)} more item${
+            fresh.length === 1 ? "" : "s"
+          }${suffix}`
         );
-        await loadItems({ reset: true });
+      } else if (found > 0) {
+        showToast(
+          `Fetched ${fmtNumber(found)} new item${
+            found === 1 ? "" : "s"
+          }, but none match this view yet.`
+        );
       } else if (errors.length) {
         showToast(
           `Checked ${fmtNumber(attempted)} source${
@@ -1930,6 +1983,8 @@
           }; ${fmtNumber(errors.length)} failed.`,
           "bad"
         );
+      } else if (notes.length) {
+        showToast(notes[0]);
       } else {
         showToast(
           `Checked ${fmtNumber(attempted)} source${
@@ -5181,6 +5236,9 @@
       }
     });
 
+    $("feed-list")?.addEventListener("scroll", updateLoadMoreVisibility, {
+      passive: true,
+    });
     $("feed-load-more")?.addEventListener("click", () => {
       if (state.cursor) {
         loadItems({ append: true });

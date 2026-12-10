@@ -41,8 +41,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   tags in a small collapsed footer so the body gets the space.
 - **Keeps loading.** **Load more** pages through local items first. When the
   local cursor is exhausted it fetches another page from the sources behind the
-  current channel, using older-page backfill where the kind supports it and a
-  normal refresh where it does not.
+  current channel, appends the new items below the current list, and preserves
+  the scroll position. Backfill-capable kinds fetch older pages; other kinds
+  refresh their current window. The button appears when the list is near its
+  bottom.
 - **Separates views from organization.** Channels combine source membership
   with labels, source folders and their subfolders, tags, keywords, authors,
   domains, languages, media-only filters, and maximum age. Channels can define
