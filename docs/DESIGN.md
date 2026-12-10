@@ -711,7 +711,9 @@ Connectors currently cover:
 A recipe can be added without changing the source table. Add a connector only
 when the source needs a protocol, auth flow, pagination, or normalization that
 the existing connectors cannot express. The setup workflow and mapping format
-are documented in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
+are documented in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The planned
+generalization of these connectors into one declarative pipeline is documented
+in [`PIPELINE_PLAN.md`](PIPELINE_PLAN.md).
 
 ## 8. Ranking
 
