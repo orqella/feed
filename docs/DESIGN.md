@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.27.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.27.1. M1 (link feeds, RSS/Atom, gallery support, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -8,8 +8,8 @@ accessibility, release workflow) are implemented. Optional local semantic
 embeddings are implemented behind a setting; hosted signed artifacts remain an
 external follow-up. The implementation plan is
 in
-[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the per-source notes are
-in [`SOURCES.md`](SOURCES.md).
+[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) and the source setup guide is
+in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
 
 ## Contents
 
@@ -49,9 +49,9 @@ The product has three layers:
    explicit actions, affinity, and optional semantic similarity. The user can
    hide or mute signals and reset the model.
 
-The first usable version covered Hacker News, Lobsters, Civitai, and generic
-RSS. The federated, research, and gaming adapters followed once storage,
-scheduling, and the reader were stable; all fourteen source kinds are now
+The first usable version covered public link feeds, RSS/Atom, and a gallery
+adapter. The federated, research, and gaming adapters followed once storage,
+scheduling, and the reader were stable; the full source-kind catalog is now
 implemented. Channels, a deterministic ranker, and a local online learning layer are in
 place; release packaging and polish are the remaining major phase.
 
@@ -91,7 +91,6 @@ Examples:
 | --- | --- |
 | `hackernews` | a list: top, new, best, ask, show, jobs, or a search query |
 | `lobsters` | hottest, newest, or a tag |
-| `civitai` | a trending model query (site, sort, period, type, query, tag, NSFW) |
 | `rss` | one feed URL (RSS, Atom, or JSON Feed) |
 | `json` | one public JSON endpoint plus a declarative field mapping |
 | `bluesky` | a custom feed AT-URI, or one author's feed |
@@ -664,7 +663,6 @@ known items and stops.
 | Lemmy | 15 min | Per-instance; one community per source |
 | PieFed | 15 min | Per-instance; conservative |
 | Steam | 30 min | One request per app |
-| Civitai | 60 min | Public site API; NSFW off by default |
 | arXiv | 24 h | 3 s between calls; once/day per query |
 | Hugging Face | 60 min | Public Hub API; conservative |
 | Twitch | 30 min | App token; live + VOD endpoints; Helix points |
@@ -685,10 +683,10 @@ retrying into the limit.
 
 ## 7. Source adapters
 
-The per-source endpoint details, auth requirements, quotas, and caveats are in
-[`SOURCES.md`](SOURCES.md). The implemented groups are:
+The source setup workflow, auth requirements, quotas, and caveats are in
+[`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The implemented groups are:
 
-1. `hackernews`, `lobsters`, `rss`, `json`, `civitai` (core reader)
+1. `hackernews`, `lobsters`, `rss`, `json` (core reader)
 2. `bluesky`, `mastodon`, `lemmy`, `piefed`, `twitch` (social/authenticated video)
 3. `arxiv`, `huggingface`, `steam`, `youtube`, `github` (research/gaming)
 4. `opml` import/export (not an ingestion adapter; a source-management tool)
@@ -1100,9 +1098,9 @@ items plus source, item, and saved counts.
   absence of telemetry.
 - A textual content warning is stored separately from the body and rendered
   as a collapsed disclosure; snippets and reader media stay inside the
-  disclosure. Source-known sensitive media (Civitai/NSFW, Lemmy/PieFed NSFW,
-  Mastodon sensitive attachments) is a separate flag: its list thumbnail is
-  blurred, with no added warning text, and clicking the thumbnail reveals it.
+  disclosure. Source-known sensitive media from gallery and community APIs is a
+  separate flag: its list thumbnail is blurred, with no added warning text, and
+  clicking the thumbnail reveals it.
   Textual CWs and sensitive-media flags can coexist.
 - The navigation rail and reader pane have draggable splitters on wide screens;
   both widths persist in module storage and support keyboard arrow resizing.
@@ -1550,5 +1548,5 @@ continue.
 - Orqella module spec: https://github.com/orqella/orqella/blob/main/docs/MODULE_SPEC.md
 - Orqella host API: https://github.com/orqella/orqella/blob/main/docs/HOST_API.md
 - Orqella theme contract: https://github.com/orqella/orqella/blob/main/docs/THEME.md
-- Source API notes: [`SOURCES.md`](SOURCES.md)
+- Source setup guide: [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md)
 - Implementation plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)

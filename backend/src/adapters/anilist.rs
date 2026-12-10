@@ -585,7 +585,7 @@ fn map_media(media: &Media, mode: FetchMode) -> Option<NormalizedItem> {
         tags.push(format!("anilist-{}", status_slug(status)));
     }
     if media.is_adult {
-        tags.push("anilist-adult".to_string());
+        tags.push("anilist-mature".to_string());
     }
     Some(NormalizedItem {
         external_id: format!("anilist:{}", media.id),
@@ -596,7 +596,7 @@ fn map_media(media: &Media, mode: FetchMode) -> Option<NormalizedItem> {
         author_url: None,
         published_at,
         summary_html: None,
-        content_warning: media.is_adult.then(|| "Adult".to_string()),
+        content_warning: media.is_adult.then(|| "Mature".to_string()),
         sensitive_media: media.is_adult,
         content_html: (!content_html.is_empty()).then_some(content_html),
         content_text: None,

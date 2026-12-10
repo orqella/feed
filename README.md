@@ -87,10 +87,10 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Federated social | Public timelines, hashtags, communities, and author feeds |
 | Research catalogs | Paper, model, dataset, and project metadata APIs |
 | Releases and changelogs | Public Atom release, tag, and commit feeds |
-| Channel and video feeds | Public channel/creator feeds; Twitch live and VODs with a local app connection |
-| Anime catalog | New AniList entries with MAL links and backfill through older additions |
+| Channel and video feeds | Public channel/creator feeds; live and VOD feeds with a local app connection |
+| Media catalogs | New catalog entries with external links and backfill through older additions |
 | Game and app news | Public app-news endpoints |
-| Discovery samplers | Random draws from indie blog feeds, Wikipedia, Hacker News, and Wiby's old-web index |
+| Discovery samplers | Random draws from indie blog feeds, encyclopedia summaries, link lists, and an old-web index |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
 The built-in adapters are anonymous-first. A source can be tested before it is
@@ -103,8 +103,8 @@ Hidden sources, hidden custom channels, and hidden-source content can be
 revealed temporarily with **Show hidden sources, folders, channels, and their items**;
 individually hidden items stay hidden.
 
-For the per-endpoint research notes, quotas, and caveats, see
-[`docs/SOURCES.md`](docs/SOURCES.md). For the JSON mapping format, see
+For the generic source-setup workflow, research checklist, JSON mapping
+format, auth rules, and rate-limit guidance, see
 [`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md).
 
 ## Channels, ranking, and learning
@@ -293,9 +293,8 @@ FEED_DATA_DIR=data backend/bin/feed-server eval
   ready-to-import starter config; see the walkthrough above.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, data model, ingestion,
   ranking, API, UI, security, portability, and open questions.
-- [`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md) — add a public JSON API
-  source by configuration.
-- [`docs/SOURCES.md`](docs/SOURCES.md) — per-source protocol notes and caveats.
+- [`docs/CUSTOM_SOURCES.md`](docs/CUSTOM_SOURCES.md) — research and configure
+  public sources, including the generic JSON API mapping.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — milestones and
   acceptance criteria.
 - [`docs/RELEASE.md`](docs/RELEASE.md) — artifacts, signing, install, and

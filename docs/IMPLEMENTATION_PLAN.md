@@ -10,11 +10,11 @@ before adding recommendation complexity.
 M1, M2, M3, and M4 are implemented in this repository:
 
 - [x] Module manifest, id `feed`, `node_scope = "hub"`, Rust sidecar.
-- [x] README, AGENTS, design, source research, implementation plan.
+- [x] README, AGENTS, design, source setup guide, implementation plan.
 - [x] Rust crate with axum, SQLx/SQLite, migrations, token auth.
 - [x] `/health`, `/api/v1/meta`, `/api/v1/status`.
 - [x] Safe HTTP client, SSRF guard, rate limiter, scheduler, retention task.
-- [x] Hacker News, Lobsters, RSS/Atom/JSON Feed, and Civitai adapters.
+- [x] Link, RSS/Atom/JSON Feed, and gallery adapters.
 - [x] Bluesky, Mastodon, Lemmy, and PieFed adapters.
 - [x] arXiv, Hugging Face, Steam, YouTube, and GitHub adapters.
 - [x] Per-source cursor storage for resolved values such as YouTube channel ids.
@@ -42,7 +42,7 @@ per kind; adapter mapping and validation are covered offline.
 | Milestone | Outcome | Estimate |
 | --- | --- | --- |
 | M0 — Scaffold | Installable module, Rust sidecar, SQLite, status UI | 1–2 d (mostly done) |
-| M1 — Useful reader | HN + Lobsters + RSS + Civitai, list/reader, source management | 6–10 d |
+| M1 — Useful reader | Link feeds + RSS + gallery, list/reader, source management | 6–10 d |
 | M2 — Social/federated | Bluesky, Mastodon, Lemmy, PieFed | 6–10 d |
 | M3 — Research/gaming | arXiv, HF, Steam, YouTube, GitHub | 4–7 d |
 | M4 — Personalization | Channels, For You, feedback, explanations, eval | 10–15 d |
@@ -114,8 +114,8 @@ This is the first version worth using daily.
   small follow-up.
 - [x] `rss` adapter: RSS/Atom/JSON Feed via feed-rs; conditional GET; OPML
   import/export.
-- [x] `civitai` adapter: site/sort/period/type/query/tag/NSFW, safe image
-  filtering, `civitai.com` or `civitai.red`.
+- [x] Gallery adapter: site/sort/period/type/query/tag, safe media filtering,
+  and primary/mirror sites.
 - [x] Scheduler: due-source polling, per-host limiter, concurrency cap, jitter,
   exponential backoff, manual refresh lane.
 - [x] Normalization, canonical URL, dedupe key, cross-source grouping, FTS
@@ -174,7 +174,7 @@ This is the first version worth using daily.
 - [x] `mastodon`: public/tag/trends; spoiler text; media; actionable error for
   instances that disable anonymous timelines.
 - [x] `lemmy`: v3 community/instance listings; removed/deleted handling;
-  optional NSFW flag.
+  optional sensitive-media flag.
 - [x] `piefed`: alpha post/list; community/topic/feed; separate config and
   tolerant parsing.
 - [x] Per-host limiters for instances; auth error classification
@@ -332,7 +332,7 @@ This is the first version worth using daily.
 ### Documentation
 
 - [x] Update README with a 5-minute first-run guide (screenshots deferred).
-- [x] Refresh `docs/SOURCES.md` status and polysemy notes.
+- [x] Refresh `docs/CUSTOM_SOURCES.md` source setup and research guidance.
 - [x] Add an About/privacy panel in the UI.
 - [x] Add `CHANGELOG.md`.
 - [x] Record final decisions in `DESIGN.md` (hub scope, embeddings, auth,
@@ -443,7 +443,7 @@ If the goal is a usable private reader quickly:
 ## 0.8.0 follow-ups
 
 - [x] SSRF-safe image proxy with bounded SQLite media cache.
-- [x] NSFW/content-warning thumbnail blur and Civitai warning.
+- [x] Sensitive-media and content-warning thumbnail blur.
 - [x] Today channel, hidden-items manager, hidden custom channels, nested
   source folders, per-host request spacing, and a quiet read-state model.
 - [x] Declarative custom JSON API source kind and mapping docs.

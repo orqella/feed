@@ -7,7 +7,7 @@ bundle served in the module iframe, and `backend/` is a Rust sidecar. The UI is
 plain HTML/CSS/JS with no build step. Runtime data lives in `data/` and is
 ignored by git.
 
-Read `docs/DESIGN.md`, `docs/SOURCES.md`, and
+Read `docs/DESIGN.md`, `docs/CUSTOM_SOURCES.md`, and
 `docs/IMPLEMENTATION_PLAN.md` before changing behavior. The design docs are
 part of the deliverable, not stale commentary.
 
@@ -64,8 +64,8 @@ the sidecar.
 - `src/rank.rs` — features, deterministic score, diversity/exploration, learned model.
 - `src/eval.rs` — offline replay metrics and the `eval` subcommand.
 
-When adding an adapter, also add its catalog entry, a recorded fixture test, a
-row in `docs/SOURCES.md`, and (if the behavior is non-obvious) a note in the
+When adding an adapter, also add its catalog entry, a recorded fixture test, and
+(if the behavior is non-obvious) a note in `docs/CUSTOM_SOURCES.md` or the
 design. Do not add a generic "fetch this URL" adapter outside the RSS family.
 
 ## UI rules

@@ -2,10 +2,18 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.27.1
+
+- Replace the per-provider source catalog with a generic source setup guide
+  covering source research, the JSON mapping, auth, rate limits, and
+  troubleshooting.
+- Use neutral labels for model-gallery and maturity options. Existing source
+  kinds and configuration keys are unchanged.
+
 ## 0.27.0
 
 - Add the **AniList** source kind for new anime entries, with format, country,
-  and adult filters.
+  and maturity filters.
 - Detect new entries with an AniList ID high-water mark, then backfill older
   ID pages through **Load more** / **Older**. New entries use fetch time;
   backfilled entries use their start date for chronological display.
@@ -404,18 +412,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 ## 0.8.14
 
-- Remove all image-board presets from the source catalog. The `json` kind is
-  still available for local configuration.
-
-## 0.8.13
-
-- Remove the explicit image-board presets from the catalog. Adult sources can
-  still be configured locally, but they are not discoverable as presets.
-
-## 0.8.12
-
-- Add opt-in adult presets for Danbooru, Konachan.com, Yande.re, and Xbooru.
-  (Removed in 0.8.13; the source configurations remain usable locally.)
+- Remove all gallery presets from the source catalog. The `json` kind is still
+  available for local configuration.
 
 ## 0.8.11
 
@@ -426,26 +424,24 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 ## 0.8.10
 
-- Add public image-board presets for Danbooru, Konachan.net, and
-  Sakugabooru. Their images are served directly; no credential or hotlink
-  workaround is needed.
+- Add public gallery presets for several image-board APIs. Their images are
+  served directly; no credential or hotlink workaround is needed.
 
 ## 0.8.9
 
-- Remove the Gelbooru image hotlink workaround. Gelbooru remains usable for
-  metadata and original-page links; image display stays with sources that
-  permit it.
+- Remove the image hotlink workaround for a public gallery. The source remains
+  usable for metadata and original-page links; image display stays with
+  sources that permit it.
 - Document authenticated/credentialed JSON sources and their storage caveat.
 
 ## 0.8.8
 
 - Add a JSON-source `media_referer` option and pass it through the media proxy
-  for CDNs with hotlink protection, such as Gelbooru's image host.
+  for CDNs with hotlink protection.
 
 ## 0.8.7
 
-- Allow JSON sources to derive `sensitive_media` from string rating values
-  such as `questionable` or `explicit`.
+- Allow JSON sources to derive `sensitive_media` from string rating values.
 - Blur sensitive reader media until clicked.
 
 ## 0.8.6
@@ -484,8 +480,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 ## 0.8.1
 
 - Separate textual content warnings from source-known sensitive media.
-- Civitai, Lemmy, and PieFed sensitivity now blurs the thumbnail without
-  adding warning text; spoiler/CW text remains a collapsible warning.
+- Gallery and community sensitivity now blurs the thumbnail without adding
+  warning text; spoiler/CW text remains a collapsible warning.
 - Reduce the blur, clip it to the thumbnail, and reveal a blurred thumbnail
   when clicked.
 - Fix destructive actions in the sandboxed module iframe by replacing native
@@ -495,8 +491,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 - Proxy thumbnails and article images through the sidecar's SSRF-safe client
   and a bounded SQLite media cache; the browser no longer contacts image hosts.
-- Blur thumbnails for known content warnings; mark NSFW Civitai, Lemmy, and
-  PieFed items.
+- Blur thumbnails for known content warnings; mark known sensitive gallery and
+  community items.
 - Add a **Today** channel, **Mark all read**, a hidden-items manager, and a
   configurable auto-read delay.
 - Add a declarative **Custom JSON API** source kind with field mapping, so new
@@ -568,4 +564,4 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 ## 0.2.0
 
-- M1 reader: Hacker News, Lobsters, RSS/Atom/JSON Feed, Civitai, OPML, FTS
+- M1 reader: link feeds, RSS/Atom/JSON Feed, gallery support, OPML, FTS

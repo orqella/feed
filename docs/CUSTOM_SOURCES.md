@@ -1,15 +1,101 @@
-# Custom JSON API sources
+# Source setup guide
+
+Feed reads public sources through a catalog of source kinds. This guide is for
+adding a source from the app, including when a person or their AI agent has to
+research a new site. It intentionally does not keep a list of recommended
+sources; the source catalog in the app is the authoritative list of kinds,
+fields, defaults, auth requirements, interval floors, and documentation links.
+
+Use this guide with web search or the site's own developer documentation. The
+goal is to find a public, documented read path and express it in a source
+config without adding code.
+
+## Ground rules
+
+- **Anonymous first.** Prefer a public read path that needs no account. A
+  source that requires a login is in scope only when the app already supports a
+  local connection for that kind.
+- **Official or documented APIs first.** RSS, Atom, and JSON Feed are the
+  fallback. Do not scrape HTML, bypass a paywall, or use mirrors that exist to
+  evade access controls.
+- **One source is one configured stream.** One list, one feed URL, one author,
+  one community, one channel, one repository, or one search query is one
+  source. This keeps config, rate limits, health, and deletion understandable.
+- **Stay polite.** Respect the site's terms, documented rate limits, and
+  `Retry-After`. Start with a conservative interval; the scheduler spaces
+  requests to the same host across sources, but it cannot fix an impolite
+  configuration.
+- **Keep secrets out of source configs when possible.** A source config may
+  contain an API key or user ID in the URL. It is stored in `feed.db`, appears
+  in database backups and JSON exports, and is not encrypted. Use a dedicated
+  key, rotate it if the database is shared, and never put a cookie, password,
+  or private token in a source config.
+- **No custom code in configs.** The generic JSON adapter is declarative: it
+  has no scripting, custom HTTP method, custom headers, or secret header
+  support.
+
+## Choose a source kind
+
+Start at **Sources + → New source**. The form lists the available kinds and
+shows each kind's required fields, optional fields, auth type, and defaults.
+Pick the closest family:
+
+| If the source is... | One source is... | Typical configuration |
+| --- | --- | --- |
+| A public link list or search result | One list, tag, or query | List/feed choice and an optional query |
+| A syndicated feed | One RSS, Atom, or JSON Feed URL | The feed URL |
+| A documented public JSON API | One endpoint plus a field mapping | URL and mapping, or the minimal default field names |
+| A federated social feed | One feed URI, author, hashtag, community, or public timeline | Instance/feed URI, mode, filter |
+| A public community link aggregator | One community or topic | Instance, community/topic, sort |
+| A video or channel feed | One channel or creator | Channel URL, handle, or numeric ID; optional provider API key |
+| Repository updates | One repository and one feed type | Repository, release/tag/commit choice, optional branch |
+| App or game news | One app ID | App ID and optional language/feed filter |
+| An academic or research search | One query or category set | Query and result limit |
+| A media or model gallery query | One query, sort, or tag | Site, sort, period, type/tag, limit |
+| Discovery sampling | One set of decks | Deck selection, samples per deck, language |
+| OPML import/export | A subscriptions file | Not an ingestion source |
+
+When automating source creation, read the catalog returned by the backend or
+the source-kind definitions in `backend/src/catalog.rs` for the exact kind
+names and field shapes. Do not guess a kind name or a required field.
+
+## Research checklist
+
+Before creating a source, answer these questions from the site's official
+documentation or a live request:
+
+1. **What is the public endpoint?** Look for developer docs, an API reference,
+   a `/feed`, `/rss`, `/atom.xml`, or JSON Feed link, or a `rel="alternate"`
+   feed link in the site's HTML. Search for the site name plus "API" or "RSS"
+   if the homepage does not advertise one.
+2. **Does it require authentication?** If anonymous access returns `401`,
+   `403`, or an empty body, do not work around it. Check whether the app has a
+   supported local connection for that kind, or choose a different public
+   source.
+3. **What is the list shape?** Identify the array of items, the stable item ID,
+   the title, the canonical item URL, the publication time, the author, and any
+   summary, content, tags, media, score, or comment fields.
+4. **How does pagination work?** The generic adapter can follow a next-page URL
+   for the **Older** backfill action. Scheduled polling reads the first page
+   only, so new items cannot be missed. A source that needs cursor headers or
+   POST pagination needs a built-in kind or a new adapter.
+5. **What are the limits?** Read the rate-limit and attribution requirements.
+   Choose an interval at or above the kind's minimum and adjust it to the
+   site's guidance.
+6. **What does the item link open?** If the item has readable text or
+   displayable media, Feed opens the reader. Link-only items open the original
+   page. Do not add synthetic body text just to force the reader open.
+7. **Is the source still healthy later?** Add it, use **Test** before saving,
+   then check the source's health after the first scheduled refresh.
+
+## Generic JSON API sources
 
 Feed has a declarative `json` source kind for public JSON APIs that do not need
-OAuth or per-user credentials. The goal is to let a person (or their LLM)
-research an API and add a source by changing a config, without rebuilding the
-Rust sidecar.
+OAuth or per-user credentials. Use `rss` when the site already publishes
+RSS/Atom/JSON Feed; it is more stable than a private JSON shape. Use `json` when
+the site has a documented public JSON endpoint and no feed.
 
-Use the existing `rss` kind when the site already publishes RSS/Atom/JSON Feed:
-it is more stable than scraping a private JSON shape. Use `json` when the site
-has a documented public JSON endpoint and no feed.
-
-## Config shape
+### Config shape
 
 ```json
 {
@@ -40,7 +126,7 @@ has a documented public JSON endpoint and no feed.
     "comments": "comments",
     "content_warning": "content_warning",
     "sensitive_media": "rating",
-    "sensitive_media_values": ["questionable", "explicit"],
+    "sensitive_media_values": ["flagged"],
     "next_url": "paging.next"
   }
 }
@@ -52,7 +138,7 @@ sensible default (`id`, `title`, `url`, `published_at`, `author`, `summary`,
 config can therefore omit `mapping` entirely if the API already uses those
 names.
 
-## Paths
+### Paths
 
 Paths are either:
 
@@ -62,7 +148,7 @@ Paths are either:
 `items` must resolve to an array. Omit `items` when the response root is the
 array.
 
-## Field behavior
+### Field behavior
 
 | Key | Behavior |
 | --- | --- |
@@ -77,11 +163,11 @@ array.
 | `tags` | Array of strings, or a separated string. `tags_separator` defaults to a comma. |
 | `media` | Array of strings or objects. `media_url`, `media_preview`, `media_alt`, `media_width`, and `media_height` pick fields from each object. `media_url` is the larger reader image; `media_preview` is the list thumbnail. |
 | `content_warning` | A textual warning; a string is used verbatim. |
-| `sensitive_media` | Boolean, or a string field compared with `sensitive_media_values`; blurs media without adding warning text. |
-| `sensitive_media_values` | Case-insensitive string values such as `questionable` or `explicit`. |
-| `next_url` | Optional URL or path to the next older page. It is used only by the **Older** backfill action; scheduled polling always reads the first page, so new items cannot be missed. |
+| `sensitive_media` | Boolean, or a string field compared with `sensitive_media_values`; marks media as sensitive without adding warning text. |
+| `sensitive_media_values` | Case-insensitive values from the API's own rating field. Use the values the API actually returns. |
+| `next_url` | Optional URL or path to the next older page. It is used only by the **Older** backfill action. |
 
-## Safety and failure behavior
+### Safety and failure behavior
 
 - The URL and every media URL go through the same SSRF-safe client as every
   other source; private/loopback addresses and credentials are rejected.
@@ -96,39 +182,71 @@ array.
   writing items and shows a sample title.
 - Backfill requires `next_url`; without it, the **Older** action refetches the
   first page.
+- Some APIs return a wrapper object around the list, a numeric timestamp, or
+  relative URLs. Use the mapping keys above instead of writing a custom parser.
+
+## Authenticated endpoints
+
+The built-in source kinds are anonymous-first. Some source families support a
+local app connection for authenticated reads; configure those under
+**Sources → Connections**, not in the JSON mapping. The credential is kept in
+the local database and is never written into `module.toml` or the page bundle.
+
+For generic JSON sources, an API key or user ID may be included in the URL when
+the service requires one. That value is stored in the source config in
+`feed.db` and will appear in database backups and JSON exports; there is no
+encrypted secret store for source configs. Use a dedicated key and rotate it if
+the database or an export is shared.
+
+## Rate limits, attribution, and terms
+
+- Read the site's API terms and attribution requirements before adding it.
+- Start with the kind's default interval or the site's documented minimum,
+  whichever is more conservative.
+- The scheduler spaces requests to the same host across sources, honors
+  `Retry-After`, and backs off failing sources. Do not add many copies of the
+  same query to work around a limit.
+- Prefer linking to the original page over copying full article bodies when the
+  site's terms require it.
+- Do not bypass hotlink protection, signed URLs, or a paywall. Media URLs that
+  the sidecar cannot fetch safely are dropped.
 
 ## Adding a specialized adapter
 
 Add a Rust adapter only when the source needs something the generic adapter
-cannot express: signing, pagination that is not a next URL, a non-JSON format,
-or domain-specific normalization. The generic adapter is the preferred path for
-ordinary public JSON APIs.
+cannot express:
 
+- a non-JSON or non-HTTP format;
+- signing, OAuth, or a required custom header;
+- pagination that is not a next-page URL;
+- a POST or GraphQL request; or
+- domain-specific normalization that cannot be expressed as a field mapping.
 
-## Image boards
-
-Image-board APIs use the `json` kind and are configured locally with a field
-mapping. Feed does not ship image-board presets. Follow the board's API terms
-and respect its image hosting policy.
-
-## Authenticated endpoints and politeness
-
-The built-in source kinds are anonymous-first. A JSON source may include an
-API key or user ID in its URL when the service requires one. That value is
-stored in the source config in `feed.db` and will appear in database backups and
-JSON exports; there is no encrypted secret store for source configs. Use a
-dedicated key and rotate it if the database or an export is shared.
-
-Keep the source interval conservative. For Gelbooru, use the documented DAPI
-with your own API key/user ID, stay within their request limits, and do not
-bypass the image CDN's hotlink protection. Gelbooru can be used as a
-metadata/link source; image thumbnails are not fetched through a forged
-`Referer`.
+The generic adapter is the preferred path for ordinary public JSON APIs. A new
+adapter should have a catalog entry, a recorded fixture test, and a note in this
+guide only if its behavior is non-obvious. Do not add a generic "fetch this URL"
+adapter outside the RSS family.
 
 ## Feed config transfers
 
-The JSON mapping described here configures one source adapter. The
-**Export config / Import config** dialogs use a separate `orqella-feed-config`
-format that carries multiple source definitions plus channel rules, membership,
-and folder paths. See the backup and size section of
-[`DESIGN.md`](DESIGN.md) for that format and its validation rules.
+The JSON mapping described here configures one source adapter. The **Export
+config / Import config** dialogs use a separate `orqella-feed-config` format
+that carries multiple source definitions plus channel rules, membership, and
+folder paths. See the backup and size section of [`DESIGN.md`](DESIGN.md) for
+that format and its validation rules.
+
+## Troubleshooting
+
+- **Validation error:** check that `items` is an array, the URL is absolute, and
+  every templated field resolves.
+- **Test shows an empty sample:** the endpoint may return a wrapper object, an
+  empty page, or require auth. Try the URL with `curl` and inspect the shape.
+- **Source health shows `401`/`403`:** the source is not anonymously readable.
+  Use a supported local connection or choose another public source.
+- **Source health shows `429`:** wait for the cooldown, then increase the
+  interval. Do not add duplicate sources to increase throughput.
+- **Only the first page keeps appearing:** scheduled polling is intentionally
+  first-page-only. Use **Older** to backfill when `next_url` is configured.
+- **Items open externally instead of the reader:** the source supplied no
+  readable text and no displayable media. That is expected for link-only items
+  and for video items whose API only returns a poster image.

@@ -99,7 +99,7 @@ impl Adapter for CivitaiAdapter {
             .to_ascii_lowercase();
         if !ALLOWED_SITES.contains(&site.as_str()) {
             return Err(AdapterError::InvalidConfig(
-                "site must be civitai.com or civitai.red".to_string(),
+                "site must be the primary gallery or its mirror".to_string(),
             ));
         }
         let sort = config
@@ -125,7 +125,7 @@ impl Adapter for CivitaiAdapter {
         Ok(ValidatedConfig {
             config: normalized,
             host: site.clone(),
-            name: Some(format!("Civitai · {sort}")),
+            name: Some(format!("Model gallery · {sort}")),
             labels: vec!["ai".to_string(), "models".to_string()],
         })
     }
@@ -204,7 +204,7 @@ impl Adapter for CivitaiAdapter {
             .map_err(|error| AdapterError::Parse(error.to_string()))?;
         let mut warnings = Vec::new();
         if payload.items.is_empty() {
-            warnings.push("Civitai returned no models".to_string());
+            warnings.push("The model gallery returned no models".to_string());
         }
 
         let items = payload
