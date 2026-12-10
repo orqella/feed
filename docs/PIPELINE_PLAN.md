@@ -3,7 +3,7 @@
 Status: proposed  
 Branch: `pipeline-connector`  
 Base: `b74849f` (`Make source examples compact and connector-first`)  
-Target: Feed `0.31.0`, unreleased until explicitly requested
+Target: next unpublished Feed release (breaking; version decided at release time)
 
 ## 1. Goal
 
@@ -16,24 +16,27 @@ The end state:
 
 - One engine understands HTTP, JSON, HTML extraction, pagination, hydration,
   filtering, mapping, fallback, and provider auth.
-- Recipes remain the user-facing source definitions and continue to store only
-  the fields a person edits.
-- Existing source kinds and configs keep working. No database migration is
-  required.
-- Site-specific Rust connectors are either deleted or reduced to thin
-  compatibility wrappers.
-- A new `pipeline` source kind exposes the full declarative surface for
-  advanced users, with JSON validation and a trace/test view.
+- Every source is a pipeline. There is one engine kind, `pipeline`; there are
+  no per-site source kinds, recipe adapters, or compatibility wrappers.
+- The old per-site kinds and config shapes disappear. Their useful metadata
+  moves into a `template` profile used only for editing, presentation, and
+  ranking.
+- A one-time local DB migration converts the existing sources to pipeline
+  definitions while preserving source IDs, items, reading state, channels,
+  folders, credentials, and retention settings.
+- Built-in examples are pipeline templates, not source types. The add/edit
+  dialog exposes the pipeline directly, with JSON validation and a trace view.
 
 ## 2. Non-goals
 
+- Backward compatibility with old source kinds, config shapes, cursor shapes,
+  config exports, or MCP clients. Only the local database is migrated.
 - Arbitrary JavaScript, Lua, or expression evaluation in source configs.
 - User-supplied executable code, WASM plugins, or dynamic linking.
 - Custom HTTP methods beyond `GET` and `POST`.
 - Arbitrary secrets or secret-bearing headers in pipeline JSON.
 - Bypassing the existing SSRF-safe HTTP client, redirect policy, response caps,
   sanitizer, or normalization pipeline.
-- Reworking ranking, channels, retention, folders, or reading state.
 - Releasing or tagging as part of the implementation branch.
 
 ## 3. Why the current boundary exists
@@ -68,33 +71,71 @@ sampler step rather than a normal request pipeline.
 
 ```text
 source row
-  kind + config
+  kind = "pipeline" + template + content_mode + config(pipeline)
       |
       v
-recipe registry
-  builds connector id + connector config
+pipeline template metadata
+  editing fields, colors, family, defaults
       |
       v
-pipeline connector
+pipeline adapter
   validate schema -> resolve variables -> run steps -> paginate -> map -> FetchResult
       |
       +--> safe HTTP client
       +--> auth manager (provider token/key)
       +--> fixed transforms (language, media, dates, HTML)
-      +--> normalize::prepare (unchanged)
+      +--> normalize::prepare (template-aware)
 ```
 
-### 4.1 Source model
+### 4.1 Source model (clean break)
 
-- Existing source rows keep their `kind` and config shape.
-- Recipe adapters for migrated kinds build a pipeline config from the existing
-  user fields, then delegate to the pipeline connector.
-- A new `pipeline` kind accepts `{ "pipeline": { ... } }` directly.
-- `sources.cursor_json` and `sources.backfill_cursor_json` remain the state
-  store.
-- `sources.etag` and `sources.last_modified` remain HTTP cache state.
+Sources become pipeline documents:
 
-### 4.2 Proposed modules
+```json
+{
+  "pipeline": { "version": 1, "steps": [] },
+  "params": {},
+  "credential_id": null
+}
+```
+
+- `sources.kind` remains only as the engine identifier and is `pipeline` for
+  every row.
+- `sources.template` is a new nullable profile id such as `hackernews`,
+  `rss`, `json`, `anilist`, `youtube`, `twitch`, `wander`, or `custom`. It is
+  metadata for editing, colors, ranking, and migration; it never selects a
+  different engine.
+- `sources.content_mode` is a new `article` or `media` value. It replaces the
+  current SQL checks for `youtube` and `twitch` and works for custom video
+  pipelines too.
+- `config_json` stores the pipeline document. `params` are optional retained
+  values used to regenerate a built-in template; the pipeline is authoritative.
+- Source name, labels, folder, interval, retention, enabled, hidden, and
+  created timestamps remain columns and are preserved by migration.
+- `cursor_json` and `backfill_cursor_json` hold pipeline cursor state. They are
+  reset during migration because the old cursor shapes are not retained.
+- `etag` and `last_modified` are reset during migration.
+- There are no recipe adapters and no per-site connector registry. The ingest
+  layer always resolves the one pipeline adapter.
+
+### 4.2 Source metadata after the kinds collapse
+
+Collapsing every source to `pipeline` removes the implicit source-kind signals
+used elsewhere. Replace them explicitly:
+
+- `normalize::prepare` takes the source template, not the engine kind, so item
+  tags can still be `hackernews`, `rss`, etc.
+- Ranking's source-kind feature and freshness half-life use the template.
+- Source dots and colors use the template.
+- Reader/content checks use `content_mode`, not a hard-coded kind list.
+- `SourceView` exposes `engine`, `template`, and `content_mode`; item views
+  expose the source template instead of a misleading `source_kind` of
+  `pipeline`.
+- Custom pipelines default to `template = "custom"` and `content_mode =
+  "article"`. A pipeline may declare `output.content_mode = "media"` when its
+  items are video or gallery entries.
+
+### 4.3 Proposed modules
 
 ```text
 backend/src/pipeline/
@@ -114,7 +155,7 @@ backend/src/pipeline/
 `backend/src/adapters/pipeline.rs` remains a thin `Adapter` implementation so
 the registry and ingest layer do not depend on pipeline internals.
 
-### 4.3 Shared primitives to extract
+### 4.4 Shared primitives to extract
 
 - Mapping code currently inside `adapters/json_api.rs`.
 - URL host validation and relative URL resolution.
@@ -125,16 +166,25 @@ the registry and ingest layer do not depend on pipeline internals.
   into a shared module and pass it through `FetchContext` so a pipeline can
   space requests across multiple hosts.
 
-### 4.4 Interfaces that must change
+### 4.5 Interfaces that must change
 
 - `Adapter::credential_provider` and `Adapter::supports_backfill` become
-  config-aware, or recipes declare those values explicitly.
+  config-aware because both depend on the pipeline definition.
 - `FetchContext` gains the shared request limiter.
 - `HttpResponse` exposes an allowlisted `Link` value for pagination.
 - `SafeClient` can POST JSON with caller-provided allowlisted headers.
-- `SourceView` exposes computed `supports_backfill`.
-- The UI's preferred-connector-kind map includes `pipeline`.
-- `catalog.rs` adds the `pipeline` kind, field metadata, and pipeline examples.
+- `sources` gains `template` and `content_mode`; `SourceRow` and `SourceView`
+  carry them. `SourceView` also exposes computed `supports_backfill`.
+- `normalize::prepare`, rank freshness/affinity, source dots, and reader/media
+  checks use `template` or `content_mode` instead of the old per-site kind.
+- The UI no longer has a source-kind picker. It shows pipeline template chips
+  and the pipeline editor.
+- `catalog.rs` is replaced by `pipeline_templates`: template id, label, family,
+  fields, content mode, defaults, and a function or JSON document that builds
+  the pipeline.
+- `config_transfer` moves to a pipeline-config format; old exports are not
+  imported.
+- MCP source tools accept pipeline templates and pipeline configs.
 
 ## 5. Pipeline schema v1
 
@@ -168,7 +218,8 @@ leaves them raw in a JSON body unless an explicit `encode` transform is used.
 
 Variable sources:
 
-- `config.*` — the recipe's user config.
+- `config.params.*` — optional retained template parameters.
+- `config.credential_id` — provider credential id, never a secret value.
 - `cursor.*` — scheduled cursor state.
 - `backfill.*` — backfill cursor state.
 - `steps.<id>.*` — output of an earlier step.
@@ -351,8 +402,8 @@ Optional, phase 8. Runs several sub-pipelines and returns a random sample.
 }
 ```
 
-Wander is the main user. If this becomes too specific, keep Wander as a
-dedicated sampler connector and exclude it from the general engine.
+Wander is the main user. If this becomes too specific, keep it as a sampler
+step inside the pipeline rather than reintroducing a second source engine.
 
 ## 6. Pagination and backfill
 
@@ -403,15 +454,16 @@ Cursor shape:
 { "v": 1, "data": { "cursor": "abc" } }
 ```
 
-Validation rejects oversized cursors (for example over 8 KB). Existing
-connector cursor shapes must be accepted during migration and converted on the
-first successful fetch.
+Validation rejects oversized cursors (for example over 8 KB). Migration resets
+the old cursor and backfill state; the new runtime accepts only the versioned
+pipeline cursor shape.
 
 ## 7. Mapping contract
 
-Start from the existing mapping fields and add:
+The pipeline mapping includes the old JSON mapping fields and adds:
 
 - `dedupe_url` — canonical URL for cross-source grouping.
+- `static_tags` — tags added to every mapped item.
 - `raw` — path or `false`; caps the stored raw payload.
 - `media_filter` — optional fixed filter applied after media extraction.
 - `content_warning` / `sensitive_media` remain supported as now.
@@ -456,15 +508,14 @@ Twitch and YouTube become pipelines with `resolve` steps:
 ## 9. Runtime integration
 
 - `PipelineAdapter::validate` parses and validates the schema, resolves static
-  templates, validates every URL with the same SSRF rules, and returns the
+  config values, validates every URL with the same SSRF rules, and returns the
   primary host for the ingest limiter.
 - At most one auth provider is allowed per pipeline in v1. The provider must
   match the source's top-level `credential_id` when one is present.
 - `Adapter::credential_provider` and `Adapter::supports_backfill` are currently
-  config-independent. Pipeline-backed recipes need both to depend on config.
-  Change them to accept the source config, or add recipe-level provider and
-  backfill declarations. Update `validate_source_credential` and the ingest
-  backfill gate accordingly.
+  config-independent. Make both accept the source config; there is no recipe
+  layer left to declare them separately. Update `validate_source_credential`
+  and the ingest backfill gate accordingly.
 - `SourceView` should expose a computed `supports_backfill` so the UI can show
   "Older" only for pipeline sources that actually declare backfill.
 - `PipelineAdapter::fetch` runs the steps, applies pagination, maps items, and
@@ -495,63 +546,140 @@ Error mapping:
 
 ### 10.1 Catalog
 
-- Add `pipeline` source kind:
-  - label: `Pipeline (advanced)`
-  - family: `Web APIs`
-  - fields: `pipeline` (JSON), optional `url` for quick validation,
-    optional `credential_id` when the pipeline uses auth
-  - backfill: true when the pipeline declares it
-  - docs: link to this plan and `CUSTOM_SOURCES.md`
-- Existing recipes keep their current labels, fields, and examples.
-- Update the connector selector's preferred-kind map: the preferred generic
-  kind for the `pipeline` connector is `pipeline`, not whichever recipe happens
-  to be encountered first.
-- Limit `source_examples` pipeline payloads to a sane size so `/api/v1/meta`
-  stays small.
-- Add pipeline examples for HN, HF daily papers, AniList, Steam, Civitai,
-  Bluesky, Mastodon, Lemmy, PieFed, YouTube, and Twitch.
-- `source_examples` may carry either simple recipe configs or full pipeline
-  configs.
+The per-site `source_kinds` catalog is removed. Replace it with
+`pipeline_templates`:
+
+- `id`, `label`, `description`, `family`
+- icon/color hint for source dots
+- `content_mode`: `article` or `media`
+- default and minimum refresh interval
+- computed `supports_backfill`
+- optional user fields used to edit template parameters
+- a builder or bundled JSON document that expands those parameters into a
+  pipeline
+
+Templates are examples and metadata. They are not source types and never select
+a different engine.
+
+- `/api/v1/meta` returns `pipeline_templates`, `pipeline_schema_version`, and
+  built-in channel/filter metadata. It no longer returns `source_kinds` or
+  `source_presets`.
+- Limit the total template payload so `/api/v1/meta` stays small.
+- Include templates for HN, HF daily papers, AniList, Steam, Civitai, Bluesky,
+  Mastodon, Lemmy, PieFed, YouTube, Twitch, Wander, RSS, and generic JSON.
+- `SourceView` exposes `engine`, `template`, `content_mode`, and computed
+  `supports_backfill`.
 
 ### 10.2 Source dialog
 
-- Keep compact example chips.
-- Built-in recipes continue to show only their simple fields.
-- Add a collapsed **Show pipeline** disclosure for pipeline-backed recipes.
-  Read-only unless the source kind is `pipeline`.
-- For `pipeline`, show a JSON editor with inline validation and **Validate**
-  / **Trace** actions.
-- Trace shows each step: id, status, request host/method, response status,
-  item count, cursor before/after, warnings, and the first 3 mapped items.
+- Keep compact template chips; no connector selector and no source-kind list.
+- Clicking a template fills its optional parameter fields and the generated
+  pipeline JSON.
+- For a known template, show its fields above a collapsed **Pipeline JSON**
+  editor. Editing the JSON directly marks the source as `custom` unless it
+  still matches the generated output.
+- For a custom pipeline, show the JSON editor directly.
+- Show **Validate** and **Trace** actions. Trace shows each step: id, status,
+  request host/method, response status, item count, cursor before/after,
+  warnings, and the first 3 mapped items.
 - Never render tokens, raw auth headers, or credential secrets in the trace.
 
 ### 10.3 API
 
-Keep the existing endpoints. Add:
-
+- `GET /api/v1/meta` returns `pipeline_templates`, not `source_kinds`.
 - `POST /api/v1/sources/pipeline/validate`
-  - body: `{ "pipeline": {...}, "config": {...} }`
+  - body: `{ "pipeline": {...}, "params": {...}, "credential_id": "..." }`
   - no network
-  - returns normalized config summary and errors
+  - returns normalized pipeline summary, derived template, content mode, and
+    errors
 - `POST /api/v1/sources/pipeline/trace`
   - body: same, optional `cursor`, `backfill`, `max_items`
   - runs one fetch with a short budget
   - returns redacted trace and up to N mapped items
-- `/api/v1/meta` includes the pipeline kind and pipeline examples.
-- MCP catalog exposes the same fields and examples.
+- `POST /api/v1/sources` and `PATCH /api/v1/sources/{id}` accept the pipeline
+  document instead of a per-kind config.
+- `SourceView` and item views expose `template`/`content_mode` where they
+  previously exposed a misleading source kind.
+- MCP catalog and source creation tools use pipeline templates.
+- `config_transfer` moves to a new pipeline-config format. Old exported
+  configs are rejected with a clear message instead of being half-imported.
+- OPML import creates pipeline sources with the `rss` feed template; OPML
+  export selects feed pipelines.
 
 Secrets never leave the auth manager. Trace responses must be structurally
 redacted, not filtered by string matching.
 
-## 11. Migration plan
+## 11. Clean-break migration plan
 
-Every phase lands behind the existing kind ids, so source rows do not change.
+This is not a compatibility release. The old source kinds are removed. The only
+migration target is the local `feed.db` and its module data.
+
+### 11.1 One-time local DB migration
+
+The migration must be a real, testable step, not a runtime compatibility layer.
+
+Inputs and outputs:
+
+- Stop the module and back up the database and module data directory.
+- Run the migration on a copy first, then on the live database.
+- Preserve source IDs, names, labels, folders, intervals, retention,
+  enabled/hidden state, and creation timestamps.
+- Preserve `items` and `item_state` (read, saved, hidden, dwell, seen),
+  channels, channel sources, folders, provider credentials/tokens, interactions,
+  impressions, rank history, media cache, FTS data, and semantic data.
+- Add `sources.template` and `sources.content_mode`; set `sources.kind =
+  'pipeline'`. `content_mode` is `media` for the old YouTube and Twitch
+  sources and `article` for the rest; custom pipelines may override it.
+- Replace `config_json` with `{ "pipeline": {...}, "params": {...}?,
+  "credential_id": ...? }`.
+- Reset `cursor_json`, `backfill_cursor_json`, `etag`, and `last_modified`.
+- Preserve `last_fetch_at`/`last_success_at` as history, clear the previous
+  error/backoff, and set `next_fetch_at` near now so the new build re-fetches.
+- Validate every resulting pipeline before committing. Any invalid row aborts
+  the whole migration and leaves the old database untouched.
+- Rollback is restoring the backup; no down-migration is attempted.
+
+Old-kind mapping:
+
+| Old kind | New template | Migration notes |
+| --- | --- | --- |
+| `rss` | `rss` | `feed` step with the old URL |
+| `json` | `json` | `http` + `map`, preserving mapping |
+| `lobsters` | `lobsters` | feed/tag parameters become pipeline values |
+| `github` | `github` | feed step + static tags; branch/feed preserved |
+| `arxiv` | `arxiv` | feed step + static tags + dedupe URL transform |
+| `hackernews` | `hackernews` | list+expand+filter+map; query uses Algolia |
+| `huggingface` | `huggingface` | modes become templates; daily papers uses date cursor |
+| `steam` | `steam` | HTTP step + language filter + feed fallback |
+| `civitai` | `civitai` | HTTP step + media filters |
+| `anilist` | `anilist` | POST GraphQL + page/high-water cursor |
+| `youtube` | `youtube` | resolve + auth/API or feed fallback |
+| `twitch` | `twitch` | auth + resolve + endpoint steps |
+| `bluesky` | `bluesky` | XRPC + cursor pagination |
+| `mastodon` | `mastodon` | endpoint + link/cursor pagination |
+| `lemmy` | `lemmy` | community resolution + post listing |
+| `piefed` | `piefed` | community/topic/feed resolution + listing |
+| `wander` | `wander` | sampler step |
+| anything else | — | fail the migration; do not guess |
+
+The migration tool:
+
+- A one-time script or temporary `migrate` binary, not runtime code.
+- Reads old `kind`/`config_json`, chooses a pipeline template, and writes the
+  expanded pipeline and metadata.
+- Supports `--dry-run`, `--db <path>`, and `--backup <path>`.
+- Makes no network requests.
+- Uses the same pipeline template builders as the UI so migration and new
+  sources cannot drift.
+- Reports per-kind counts and the list of rows that would change.
+
+### 11.2 Phases
 
 ### Phase 0 — plan and branch
 
 - [x] Create `pipeline-connector`.
 - [x] Write this plan.
-- [ ] Commit the plan on the branch.
+- [ ] Commit the plan revision on the branch.
 
 ### Phase 1 — schema and primitives
 
@@ -564,36 +692,38 @@ Every phase lands behind the existing kind ids, so source rows do not change.
 - [ ] Extract the per-host request limiter into a shared module.
 - [ ] Extend the safe client for allowlisted POST headers and `Link` capture.
 - [ ] Add request/deadline budget helpers.
+- [ ] Add `sources.template` and `sources.content_mode` schema migration.
+- [ ] Add `pipeline_templates` metadata and builder interface.
 - [ ] Unit tests for all primitives.
-- [ ] No network and no catalog changes yet.
 
 ### Phase 2 — single-request pipeline
 
 - [ ] `http` step with GET/POST, JSON/text/HTML parsing.
-- [ ] `feed` step that reuses the RSS/Atom/JSON Feed adapter.
+- [ ] `feed` step that reuses the RSS/Atom/JSON Feed parser.
 - [ ] `map` step and final-item collection.
 - [ ] `pagination: none` and `next_url`.
-- [ ] `PipelineAdapter` and `pipeline` kind registration as a direct adapter
-  (or a pass-through recipe).
+- [ ] `PipelineAdapter` registered as the only source engine.
 - [ ] Config-dependent `credential_provider` / `supports_backfill` trait
   changes and computed `SourceView` capability.
+- [ ] Template-driven source metadata (`template`, `content_mode`, family).
 - [ ] Validation endpoint and trace endpoint skeleton.
 - [ ] Fixture tests for generic JSON and feed-shaped payloads.
 
 ### Phase 3 — cursors and backfill
 
 - [ ] `cursor`, `page`, `date`, `link_header`, and `high_water` pagination.
-- [ ] Cursor versioning and old-cursor compatibility hooks.
+- [ ] Versioned pipeline cursor shape.
 - [ ] Backfill isolation and stop conditions.
-- [ ] Migrate Hugging Face.
-- [ ] Migrate AniList.
-- [ ] Parity tests against the old connectors.
+- [ ] Pipeline templates for Hugging Face and AniList.
+- [ ] Migration mappings for both.
+- [ ] Behavior comparison tests against the old implementations while they
+  still exist.
 
 ### Phase 4 — hydration
 
 - [ ] `expand` step with concurrency, item cap, partial failures, and warnings.
-- [ ] Migrate Hacker News.
-- [ ] Parity tests for list and search modes.
+- [ ] Pipeline templates for Hacker News list/search modes.
+- [ ] Migration mapping and behavior comparison tests.
 
 ### Phase 5 — filters, transforms, fallback
 
@@ -601,18 +731,16 @@ Every phase lands behind the existing kind ids, so source rows do not change.
 - [ ] Media filtering transform.
 - [ ] Fixed transforms needed by Steam and Civitai.
 - [ ] `fallback` step with explicit trigger reasons.
-- [ ] Migrate Steam.
-- [ ] Migrate Civitai.
-- [ ] Parity tests for language, media, and fallback behavior.
+- [ ] Pipeline templates for Steam and Civitai.
+- [ ] Migration mappings and behavior comparison tests.
 
 ### Phase 6 — auth and resolution
 
 - [ ] Wire the shared rate limiter through `FetchContext`.
 - [ ] Auth injection and redaction.
 - [ ] `resolve` step for JSON, regex, and URL parts.
-- [ ] Migrate YouTube.
-- [ ] Migrate Twitch.
-- [ ] Parity tests for credential presence/absence and token refresh.
+- [ ] Pipeline templates for YouTube and Twitch.
+- [ ] Migration mappings and behavior comparison tests.
 
 ### Phase 7 — social protocols
 
@@ -620,24 +748,38 @@ Every phase lands behind the existing kind ids, so source rows do not change.
 - [ ] ActivityPub/Mastodon/Lemmy/PieFed mapping transforms.
 - [ ] Link-header and cursor pagination for social feeds.
 - [ ] Community/feed ID resolution where needed.
-- [ ] Migrate Bluesky, Mastodon, Lemmy, and PieFed.
-- [ ] Parity tests for content warnings, author handle normalization, and media.
+- [ ] Pipeline templates for Bluesky, Mastodon, Lemmy, and PieFed.
+- [ ] Migration mappings and behavior comparison tests.
 
 ### Phase 8 — sampler
 
-- [ ] Decide whether Wander becomes a `sample` step or remains a dedicated
-  connector.
+- [ ] Decide whether Wander becomes a `sample` step or a sampler sub-engine
+  inside the pipeline.
 - [ ] Preserve deck selection, samples per deck, language, and dedupe behavior.
 - [ ] Make sampling deterministic in tests and avoid duplicate items across
   decks.
+- [ ] Pipeline template and migration mapping for Wander.
 
-### Phase 9 — cleanup and release
+### Phase 9 — migration tool and local DB conversion
 
-- [ ] Delete migrated site-specific connectors once parity is green.
-- [ ] Keep `feed` (RSS) and any deliberate sampler connector.
-- [ ] Update `docs/CUSTOM_SOURCES.md`, `docs/DESIGN.md`, README, and CHANGELOG.
+- [ ] Implement the one-time migration tool.
+- [ ] Dry-run on a copy of the live database.
+- [ ] Verify all source counts, item counts, item state, channels, folders,
+  credentials, and interactions are preserved.
+- [ ] Validate every generated pipeline.
+- [ ] Fetch one source per template and refresh the ported sources on the copy.
+- [ ] Back up the live database, run the migration, and start the new build.
+- [ ] Audit all 231 sources in the UI and API.
+
+### Phase 10 — cleanup and release
+
+- [ ] Delete `recipes.rs`, `RecipeAdapter`, the per-site adapters, and the old
+  `source_kinds` catalog.
+- [ ] Keep only the pipeline adapter, RSS feed parser helper, auth manager, and
+  HTTP client.
+- [ ] Update `docs/CUSTOM_SOURCES.md`, `docs/DESIGN.md`, README, and CHANGELOG
+  for the pipeline model and breaking migration.
 - [ ] Run `scripts/check.sh`.
-- [ ] Dev-install and audit all 231 existing sources.
 - [ ] Do not release, tag, or update the module index until requested.
 
 ## 12. Testing strategy
@@ -657,9 +799,9 @@ Every phase lands behind the existing kind ids, so source rows do not change.
 - Schema: unknown versions, duplicated ids, forward references, cycles,
   unsupported steps, limit overflow.
 
-### Fixture and parity
+### Fixture and behavior comparison
 
-For every migrated connector:
+For every migrated connector, while its old implementation still exists:
 
 1. Keep the old connector's fixtures.
 2. Run the old adapter and the pipeline against the same fixture.
@@ -667,9 +809,21 @@ For every migrated connector:
    warnings.
 4. Run scheduled, backfill, empty-page, and error fixtures.
 
-Parity is a gate: do not delete an old connector until its pipeline matches.
+This is a development check, not a runtime compatibility promise. Delete the
+old implementation once the pipeline and migration mapping are verified.
 
-### Integration
+### Migration
+
+- Dry-run on a copy of the live database.
+- Every old kind maps to a template; unknown kinds fail closed.
+- Source IDs, item counts, reading state, channels, folders, credentials,
+  interactions, and retention are preserved.
+- Every generated pipeline validates.
+- Cursors and HTTP cache state are reset; next fetch is scheduled soon.
+- A failed validation leaves the old database untouched.
+- One source per template fetches successfully after migration.
+
+### Integration and semantics
 
 - Mock HTTP server or injectable client for multi-step requests.
 - 304, 401/403, 404, 429, 5xx, timeout, oversized response, redirect.
@@ -677,6 +831,9 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 - Fallback trigger and non-trigger cases.
 - Credential present/absent/expired.
 - Concurrent refresh and backfill with the source lock.
+- Template-driven item tags, rank half-life, and source dot color.
+- `content_mode` controls reader content and thumbnail/media treatment.
+- Custom pipelines default to `custom`/`article` and can opt into `media`.
 
 ### Security
 
@@ -690,12 +847,12 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 
 ### UI and live smoke
 
-- Compact example chips, no inner scroll.
+- Compact template chips, no inner scroll.
 - Pipeline JSON validation and trace.
-- Show pipeline disclosure for built-in recipes.
-- Existing source edit preserves kind, fields, name, labels, folder, and
-  retention.
-- Live test one source per kind and refresh all ported sources.
+- Template fields and **Pipeline JSON** stay in sync.
+- Existing source edit preserves template, content mode, name, labels, folder,
+  and retention.
+- Live test one source per template and refresh all migrated sources.
 - 231-source round-trip on a copy of the live database.
 
 ## 13. Edge-case checklist
@@ -713,8 +870,11 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 - [ ] Too many steps, requests, items, or fan-out.
 - [ ] Invalid limits (zero, negative, over maximum).
 - [ ] Pipeline config provided as a JSON string instead of object.
-- [ ] Old recipe config passed to a pipeline-backed kind.
-- [ ] Unknown source kind after an upgrade/downgrade.
+- [ ] Unknown template id.
+- [ ] Template params that do not produce a valid pipeline.
+- [ ] A pipeline whose generated output no longer matches its stored template
+  metadata.
+- [ ] Old kind not present in the migration mapping table.
 
 ### Templates and paths
 
@@ -775,7 +935,7 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 - [ ] Backfill with no cursor and no oldest item.
 - [ ] Backfill must not overwrite scheduled cursor.
 - [ ] 304 must not advance backfill.
-- [ ] Old cursor shape from the previous connector implementation.
+- [ ] Migration clears any old cursor state.
 - [ ] Corrupt cursor JSON.
 - [ ] Cursor over the size limit.
 
@@ -834,11 +994,41 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 - [ ] Duplicate external ids in one page.
 - [ ] Dedupe URL normalization.
 
+### Source metadata and templates
+
+- [ ] `template` is null for custom pipelines and known for built-ins.
+- [ ] `content_mode` is `article` for ordinary feeds and `media` for video or
+  gallery pipelines.
+- [ ] Unknown template metadata falls back to custom display without changing
+  the pipeline.
+- [ ] Template fields regenerate the pipeline; direct JSON edits mark it
+  custom.
+- [ ] Source dot color and family use the template, not the engine kind.
+
+### Migration
+
+- [ ] Database backup exists before migration.
+- [ ] Every old kind is in the mapping table.
+- [ ] Source IDs, names, labels, folders, intervals, retention, and enabled/
+  hidden state are preserved.
+- [ ] Item counts, item state, saved/hidden flags, dwell, and seen counts are
+  preserved.
+- [ ] Channels, channel sources, folders, credentials, interactions, impressions,
+  rank history, media cache, FTS, and semantic data are preserved.
+- [ ] Configs become valid pipeline documents.
+- [ ] Cursors, backfill cursors, ETag, and Last-Modified are cleared.
+- [ ] Last error/backoff is cleared and the next fetch is near now.
+- [ ] A single invalid row aborts the whole migration.
+- [ ] The migration is idempotent on an already-migrated database or refuses to
+  run again.
+- [ ] A failed migration can be rolled back by restoring the backup.
+- [ ] Migration does not make network requests.
+
 ### State and scheduling
 
 - [ ] Config edit resets fetch state only when config changes.
-- [ ] Source kind migration preserves name, labels, folder, retention, and
-  enabled/hidden state.
+- [ ] Migration preserves name, labels, folder, retention, and enabled/hidden
+  state.
 - [ ] Concurrent refresh and backfill.
 - [ ] Source lock contention returns busy.
 - [ ] Error/backoff classification.
@@ -852,16 +1042,17 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 
 ### UI and API
 
-- [ ] Old backend without pipeline support.
-- [ ] Missing `source_examples`.
+- [ ] Missing `pipeline_templates` metadata.
 - [ ] Invalid pipeline JSON.
 - [ ] Validation errors shown without losing edits.
 - [ ] Trace errors shown and redacted.
 - [ ] Large trace payload capped.
-- [ ] Existing recipe source editing.
+- [ ] Existing pipeline source editing.
 - [ ] Duplicate source.
-- [ ] Config export/import with pipeline configs.
-- [ ] MCP catalog creation with a pipeline.
+- [ ] Config export/import uses the new pipeline format; old exports are
+  rejected clearly.
+- [ ] OPML import creates feed pipelines; OPML export finds them.
+- [ ] MCP catalog creation with a pipeline template.
 - [ ] No secrets in trace or logs.
 
 ### Performance and safety
@@ -878,50 +1069,61 @@ Parity is a gate: do not delete an old connector until its pipeline matches.
 
 ## 14. Acceptance criteria
 
-- One pipeline connector can express every source currently handled by a
-  site-specific connector except deliberate protocol/auth primitives and,
-  if chosen, Wander.
-- Every migrated connector has a parity test against the old implementation.
-- Existing source kinds, configs, cursors, and reading state continue to work
-  without a database migration.
+- There is exactly one source engine: `pipeline`. The per-site adapters,
+  `RecipeAdapter`, `recipes.rs`, and the old `source_kinds` catalog are gone.
+- Every old source kind has a pipeline template and a migration mapping.
+- The local database migrates in one transaction with all source IDs, items,
+  reading state, channels, folders, credentials, interactions, and retention
+  preserved.
+- All 231 existing sources migrate to valid pipelines and refresh after the
+  migration.
+- Old kinds, configs, cursors, exports, and MCP payloads are not accepted by
+  the new runtime.
 - `scripts/check.sh` passes.
-- The source dialog keeps compact example chips and offers a pipeline JSON
-  editor, validation, and trace for advanced users.
-- A copied live database with 231 sources round-trips and refreshes.
+- The source dialog shows compact template chips, the pipeline editor,
+  validation, and trace.
 - No release, tag, or module-index update is made without an explicit request.
 
 ## 15. Open decisions
 
-1. Should `pipeline` be a user-facing kind or only an internal engine?
-   Recommendation: both.
-2. Should built-in recipes store generated pipeline JSON or compile it at
-   runtime?
-   Recommendation: compile from user fields; store only user config.
+1. Should `pipeline` be the only user-facing kind?
+   Recommendation: yes. `template` is metadata, not a second engine.
+2. Should built-in templates store generated pipeline JSON or compile from
+   params at runtime?
+   Recommendation: store the expanded pipeline and optional params metadata;
+   the pipeline is authoritative.
 3. Should custom headers be allowed with an explicit non-secret allowlist?
    Recommendation: no in v1; add only if a real source requires it.
 4. Should `expand` support nested expansion?
    Recommendation: no in v1.
-5. Should `sample` be a generic step or a Wander-only connector?
-   Recommendation: start Wander-only; generalize only if another source needs
-   it.
+5. Should `sample` be a generic step or a Wander-only sampler?
+   Recommendation: make it a step; do not add a second engine.
 6. Should high-water comparisons support dates?
    Recommendation: yes, but only explicit `compare: "date"`.
 7. Should trace results be persisted?
    Recommendation: no; return them from the endpoint only.
 8. What are the final limits?
    Recommendation: start conservative, measure live sources, then raise.
+9. Should rank keep source-template semantics or reset learned state?
+   Recommendation: keep interactions and reading state; use the new template
+   metadata for source-kind features. Reset only if a feature becomes
+   meaningless.
+10. What version number marks the break?
+    Recommendation: next minor while the module is unpublished; the CHANGELOG
+    must call out the one-time migration and removed source kinds.
 
 ## 16. Task checklist
 
 - [x] Create branch `pipeline-connector`.
 - [x] Write implementation plan.
-- [ ] Commit plan.
-- [ ] Phase 1 primitives.
-- [ ] Phase 2 single-request pipeline.
+- [x] Commit plan revision.
+- [ ] Phase 1 primitives + schema columns + templates.
+- [ ] Phase 2 single-request pipeline + one engine.
 - [ ] Phase 3 cursors/backfill + HF/AniList.
 - [ ] Phase 4 hydration + HN.
 - [ ] Phase 5 filters/transforms/fallback + Steam/Civitai.
 - [ ] Phase 6 auth/resolve + YouTube/Twitch.
 - [ ] Phase 7 social protocols.
-- [ ] Phase 8 Wander decision.
-- [ ] Phase 9 cleanup, docs, live audit, requested release.
+- [ ] Phase 8 Wander sampler.
+- [ ] Phase 9 one-time DB migration and live audit.
+- [ ] Phase 10 delete old adapters, docs, requested release.
