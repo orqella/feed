@@ -22,6 +22,15 @@ const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled,
     backfill_cursor_json, last_fetch_at, last_success_at, last_error, last_error_kind, \
     consecutive_failures, created_at";
 
+/// Mirrors the UI rule for deciding whether an item needs a reader pane.
+/// YouTube and Twitch media is only a poster frame, so it does not count.
+const HAS_READER_CONTENT_SQL: &str = "CASE WHEN trim(COALESCE(i.content_html, '')) <> '' \
+    OR trim(COALESCE(i.content_text, '')) <> '' \
+    OR trim(COALESCE(i.content_warning, '')) <> '' \
+    OR i.sensitive_media <> 0 \
+    OR (json_array_length(i.media_json) > 0 AND s.kind NOT IN ('youtube', 'twitch')) \
+    THEN 1 ELSE 0 END";
+
 pub fn new_id() -> String {
     Uuid::now_v7().to_string()
 }
@@ -1104,6 +1113,7 @@ pub struct CandidateRow {
     pub comments_count: Option<i64>,
     pub content_warning: Option<String>,
     pub sensitive_media: i64,
+    pub has_reader_content: i64,
     pub read_at: Option<String>,
     pub saved_at: Option<String>,
     pub hidden_at: Option<String>,
@@ -1144,6 +1154,7 @@ impl CandidateRow {
             comments: self.comments_count,
             content_warning: self.content_warning.clone(),
             sensitive_media: self.sensitive_media != 0,
+            has_reader_content: self.has_reader_content != 0,
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -1425,21 +1436,23 @@ pub async fn related_candidates(
 }
 
 pub async fn item_summary_by_id(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemSummary>> {
-    let row = sqlx::query_as::<_, ItemSummaryRow>(
+    let sql = format!(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                {HAS_READER_CONTENT_SQL} AS has_reader_content,
                 st.read_at, st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
-         WHERE i.id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
+         WHERE i.id = ?"
+    );
+    let row = sqlx::query_as::<_, ItemSummaryRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.map(ItemSummaryRow::into_summary))
 }
 
@@ -1480,6 +1493,7 @@ struct ItemSummaryRow {
     comments_count: Option<i64>,
     content_warning: Option<String>,
     sensitive_media: i64,
+    has_reader_content: i64,
     read_at: Option<String>,
     saved_at: Option<String>,
     hidden_at: Option<String>,
@@ -1507,6 +1521,7 @@ impl ItemSummaryRow {
             comments: self.comments_count,
             content_warning: self.content_warning.clone(),
             sensitive_media: self.sensitive_media != 0,
+            has_reader_content: self.has_reader_content != 0,
             state: ItemStateView {
                 read: self.read_at.is_some(),
                 saved: self.saved_at.is_some(),
@@ -1531,19 +1546,21 @@ pub async fn list_items(
         .and_then(|raw| URL_SAFE_NO_PAD.decode(raw).ok())
         .and_then(|bytes| serde_json::from_slice::<CursorData>(&bytes).ok());
 
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let sql = format!(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                {HAS_READER_CONTENT_SQL} AS has_reader_content,
                 st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
          FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
-         WHERE 1 = 1",
+         WHERE 1 = 1"
     );
+    let mut builder = QueryBuilder::<Sqlite>::new(sql);
     apply_filters(
         &mut builder,
         query,
@@ -1614,11 +1631,12 @@ pub async fn candidate_rows(
     fts_enabled: bool,
     limit: i64,
 ) -> sqlx::Result<Vec<CandidateRow>> {
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let sql = format!(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                {HAS_READER_CONTENT_SQL} AS has_reader_content,
                 st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key, ec.cluster_id
@@ -1626,8 +1644,9 @@ pub async fn candidate_rows(
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
          LEFT JOIN embedding_clusters ec ON ec.item_id = i.id
-         WHERE 1 = 1",
+         WHERE 1 = 1"
     );
+    let mut builder = QueryBuilder::<Sqlite>::new(sql);
     apply_filters(&mut builder, query, "new", fts_enabled, None);
     builder.push(" ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC LIMIT ");
     builder.push_bind(limit.clamp(1, 5_000));
@@ -2179,6 +2198,25 @@ fn encode_cursor(sort: &str, row: &ItemSummaryRow) -> Option<String> {
         .into()
 }
 
+fn item_has_reader_content(
+    source_kind: &str,
+    content_html: Option<&str>,
+    content_text: Option<&str>,
+    content_warning: Option<&str>,
+    sensitive_media: bool,
+    media_json: &str,
+) -> bool {
+    let has_text = [content_html, content_text]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.trim().is_empty());
+    let has_warning = content_warning.is_some_and(|value| !value.trim().is_empty());
+    if has_text || has_warning || sensitive_media {
+        return true;
+    }
+    !stored_media(media_json).is_empty() && !matches!(source_kind, "youtube" | "twitch")
+}
+
 fn stored_media(media_json: &str) -> Vec<Media> {
     serde_json::from_str::<Vec<Media>>(media_json)
         .unwrap_or_default()
@@ -2260,6 +2298,15 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         return Ok(None);
     };
 
+    let has_reader_content = item_has_reader_content(
+        &row.source_kind,
+        row.content_html.as_deref(),
+        row.content_text.as_deref(),
+        row.content_warning.as_deref(),
+        row.sensitive_media != 0,
+        &row.media_json,
+    );
+
     let summary = ItemSummary {
         id: row.id.clone(),
         source_id: row.source_id.clone(),
@@ -2277,6 +2324,7 @@ pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDe
         comments: row.comments_count,
         content_warning: row.content_warning.clone(),
         sensitive_media: row.sensitive_media != 0,
+        has_reader_content,
         state: ItemStateView {
             read: row.read_at.is_some(),
             saved: row.saved_at.is_some(),
@@ -2551,11 +2599,12 @@ pub async fn store_cached_media(
 }
 
 pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ItemSummary>> {
-    let rows = sqlx::query_as::<_, ItemSummaryRow>(
+    let sql = format!(
         "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
+                {HAS_READER_CONTENT_SQL} AS has_reader_content,
                 st.read_at,
                 st.saved_at, st.hidden_at, COALESCE(st.seen_count, 0) AS seen_count,
                 COALESCE(st.dwell_ms, 0) AS dwell_ms, i.dedupe_key
@@ -2564,11 +2613,12 @@ pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Ve
          JOIN item_state st ON st.item_id = i.id
          WHERE st.hidden_at IS NOT NULL AND s.hidden = 0
          ORDER BY st.hidden_at DESC, i.id DESC
-         LIMIT ?",
-    )
-    .bind(limit.clamp(1, 200))
-    .fetch_all(pool)
-    .await?;
+         LIMIT ?"
+    );
+    let rows = sqlx::query_as::<_, ItemSummaryRow>(sqlx::AssertSqlSafe(sql))
+        .bind(limit.clamp(1, 200))
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().map(ItemSummaryRow::into_summary).collect())
 }
 
@@ -4634,5 +4684,49 @@ mod tests {
             .unwrap();
         assert_eq!(prune_media_cache(&pool).await.unwrap(), 1);
         assert!(get_cached_media(&pool, "hash-one").await.unwrap().is_none());
+    }
+
+    #[test]
+    fn reader_content_requires_text_media_or_a_warning() {
+        let media = r#"[{"url":"https://example.com/one.jpg","kind":"image","alt":null,"width":null,"height":null}]"#;
+        assert!(!item_has_reader_content(
+            "hackernews",
+            None,
+            None,
+            None,
+            false,
+            "[]"
+        ));
+        assert!(!item_has_reader_content(
+            "youtube", None, None, None, false, media
+        ));
+        assert!(item_has_reader_content(
+            "bluesky", None, None, None, false, media
+        ));
+        assert!(item_has_reader_content(
+            "rss",
+            None,
+            Some("body"),
+            None,
+            false,
+            "[]"
+        ));
+        assert!(item_has_reader_content(
+            "rss",
+            Some("<p>body</p>"),
+            None,
+            None,
+            false,
+            "[]"
+        ));
+        assert!(item_has_reader_content(
+            "rss",
+            None,
+            None,
+            Some("Spoilers"),
+            false,
+            "[]"
+        ));
+        assert!(item_has_reader_content("rss", None, None, None, true, "[]"));
     }
 }

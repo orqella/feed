@@ -128,6 +128,7 @@ pub struct ItemSummary {
     pub comments: Option<i64>,
     pub content_warning: Option<String>,
     pub sensitive_media: bool,
+    pub has_reader_content: bool,
     pub state: ItemStateView,
 }
 

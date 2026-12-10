@@ -610,6 +610,7 @@ mod tests {
             comments_count: Some(1),
             content_warning: None,
             sensitive_media: 0,
+            has_reader_content: 0,
             read_at: None,
             saved_at: None,
             hidden_at: None,

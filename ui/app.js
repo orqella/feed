@@ -1826,7 +1826,7 @@
           event.preventDefault();
           return;
         }
-        openItem(item.id);
+        openItem(item.id, { summary: item });
       });
       return button;
     });
@@ -2153,36 +2153,34 @@
     if (app) app.dataset.reader = "open";
   };
 
-  const VIDEO_SOURCE_KINDS = new Set(["twitch", "youtube"]);
-
-  const readerHasContent = (detail) => {
-    const hasText = [detail.content_html, detail.content_text, detail.snippet].some(
-      (value) => typeof value === "string" && value.trim()
-    );
-    if (hasText || detail.content_warning || detail.sensitive_media) return true;
-    const media = Array.isArray(detail.media) ? detail.media : [];
-    // YouTube and Twitch media is only a poster frame. Without text it gives
-    // the reader nothing to read, so let the provider page own the item.
-    return media.length > 0 && !VIDEO_SOURCE_KINDS.has(detail.source_kind);
+  const openExternalItem = (item) => {
+    const href = safeLink(item.url);
+    if (!href || !openExternalUrl(href)) return false;
+    if (state.selected || state.manageOpen) closeReader();
+    state.activeIndex = state.items.findIndex((entry) => entry.id === item.id);
+    renderList();
+    recordInteraction(item.id, "open_original", "list");
+    const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
+    if (!item.state?.read && autoReadSeconds > 0) markRead(item.id, true);
+    closeRail();
+    return true;
   };
 
-  const openItem = async (id, { forceReader = false } = {}) => {
+  const openItem = async (id, { forceReader = false, summary = null } = {}) => {
     const token = ++state.openToken;
     window.clearTimeout(state.readTimer);
+    const known =
+      summary ||
+      state.items.find((item) => item.id === id) ||
+      (state.selected?.id === id ? state.selected : null);
+    if (!forceReader && known?.has_reader_content === false && openExternalItem(known)) {
+      return;
+    }
     try {
       if (state.selected?.id && state.selected.id !== id) flushDwell();
       const detail = await api("GET", `/api/v1/items/${encodeURIComponent(id)}`);
       if (token !== state.openToken) return;
-      const href = safeLink(detail.url);
-      if (!forceReader && href && !readerHasContent(detail)) {
-        if (state.selected || state.manageOpen) closeReader();
-        state.activeIndex = state.items.findIndex((item) => item.id === id);
-        renderList();
-        recordInteraction(id, "open_original", "list");
-        const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
-        if (!detail.state?.read && autoReadSeconds > 0) markRead(id, true);
-        openExternalUrl(href);
-        closeRail();
+      if (!forceReader && detail.has_reader_content === false && openExternalItem(detail)) {
         return;
       }
       state.selected = detail;
@@ -2273,7 +2271,7 @@
             .join(" · ");
           text.append(title, meta);
           button.append(text);
-          button.addEventListener("click", () => openItem(item.id));
+          button.addEventListener("click", () => openItem(item.id, { summary: item }));
           return button;
         })
       );

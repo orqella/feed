@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.26.3
+
+- Fix link-only item clicks being blocked as popups after the detail request.
+  Item summaries now expose `has_reader_content`, so link-only items open
+  directly from the original click. This restores Hacker News, Lobsters, and
+  description-less video items opening on the provider.
+
 ## 0.26.2
 
 - Link-only items now open the original page directly instead of an empty

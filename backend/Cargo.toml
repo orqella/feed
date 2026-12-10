@@ -1,6 +1,6 @@
 [package]
 name = "feed-server"
-version = "0.26.2"
+version = "0.26.3"
 edition = "2024"
 rust-version = "1.88"
 description = "Feed sidecar for the Orqella Feed module"

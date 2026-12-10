@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.26.2. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.26.3. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -953,6 +953,7 @@ Response:
       "author": "...",
       "published_at": "2026-12-07T12:00:00Z",
       "summary": "<p>...</p>",
+      "has_reader_content": true,
       "tags": ["rust"],
       "score": 42.0,
       "comments": 18,
@@ -964,6 +965,11 @@ Response:
   "generated_at": "2026-12-07T12:00:00Z"
 }
 ```
+
+`has_reader_content` is false for link-only items and for YouTube/Twitch
+videos whose only media is a poster frame. The page uses it to open those
+items externally in the original click, before the detail request can consume
+the browser's user activation.
 
 Related items are fetched on demand from `/api/v1/items/:id/related` and are
 not embedded in list responses.
