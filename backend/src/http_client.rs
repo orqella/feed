@@ -127,6 +127,28 @@ impl SafeClient {
             false,
             reqwest::Method::POST,
             Some(body),
+            Some("application/x-www-form-urlencoded"),
+        )
+        .await
+    }
+
+    /// POST a JSON document. Used by GraphQL endpoints such as AniList.
+    pub async fn post_json(
+        &self,
+        raw_url: &str,
+        body: &serde_json::Value,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        let body =
+            serde_json::to_string(body).map_err(|error| HttpError::Parse(error.to_string()))?;
+        self.request_with(
+            raw_url,
+            &[("Accept", "application/json")],
+            max_bytes,
+            false,
+            reqwest::Method::POST,
+            Some(body),
+            Some("application/json"),
         )
         .await
     }
@@ -145,10 +167,12 @@ impl SafeClient {
             allow_truncate,
             reqwest::Method::GET,
             None,
+            None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn request_with(
         &self,
         raw_url: &str,
@@ -157,6 +181,7 @@ impl SafeClient {
         allow_truncate: bool,
         mut method: reqwest::Method,
         mut body: Option<String>,
+        content_type: Option<&'static str>,
     ) -> Result<HttpResponse, HttpError> {
         let mut current = raw_url.to_string();
         for _ in 0..=MAX_REDIRECTS {
@@ -165,7 +190,10 @@ impl SafeClient {
             let mut request = if method == reqwest::Method::POST {
                 client
                     .post(target.url.clone())
-                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(
+                        CONTENT_TYPE,
+                        content_type.unwrap_or("application/x-www-form-urlencoded"),
+                    )
                     .body(body.clone().unwrap_or_default())
             } else {
                 client.get(target.url.clone())

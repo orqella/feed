@@ -607,6 +607,44 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             ],
         },
         SourceKindMeta {
+            kind: "anilist",
+            label: "AniList",
+            description: "New anime entries from AniList, with backfill through older additions.",
+            auth: "none",
+            available: true,
+            supports_backfill: true,
+            phase: 3,
+            default_interval_seconds: 3600,
+            min_interval_seconds: 900,
+            docs: "https://docs.anilist.co/guide/graphql",
+            fields: vec![
+                with_help(
+                    checks(
+                        "formats",
+                        "Formats",
+                        &[
+                            ("TV", "TV"),
+                            ("TV_SHORT", "TV short"),
+                            ("MOVIE", "Movie"),
+                            ("OVA", "OVA"),
+                            ("ONA", "ONA"),
+                            ("SPECIAL", "Special"),
+                            ("MUSIC", "Music video"),
+                        ],
+                        &["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL"],
+                    ),
+                    "Music videos are excluded by default. New entries are detected by AniList ID order.",
+                ),
+                select(
+                    "country",
+                    "Country",
+                    "any",
+                    &[("any", "Any country"), ("JP", "Japan only")],
+                ),
+                boolean("include_adult", "Include adult entries", false),
+            ],
+        },
+        SourceKindMeta {
             kind: "wander",
             label: "Wander",
             description: "Random discovery items from indie blogs, Wikipedia, Hacker News, and the old web.",
@@ -762,6 +800,19 @@ pub fn presets() -> Vec<SourcePresetGroup> {
                     interval_seconds: Some(3_600),
                 },
             ],
+        },
+        SourcePresetGroup {
+            kind: "anilist",
+            presets: vec![SourcePreset {
+                label: "New anime",
+                name: "AniList · New anime",
+                config: json!({
+                    "formats": ["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL"],
+                    "country": "any",
+                    "include_adult": false
+                }),
+                interval_seconds: Some(3_600),
+            }],
         },
         SourcePresetGroup {
             kind: "wander",

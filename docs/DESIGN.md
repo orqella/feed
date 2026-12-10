@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.26.3. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.27.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -670,6 +670,7 @@ known items and stops.
 | Twitch | 30 min | App token; live + VOD endpoints; Helix points |
 | YouTube | 60 min | Channel RSS; optional Data API key for upload history; one page per fetch |
 | GitHub | 60 min | Atom feeds; conditional GET |
+| AniList | 60 min | GraphQL; one page per fetch; ID high-water for new entries |
 
 Adapters can declare a higher minimum; the scheduler never goes below it. The
 UI shows the effective interval and the next run. The rail's **Auto: on/off**

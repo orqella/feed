@@ -88,6 +88,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Research catalogs | Paper, model, dataset, and project metadata APIs |
 | Releases and changelogs | Public Atom release, tag, and commit feeds |
 | Channel and video feeds | Public channel/creator feeds; Twitch live and VODs with a local app connection |
+| Anime catalog | New AniList entries with MAL links and backfill through older additions |
 | Game and app news | Public app-news endpoints |
 | Discovery samplers | Random draws from indie blog feeds, Wikipedia, Hacker News, and Wiby's old-web index |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |

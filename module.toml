@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.26.3"
+version = "0.27.0"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -27,31 +27,6 @@ ready_timeout_ms = 15000
 # this would change capabilities by platform. The sidecar only reads its module
 # directory and network; opt out like the other first-party modules.
 sandbox = false
-
-[[backend.artifacts]]
-platform = "linux-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.26.3/feed-server-linux-x86_64"
-sha256 = "5768705ee68b05402eaa3f2a30c6e3d233ee99d49f58a0ffb7bb71b0ac67579f"
-
-[[backend.artifacts]]
-platform = "linux-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.26.3/feed-server-linux-aarch64"
-sha256 = "f33c0af53272c4071212402d5903c95a3f3e6d2067c834825c7884e42d8606f5"
-
-[[backend.artifacts]]
-platform = "macos-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.26.3/feed-server-macos-x86_64"
-sha256 = "8bda0d95ee1ee513b4fd36468092a95d75be314c8c2db500739d44368baeb58b"
-
-[[backend.artifacts]]
-platform = "macos-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.26.3/feed-server-macos-aarch64"
-sha256 = "aa48cdb62279c01b44fcfb0a05c2b9c57894c0c2919a72e2c5aaf05d6d3046c9"
-
-[[backend.artifacts]]
-platform = "windows-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.26.3/feed-server-windows-x86_64.exe"
-sha256 = "056e303aa324035cf8132e15624a6827cebe945d12e2329d70df58e693607683"
 
 [[config.fields]]
 key = "default_refresh_minutes"

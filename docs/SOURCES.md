@@ -47,6 +47,7 @@ any deliberate follow-ups.
 | `youtube` | One channel | `youtube.com/feeds/videos.xml` or YouTube Data API | optional key | 60 min | 3 |
 | `github` | One repo + feed type | `github.com/{owner}/{repo}/releases.atom` | none | 60 min | 3 |
 | `wander` | Random discovery sampler | indieblog.page, Wikipedia, Hacker News, Wiby | none | 6 h | 3 |
+| `anilist` | New anime entries | `graphql.anilist.co` | none | 60 min | 3 |
 | `opml` | Import/export (not ingestion) | OPML file | n/a | n/a | 1 |
 
 `*` Mastodon instances may disable anonymous public/hashtag previews. On
@@ -751,6 +752,66 @@ decks succeed; the source only fails if every selected deck fails.
 
 **Verified 2026-12-09:** indieblog.page daily feed, Wikipedia random summary,
 Hacker News Firebase items, and Wiby JSON search all returned valid responses.
+
+## 13.2 AniList (new anime entries)
+
+### Endpoint
+
+`POST https://graphql.anilist.co` with a GraphQL query. Public data needs no
+key. The adapter stores the highest seen AniList ID and polls:
+
+```graphql
+Page(page: 1, perPage: 50) {
+  pageInfo { hasNextPage }
+  media(type: ANIME, sort: ID_DESC, format_in: $formats, isAdult: $adult) {
+    id idMal title { romaji english native } description
+    format status season seasonYear startDate { year month day }
+    episodes duration countryOfOrigin isAdult averageScore popularity
+    coverImage { extraLarge large medium } siteUrl
+    studios { nodes { name isAnimationStudio } }
+    externalLinks { site url type }
+  }
+}
+```
+
+AniList has no `id_greater` argument. New entries are found by sorting
+`ID_DESC` and keeping only IDs above the stored high-water mark. The scheduled
+fetch pages forward until it sees a known ID.
+
+### Backfill
+
+The backfill cursor is a page number. Each **Load more** / **Older** fetch reads
+the next `ID_DESC` page, returns entries below the high-water mark, and stores
+`page + 1`. New entries inserted at the top can shift later pages, so overlap
+is expected; AniList IDs deduplicate it. Backfilled items use the anime start
+date for chronological display; scheduled new entries use fetch time so they
+land at the top.
+
+### Mapping
+
+- ID: `anilist:{id}`; MAL URL: `https://myanimelist.net/anime/{idMal}` when
+  present.
+- Title: English, then romaji, then native.
+- Content: sanitized AniList description, with a **MyAnimeList** link appended
+  when `idMal` exists.
+- Image: `coverImage.extraLarge` or `large`, with medium as preview.
+- Author: first animation studio.
+- Tags: `anime`, `anilist`, `anilist-{format}`, `anilist-{status}`.
+- `dedupe_url`: the MAL URL when available, so a future MAL source groups
+  instead of duplicating. Within AniList, IDs are unique.
+
+### Caveats
+
+- New AniList IDs include old catalog additions as well as upcoming shows. Use
+  format/status filters if you only want upcoming releases.
+- Some entries, especially Chinese ONAs and shorts, have no `idMal`.
+- AniList is not an exact mirror of MyAnimeList; AniList IDs are the stable
+  identity here.
+- Rate limit is 90 requests/minute, currently often degraded to 30/minute. One
+  request per refresh and one per Load more is far below that.
+
+**Verified 2026-12-10:** the ID_DESC query, format/country filters, and an
+AniList airing-schedule query all returned valid responses.
 
 ## 14. OPML (import/export)
 

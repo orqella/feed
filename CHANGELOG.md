@@ -2,6 +2,16 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.27.0
+
+- Add the **AniList** source kind for new anime entries, with format, country,
+  and adult filters.
+- Detect new entries with an AniList ID high-water mark, then backfill older
+  ID pages through **Load more** / **Older**. New entries use fetch time;
+  backfilled entries use their start date for chronological display.
+- Show a **MyAnimeList** link in the reader when the entry has an `idMal`.
+- Deduplicate by AniList ID and group with other sources through the MAL URL.
+
 ## 0.26.3
 
 - Fix link-only item clicks being blocked as popups after the detail request.

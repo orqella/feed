@@ -11,6 +11,7 @@ use crate::{
     model::NormalizedItem,
 };
 
+pub mod anilist;
 pub mod arxiv;
 pub mod bluesky;
 pub mod civitai;
@@ -165,6 +166,7 @@ impl AdapterRegistry {
             Arc::new(youtube::YouTubeAdapter),
             Arc::new(github::GitHubAdapter),
             Arc::new(wander::WanderAdapter),
+            Arc::new(anilist::AniListAdapter),
         ];
         Self {
             adapters: adapters
