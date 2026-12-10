@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{
     adapters::{AdapterError, FetchResult},
-    catalog::{SourceKindMeta, source_kinds},
+    catalog::{SourceExample, SourceKindMeta, source_kinds},
 };
 
 /// A recipe is a source definition: what a user sees in the catalog and what
@@ -41,6 +41,169 @@ pub fn recipes() -> Vec<Recipe> {
             Recipe { meta, build }
         })
         .collect()
+}
+
+/// Curated starting points for the add-source dialog. Each example is a valid
+/// source config for its recipe, so selecting one is the same as filling the
+/// form by hand.
+pub fn examples() -> Vec<SourceExample> {
+    let lobsters = build_lobsters(&json!({ "feed": "hottest" })).expect("lobsters example");
+    vec![
+        SourceExample {
+            id: "hackernews",
+            label: "Hacker News",
+            description: "Top stories from the Hacker News API.",
+            kind: "hackernews",
+            name: "Hacker News · Top",
+            labels: vec!["news", "tech"],
+            config: json!({ "list": "top" }),
+            interval_seconds: Some(300),
+        },
+        SourceExample {
+            id: "lobsters",
+            label: "Lobsters",
+            description: "Hottest links from lobste.rs, with the JSON mapping filled in.",
+            kind: "json",
+            name: "Lobsters · Hottest",
+            labels: vec!["news", "tech"],
+            config: lobsters.config,
+            interval_seconds: Some(600),
+        },
+        SourceExample {
+            id: "github",
+            label: "GitHub releases",
+            description: "Release notes from a public repository.",
+            kind: "github",
+            name: "GitHub · rust-lang/rust",
+            labels: vec!["code", "github"],
+            config: json!({ "repo": "rust-lang/rust", "feed": "releases" }),
+            interval_seconds: Some(3_600),
+        },
+        SourceExample {
+            id: "arxiv",
+            label: "arXiv papers",
+            description: "Latest computation and language papers.",
+            kind: "arxiv",
+            name: "arXiv · cs.CL",
+            labels: vec!["research", "papers", "arxiv"],
+            config: json!({ "query": "cat:cs.CL", "max_results": 50 }),
+            interval_seconds: Some(86_400),
+        },
+        SourceExample {
+            id: "bluesky",
+            label: "Bluesky author",
+            description: "Posts from one public Bluesky account.",
+            kind: "bluesky",
+            name: "Bluesky · @bsky.app",
+            labels: vec!["social"],
+            config: json!({
+                "mode": "author",
+                "actor": "bsky.app",
+                "filter": "posts_no_replies"
+            }),
+            interval_seconds: Some(600),
+        },
+        SourceExample {
+            id: "mastodon",
+            label: "Mastodon hashtag",
+            description: "A hashtag feed from a Mastodon instance.",
+            kind: "mastodon",
+            name: "Mastodon · #rust",
+            labels: vec!["social"],
+            config: json!({
+                "instance": "mastodon.social",
+                "mode": "tag",
+                "tag": "rust",
+                "local": true
+            }),
+            interval_seconds: Some(900),
+        },
+        SourceExample {
+            id: "lemmy",
+            label: "Lemmy community",
+            description: "One community from a Lemmy instance.",
+            kind: "lemmy",
+            name: "Lemmy · technology",
+            labels: vec!["social"],
+            config: json!({
+                "instance": "lemmy.world",
+                "community": "technology",
+                "sort": "Hot"
+            }),
+            interval_seconds: Some(900),
+        },
+        SourceExample {
+            id: "piefed",
+            label: "PieFed community",
+            description: "One community from a PieFed instance.",
+            kind: "piefed",
+            name: "PieFed · technology",
+            labels: vec!["social"],
+            config: json!({
+                "instance": "piefed.social",
+                "community": "technology",
+                "sort": "Hot"
+            }),
+            interval_seconds: Some(900),
+        },
+        SourceExample {
+            id: "steam",
+            label: "Steam news",
+            description: "Announcements for one Steam app.",
+            kind: "steam",
+            name: "Steam · Team Fortress 2",
+            labels: vec!["games"],
+            config: json!({ "app_id": 440 }),
+            interval_seconds: Some(1_800),
+        },
+        SourceExample {
+            id: "huggingface",
+            label: "Hugging Face papers",
+            description: "Daily papers from Hugging Face.",
+            kind: "huggingface",
+            name: "Hugging Face · Daily Papers",
+            labels: vec!["research", "papers"],
+            config: json!({ "mode": "daily_papers", "limit": 50 }),
+            interval_seconds: Some(3_600),
+        },
+        SourceExample {
+            id: "youtube",
+            label: "YouTube channel",
+            description: "Public uploads from one channel.",
+            kind: "youtube",
+            name: "YouTube · Fireship",
+            labels: vec!["video"],
+            config: json!({ "channel": "https://www.youtube.com/@Fireship" }),
+            interval_seconds: Some(3_600),
+        },
+        SourceExample {
+            id: "anilist",
+            label: "AniList new anime",
+            description: "New anime entries from AniList.",
+            kind: "anilist",
+            name: "AniList · New anime",
+            labels: vec!["anime"],
+            config: json!({
+                "formats": ["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL"],
+                "country": "any"
+            }),
+            interval_seconds: Some(3_600),
+        },
+        SourceExample {
+            id: "wander",
+            label: "Wander",
+            description: "Random discovery across the indie web.",
+            kind: "wander",
+            name: "Wander",
+            labels: vec!["discovery"],
+            config: json!({
+                "decks": ["blogs", "curiosities", "tech", "oldweb"],
+                "samples": 2,
+                "language": "en"
+            }),
+            interval_seconds: Some(6 * 60 * 60),
+        },
+    ]
 }
 
 fn build_lobsters(config: &Value) -> Result<RecipeBuild, AdapterError> {
@@ -248,6 +411,22 @@ fn arxiv_id(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn examples_are_valid_and_unique() {
+        let registry = crate::adapters::AdapterRegistry::built_in();
+        let mut seen = HashSet::new();
+        for example in examples() {
+            assert!(seen.insert(example.id), "duplicate example {}", example.id);
+            let adapter = registry
+                .get(example.kind)
+                .unwrap_or_else(|| panic!("{} has no adapter", example.kind));
+            adapter
+                .validate(&example.config)
+                .unwrap_or_else(|error| panic!("{} is invalid: {error}", example.id));
+        }
+    }
 
     #[test]
     fn builds_lobsters_as_a_json_recipe() {

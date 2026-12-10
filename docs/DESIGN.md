@@ -692,10 +692,11 @@ A source is a **recipe** over a **connector**:
 - The recipe is the user-facing source definition: fields, defaults, request
   and field mapping, labels, limits, and presentation metadata.
 
-Recipes are grouped by family in the source picker and searchable by label,
-description, and connector. The recipe carries a connector id; a recipe that
-needs a different request shape still produces a connector config, so source
-rows continue to store only the recipe's user fields.
+The add-source dialog shows clickable examples, then a connector selector and
+the connector's generated fields. Examples are prefilled source configs, not a
+separate source kind. The recipe carries a connector id; a recipe that needs a
+different request shape still produces a connector config, so source rows
+continue to store only the recipe's user fields.
 
 Connectors currently cover:
 
@@ -1149,10 +1150,10 @@ items plus source, item, and saved counts.
 - Add source or folder: the Sources header **+** opens a two-item menu. Both
   actions open their modal directly; the **Sources and data** reader pane keeps
   the full folder manager.
-- Add source: a modal with a searchable, family-grouped recipe picker, presets,
+- Add source: a modal with clickable examples, a connector selector, presets,
   and the fields from `/api/v1/meta`. The form validates locally for required
   fields, then calls `sources/test` before saving. The **Custom JSON API**
-  recipe exposes a JSON field-mapping editor; see
+  connector exposes a JSON field-mapping editor; see
   [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The user can save anyway if the
   test fails (with the error shown), because instances can be temporarily
   down.

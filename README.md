@@ -30,9 +30,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   The sites are not added to the rail as sources, and each deck can drive a
   channel view.
 - **Adds sources without a rebuild.** Sources are recipes over a small set of
-  connectors. The add-source picker groups recipes by family and searches
-  them; the generic Custom JSON API recipe maps documented JSON endpoints into
-  Feed's item model. An RSS feed remains the universal fallback.
+  connectors. The add-source dialog starts from clickable examples or a
+  connector of your choice; the generic Custom JSON API recipe maps documented
+  JSON endpoints into Feed's item model. An RSS feed remains the universal
+  fallback.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
@@ -171,7 +172,7 @@ single binary; no runtime toolchain is required.
 ## First run
 
 1. Open **Sources + → New source** (or **Import config…**).
-2. Pick a source family, use a preset, or paste a feed/API URL.
+2. Click an example, choose a connector, or paste a feed/API URL.
 3. Use **Test** to fetch one page without saving, then save.
 4. Optional: use **New folder** in the same menu to group sources in the
    rail. The source editor also chooses a folder.

@@ -358,13 +358,14 @@
       </header>
       <form id="feed-source-form" class="feed-form">
         <div class="feed-form-body" id="feed-source-form-body">
-          <label class="field" id="feed-source-kind-search-field">
-            <span>Find a source type</span>
-            <input type="search" id="feed-source-kind-search" placeholder="Search feeds, social, research, video…" autocomplete="off">
-          </label>
+          <div class="feed-example-block" id="feed-source-examples-field">
+            <span class="feed-form-label">Examples</span>
+            <div id="feed-source-examples" class="feed-examples"></div>
+          </div>
           <label class="field">
-            <span>Source type</span>
+            <span>Connector <small class="muted">(advanced)</small></span>
             <select id="feed-source-kind" required></select>
+            <small class="muted" id="feed-source-kind-help">The engine that fetches and normalizes this source.</small>
           </label>
           <div id="feed-source-presets" class="feed-presets" hidden></div>
           <div class="feed-form-checks">

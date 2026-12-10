@@ -4,8 +4,9 @@ Feed reads public sources through **connectors** and **recipes**. A connector
 is the engine that speaks a protocol or handles a special API (feeds, JSON,
 AT Protocol, ActivityPub, video, discovery). A recipe is the source definition
 shown in the app: its fields, defaults, request/mapping, labels, and limits.
-The source picker groups recipes by family and searches them, so the catalog
-does not expose every implementation detail as a separate "kind."
+The add-source dialog starts with clickable examples and keeps a connector
+selector for building a source by hand, so the catalog does not expose every
+implementation detail as a separate "kind."
 
 This guide is for adding a source, including when a person or their AI agent
 has to research a new site. It intentionally does not keep a list of
@@ -43,10 +44,10 @@ express.
 
 ## Choose a source recipe
 
-Start at **Sources + → New source**. The form groups recipes by family and
-searches their labels, descriptions, and connectors. Each recipe shows its
+Start at **Sources + → New source**. Click an example to prefill the form, or
+choose a connector to build the request by hand. The connector shows its
 required fields, optional fields, auth type, and defaults. Pick the closest
-family:
+shape:
 
 | If the source is... | One source is... | Typical configuration |
 | --- | --- | --- |
@@ -64,9 +65,10 @@ family:
 | OPML import/export | A subscriptions file | Not an ingestion source |
 
 When automating source creation, read the catalog returned by the backend.
-Recipes carry a `family` for grouping and a `connector` for the engine. Do not
-guess a recipe name or a required field. The recipe fields in the add-source
-form are the stable public configuration; connector details are not.
+Recipes carry a `connector` for the engine; `source_examples` returns prefilled
+configs for the clickable examples. Do not guess a recipe name or a required
+field. The recipe fields in the add-source form are the stable public
+configuration; connector details are not.
 
 ## Research checklist
 
@@ -247,10 +249,15 @@ should have a catalog recipe, a recorded fixture test, and a note in this guide
 only if its behavior is non-obvious. Do not add a generic "fetch this URL"
 connector outside the feed family.
 
+Curated examples live in `recipes::examples()` and are validated against their
+connectors in tests. The add-source dialog shows those examples above the
+connector selector.
+
 ## Feed config transfers
 
-The JSON mapping described here configures one recipe on the HTTP connector. The **Export
-config / Import config** dialogs use a separate `orqella-feed-config` format
+The JSON mapping described here configures one recipe on the HTTP connector.
+The **Export config / Import config** dialogs use a separate
+`orqella-feed-config` format
 that carries multiple source definitions plus channel rules, membership, and
 folder paths. See the backup and size section of [`DESIGN.md`](DESIGN.md) for
 that format and its validation rules.

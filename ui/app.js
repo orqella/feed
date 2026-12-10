@@ -628,7 +628,8 @@
       (state.meta?.source_presets || []).map((group) => [group.kind, group.presets || []])
     );
     updateModeChip();
-    populateKindSelect();
+    renderSourceExamples();
+    populateConnectorSelect();
   };
 
   const loadSources = async () => {
@@ -2606,43 +2607,104 @@
     }
   };
 
-  const populateKindSelect = (query = "") => {
+  const preferredConnectorKinds = new Map([
+    ["feed", "rss"],
+    ["http", "json"],
+  ]);
+
+  const preferredKindForConnector = (kind) =>
+    preferredConnectorKinds.get(kind.connector) || kind.kind;
+
+  const renderSourceExamples = () => {
+    const container = $("feed-source-examples");
+    if (!container) return;
+    const examples = state.meta?.source_examples || [];
+    container.replaceChildren(
+      ...examples.map((example) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "feed-example";
+        button.textContent = example.label;
+        button.title = example.description || example.label;
+        button.setAttribute(
+          "aria-label",
+          example.description ? `${example.label}: ${example.description}` : example.label
+        );
+        button.addEventListener("click", () => applySourceExample(example));
+        return button;
+      })
+    );
+    const field = $("feed-source-examples-field");
+    if (field) field.hidden = examples.length === 0;
+  };
+
+  const populateConnectorSelect = (currentKind = "json") => {
     const select = $("feed-source-kind");
     if (!select || !state.meta) return;
-    const needle = query.trim().toLowerCase();
-    const kinds = (state.meta.source_kinds || [])
-      .filter((kind) => kind.available)
-      .filter(
-        (kind) =>
-          !needle ||
-          [kind.label, kind.description, kind.family, kind.connector]
-            .filter(Boolean)
-            .some((value) => value.toLowerCase().includes(needle))
-      );
-    const groups = new Map();
+    const kinds = (state.meta.source_kinds || []).filter((kind) => kind.available);
+    const byConnector = new Map();
     for (const kind of kinds) {
-      const family = kind.family || "Other";
-      if (!groups.has(family)) groups.set(family, []);
-      groups.get(family).push(kind);
+      if (kind.kind !== preferredKindForConnector(kind)) continue;
+      if (!byConnector.has(kind.connector)) byConnector.set(kind.connector, kind);
     }
-    const previous = select.value;
-    const nodes = [...groups.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([family, entries]) => {
-        const group = document.createElement("optgroup");
-        group.label = family;
-        for (const kind of entries) {
-          const option = document.createElement("option");
-          option.value = kind.kind;
-          option.textContent = kind.label;
-          group.append(option);
-        }
-        return group;
-      });
-    select.replaceChildren(...nodes);
+    const entries = [...byConnector.values()];
+    const selectedMeta = kindMeta(currentKind);
+    if (selectedMeta && !entries.some((kind) => kind.kind === selectedMeta.kind)) {
+      entries.unshift(selectedMeta);
+    }
+    const generic = new Map([
+      ["feed", 0],
+      ["http", 1],
+    ]);
+    entries.sort((left, right) => {
+      const leftRank = generic.get(left.connector) ?? 2;
+      const rightRank = generic.get(right.connector) ?? 2;
+      return leftRank - rightRank || left.label.localeCompare(right.label);
+    });
+    const previous = currentKind || select.value;
+    select.replaceChildren(
+      ...entries.map((kind) => {
+        const option = document.createElement("option");
+        option.value = kind.kind;
+        option.textContent =
+          kind.kind === preferredKindForConnector(kind)
+            ? kind.label
+            : `${kind.label} · ${kind.connector}`;
+        return option;
+      })
+    );
     if ([...select.options].some((option) => option.value === previous)) {
       select.value = previous;
+    } else if (select.options.length) {
+      select.value = select.options[0].value;
     }
+  };
+
+  const applySourceExample = (example) => {
+    if (!example) return;
+    state.currentKind = example.kind;
+    populateConnectorSelect(example.kind);
+    buildSourceFields(example.kind, example.config || {});
+    const name = $("feed-source-name");
+    if (name) name.value = example.name || "";
+    const labels = $("feed-source-labels");
+    if (labels) labels.value = (example.labels || []).join(", ");
+    const interval = $("feed-source-interval");
+    if (interval) {
+      const seconds =
+        example.interval_seconds ||
+        kindMeta(example.kind)?.default_interval_seconds ||
+        900;
+      interval.value = String(Math.max(1, Math.round(seconds / 60)));
+    }
+    const status = $("feed-source-status");
+    if (status) {
+      status.textContent = `Example selected: ${example.label}`;
+      status.dataset.tone = "good";
+    }
+    $("feed-source-fields")
+      ?.querySelector("input:not([type=hidden]), select, textarea")
+      ?.focus();
   };
 
   const kindMeta = (kind) => (state.meta?.source_kinds || []).find((entry) => entry.kind === kind);
@@ -3108,13 +3170,11 @@
       "feed-source-modal-title",
       duplicate ? `Copy of ${source.name}` : source ? source.name : "Add source"
     );
-    const search = $("feed-source-kind-search");
-    const searchField = $("feed-source-kind-search-field");
-    if (search) search.value = "";
-    if (searchField) searchField.hidden = Boolean(source);
+    const examplesField = $("feed-source-examples-field");
+    if (examplesField) examplesField.hidden = Boolean(source);
     const select = $("feed-source-kind");
     if (select) {
-      populateKindSelect();
+      populateConnectorSelect(source?.kind || "json");
       select.disabled = Boolean(source);
       if (source) {
         if (![...select.options].some((option) => option.value === source.kind)) {
@@ -5536,15 +5596,10 @@
       const interval = $("feed-source-interval");
       const kind = kindMeta(state.currentKind);
       if (interval && kind) interval.value = String(Math.max(1, Math.round(kind.default_interval_seconds / 60)));
-    });
-    $("feed-source-kind-search")?.addEventListener("input", (event) => {
-      const select = $("feed-source-kind");
-      if (!select) return;
-      const previous = select.value;
-      populateKindSelect(event.target.value);
-      if (select.value !== previous) {
-        state.currentKind = select.value;
-        buildSourceFields(state.currentKind);
+      const status = $("feed-source-status");
+      if (status) {
+        status.textContent = "";
+        status.dataset.tone = "";
       }
     });
     $("feed-source-form")?.addEventListener("submit", saveSource);

@@ -252,6 +252,7 @@ struct MetaResponse {
     node_scope: &'static str,
     source_kinds: Vec<catalog::SourceKindMeta>,
     source_presets: Vec<catalog::SourcePresetGroup>,
+    source_examples: Vec<catalog::SourceExample>,
     builtin_channels: Vec<&'static str>,
     features: Features,
 }
@@ -264,6 +265,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
         source_presets: catalog::presets(),
+        source_examples: crate::recipes::examples(),
         builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
             ingestion: true,
@@ -3040,6 +3042,7 @@ async fn mcp_catalog(
     Ok(Json(json!({
         "source_kinds": catalog::source_kinds(),
         "source_presets": catalog::presets(),
+        "source_examples": crate::recipes::examples(),
         "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],

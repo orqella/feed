@@ -56,6 +56,19 @@ pub struct SourcePresetGroup {
     pub presets: Vec<SourcePreset>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceExample {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: &'static str,
+    pub name: &'static str,
+    pub labels: Vec<&'static str>,
+    pub config: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_seconds: Option<u64>,
+}
+
 fn text(key: &'static str, label: &'static str, required: bool) -> SourceField {
     SourceField {
         key,

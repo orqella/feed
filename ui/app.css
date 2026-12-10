@@ -2015,6 +2015,39 @@ body.feed-resizing {
   white-space: nowrap;
 }
 
+.feed-form-label {
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.feed-example-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feed-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.feed-example {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.feed-example:hover,
+.feed-example:focus-visible {
+  border-color: var(--mint);
+  color: var(--ink);
+}
+
 .feed-presets {
   display: flex;
   flex-wrap: wrap;
