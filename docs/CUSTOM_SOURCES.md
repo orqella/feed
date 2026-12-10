@@ -1,14 +1,22 @@
 # Source setup guide
 
-Feed reads public sources through a catalog of source kinds. This guide is for
-adding a source from the app, including when a person or their AI agent has to
-research a new site. It intentionally does not keep a list of recommended
-sources; the source catalog in the app is the authoritative list of kinds,
-fields, defaults, auth requirements, interval floors, and documentation links.
+Feed reads public sources through **connectors** and **recipes**. A connector
+is the engine that speaks a protocol or handles a special API (feeds, JSON,
+AT Protocol, ActivityPub, video, discovery). A recipe is the source definition
+shown in the app: its fields, defaults, request/mapping, labels, and limits.
+The source picker groups recipes by family and searches them, so the catalog
+does not expose every implementation detail as a separate "kind."
+
+This guide is for adding a source, including when a person or their AI agent
+has to research a new site. It intentionally does not keep a list of
+recommended sources; the app catalog is authoritative for recipes, fields,
+defaults, auth requirements, interval floors, and documentation links.
 
 Use this guide with web search or the site's own developer documentation. The
-goal is to find a public, documented read path and express it in a source
-config without adding code.
+goal is to find a public, documented read path and express it as a recipe
+without adding code. Add a connector only when the source needs a protocol,
+auth flow, pagination, or normalization that the existing connectors cannot
+express.
 
 ## Ground rules
 
@@ -30,15 +38,15 @@ config without adding code.
   in database backups and JSON exports, and is not encrypted. Use a dedicated
   key, rotate it if the database is shared, and never put a cookie, password,
   or private token in a source config.
-- **No custom code in configs.** The generic JSON adapter is declarative: it
-  has no scripting, custom HTTP method, custom headers, or secret header
-  support.
+- **No custom code in configs.** The JSON connector is declarative: it has no
+  scripting, custom HTTP method, custom headers, or secret header support.
 
-## Choose a source kind
+## Choose a source recipe
 
-Start at **Sources + → New source**. The form lists the available kinds and
-shows each kind's required fields, optional fields, auth type, and defaults.
-Pick the closest family:
+Start at **Sources + → New source**. The form groups recipes by family and
+searches their labels, descriptions, and connectors. Each recipe shows its
+required fields, optional fields, auth type, and defaults. Pick the closest
+family:
 
 | If the source is... | One source is... | Typical configuration |
 | --- | --- | --- |
@@ -55,9 +63,10 @@ Pick the closest family:
 | Discovery sampling | One set of decks | Deck selection, samples per deck, language |
 | OPML import/export | A subscriptions file | Not an ingestion source |
 
-When automating source creation, read the catalog returned by the backend or
-the source-kind definitions in `backend/src/catalog.rs` for the exact kind
-names and field shapes. Do not guess a kind name or a required field.
+When automating source creation, read the catalog returned by the backend.
+Recipes carry a `family` for grouping and a `connector` for the engine. Do not
+guess a recipe name or a required field. The recipe fields in the add-source
+form are the stable public configuration; connector details are not.
 
 ## Research checklist
 
@@ -75,10 +84,10 @@ documentation or a live request:
 3. **What is the list shape?** Identify the array of items, the stable item ID,
    the title, the canonical item URL, the publication time, the author, and any
    summary, content, tags, media, score, or comment fields.
-4. **How does pagination work?** The generic adapter can follow a next-page URL
+4. **How does pagination work?** The HTTP connector can follow a next-page URL
    for the **Older** backfill action. Scheduled polling reads the first page
    only, so new items cannot be missed. A source that needs cursor headers or
-   POST pagination needs a built-in kind or a new adapter.
+   POST pagination needs a recipe with a connector that supports it.
 5. **What are the limits?** Read the rate-limit and attribution requirements.
    Choose an interval at or above the kind's minimum and adjust it to the
    site's guidance.
@@ -90,8 +99,8 @@ documentation or a live request:
 
 ## Generic JSON API sources
 
-Feed has a declarative `json` source kind for public JSON APIs that do not need
-OAuth or per-user credentials. Use `rss` when the site already publishes
+Feed has a declarative Custom JSON API recipe for public JSON APIs that do not
+need OAuth or per-user credentials. Use `rss` when the site already publishes
 RSS/Atom/JSON Feed; it is more stable than a private JSON shape. Use `json` when
 the site has a documented public JSON endpoint and no feed.
 
@@ -105,17 +114,20 @@ the site has a documented public JSON endpoint and no feed.
     "id": "id",
     "title": "title",
     "url": "url",
+    "url_fallback": "permalink",
     "title_template": "Post #{id}",
     "url_template": "https://example.com/posts/{id}",
     "published": "published_at",
     "author": "user.name",
     "author_url": "user.profile_url",
+    "author_url_template": "https://example.com/~{user.name}",
     "summary": "summary",
     "content": "body",
     "content_format": "auto",
     "tags": "tags",
     "tags_separator": " ",
     "language": "language",
+    "default_language": "en",
     "media": "images",
     "media_url": "file_url",
     "media_preview": "preview_url",
@@ -156,11 +168,17 @@ array.
 | `title` | Plain text; defaults to `(untitled)`. |
 | `title_template` | Optional template such as `Post #{id}`. Takes precedence over `title`. |
 | `url` | Absolute or relative; relative values resolve against the API URL. |
-| `url_template` | Optional URL template such as `https://example.com/posts/{id}`. Takes precedence over `url`. |
+| `url_fallback` | Optional second URL path used when `url` is empty. |
+| `url_template` | Optional URL template such as `https://example.com/posts/{id}`. Takes precedence over `url` and `url_fallback`. |
 | `published` | RFC 3339, RFC 2822, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, Unix seconds, or Unix milliseconds. |
+| `author` | Optional author display name. |
+| `author_url` | Optional profile URL; relative values resolve against the API URL. |
+| `author_url_template` | Optional profile URL template using item fields, such as `https://example.com/~{user.name}`. |
 | `summary` | Treated as HTML and sanitized. |
 | `content` | Sanitized HTML or plain text. `content_format` can be `auto`, `html`, or `text`. |
 | `tags` | Array of strings, or a separated string. `tags_separator` defaults to a comma. |
+| `language` | Optional language path from the item. |
+| `default_language` | Optional language fallback when the item has no language field. |
 | `media` | Array of strings or objects. `media_url`, `media_preview`, `media_alt`, `media_width`, and `media_height` pick fields from each object. `media_url` is the larger reader image; `media_preview` is the list thumbnail. |
 | `content_warning` | A textual warning; a string is used verbatim. |
 | `sensitive_media` | Boolean, or a string field compared with `sensitive_media_values`; marks media as sensitive without adding warning text. |
@@ -172,7 +190,7 @@ array.
 - The URL and every media URL go through the same SSRF-safe client as every
   other source; private/loopback addresses and credentials are rejected.
 - There is no scripting, custom method, or secret header support. This keeps
-  the adapter declarative and prevents configs from becoming code.
+  the connector declarative and prevents configs from becoming code.
 - Responses are capped at 10 MB; item payloads above 64 KB are not retained as
   raw debugging data.
 - A malformed mapping, non-array `items` path, or bad URL is shown as a source
@@ -187,7 +205,7 @@ array.
 
 ## Authenticated endpoints
 
-The built-in source kinds are anonymous-first. Some source families support a
+Built-in connectors are anonymous-first. Some source families support a
 local app connection for authenticated reads; configure those under
 **Sources → Connections**, not in the JSON mapping. The credential is kept in
 the local database and is never written into `module.toml` or the page bundle.
@@ -211,9 +229,9 @@ the database or an export is shared.
 - Do not bypass hotlink protection, signed URLs, or a paywall. Media URLs that
   the sidecar cannot fetch safely are dropped.
 
-## Adding a specialized adapter
+## Adding a connector or recipe
 
-Add a Rust adapter only when the source needs something the generic adapter
+Add a connector only when the source needs something the existing connectors
 cannot express:
 
 - a non-JSON or non-HTTP format;
@@ -222,14 +240,16 @@ cannot express:
 - a POST or GraphQL request; or
 - domain-specific normalization that cannot be expressed as a field mapping.
 
-The generic adapter is the preferred path for ordinary public JSON APIs. A new
-adapter should have a catalog entry, a recorded fixture test, and a note in this
-guide only if its behavior is non-obvious. Do not add a generic "fetch this URL"
-adapter outside the RSS family.
+The HTTP connector is the preferred path for ordinary public JSON APIs. Add a
+recipe for a source definition; add a connector only for a new protocol or a
+normalization step that cannot be expressed declaratively. A new connector
+should have a catalog recipe, a recorded fixture test, and a note in this guide
+only if its behavior is non-obvious. Do not add a generic "fetch this URL"
+connector outside the feed family.
 
 ## Feed config transfers
 
-The JSON mapping described here configures one source adapter. The **Export
+The JSON mapping described here configures one recipe on the HTTP connector. The **Export
 config / Import config** dialogs use a separate `orqella-feed-config` format
 that carries multiple source definitions plus channel rules, membership, and
 folder paths. See the backup and size section of [`DESIGN.md`](DESIGN.md) for

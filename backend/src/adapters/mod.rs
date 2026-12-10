@@ -9,18 +9,16 @@ use crate::{
     auth::AuthManager,
     http_client::{HttpError, HttpResponse, SafeClient},
     model::NormalizedItem,
+    recipes::{Recipe, RecipeBuild},
 };
 
 pub mod anilist;
-pub mod arxiv;
 pub mod bluesky;
 pub mod civitai;
-pub mod github;
 pub mod hackernews;
 pub mod huggingface;
 pub mod json_api;
 pub mod lemmy;
-pub mod lobsters;
 pub mod mastodon;
 pub mod piefed;
 pub mod rss;
@@ -126,6 +124,7 @@ pub struct FetchResult {
 
 #[async_trait]
 pub trait Adapter: Send + Sync {
+    #[allow(dead_code)]
     fn kind(&self) -> &'static str;
     fn validate(&self, config: &Value) -> Result<ValidatedConfig, AdapterError>;
     async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError>;
@@ -143,35 +142,164 @@ pub trait Adapter: Send + Sync {
     }
 }
 
+pub struct RecipeAdapter {
+    recipe: Recipe,
+    connector: Arc<dyn Adapter>,
+}
+
+impl RecipeAdapter {
+    fn build(&self, config: &Value) -> Result<RecipeBuild, AdapterError> {
+        let build = self
+            .recipe
+            .build
+            .ok_or_else(|| AdapterError::InvalidConfig("recipe has no builder".to_string()))?;
+        build(config)
+    }
+}
+
+#[async_trait]
+impl Adapter for RecipeAdapter {
+    fn kind(&self) -> &'static str {
+        self.recipe.meta.kind
+    }
+
+    fn validate(&self, config: &Value) -> Result<ValidatedConfig, AdapterError> {
+        if self.recipe.build.is_none() {
+            return self.connector.validate(config);
+        }
+        let built = self.build(config)?;
+        self.connector.validate(&built.config)?;
+        Ok(ValidatedConfig {
+            config: config.clone(),
+            host: built.host,
+            name: built.name,
+            labels: built.labels,
+        })
+    }
+
+    async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError> {
+        if self.recipe.build.is_none() {
+            return self.connector.fetch(ctx).await;
+        }
+        let built = self.build(ctx.config)?;
+        let connector_ctx = FetchContext {
+            client: ctx.client,
+            auth: ctx.auth,
+            config: &built.config,
+            cursor: ctx.cursor,
+            backfill: ctx.backfill,
+            oldest_external_id: ctx.oldest_external_id,
+            mode: ctx.mode,
+            etag: ctx.etag,
+            last_modified: ctx.last_modified,
+            max_items: ctx.max_items,
+        };
+        let mut result = self.connector.fetch(&connector_ctx).await?;
+        for tag in built.static_tags {
+            for item in &mut result.items {
+                if !item.tags.iter().any(|existing| existing == &tag) {
+                    item.tags.push(tag.clone());
+                }
+            }
+        }
+        if let Some(postprocess) = built.postprocess {
+            postprocess(&mut result);
+        }
+        Ok(result)
+    }
+
+    fn default_interval_seconds(&self) -> u64 {
+        self.recipe.meta.default_interval_seconds
+    }
+
+    fn min_interval_seconds(&self) -> u64 {
+        self.recipe.meta.min_interval_seconds
+    }
+
+    fn credential_provider(&self) -> Option<&'static str> {
+        self.connector.credential_provider()
+    }
+
+    fn supports_backfill(&self) -> bool {
+        self.recipe.meta.supports_backfill
+    }
+}
+
 pub struct AdapterRegistry {
     adapters: HashMap<&'static str, Arc<dyn Adapter>>,
 }
 
 impl AdapterRegistry {
     pub fn built_in() -> Self {
-        let adapters: Vec<Arc<dyn Adapter>> = vec![
-            Arc::new(hackernews::HackerNewsAdapter),
-            Arc::new(lobsters::LobstersAdapter),
-            Arc::new(rss::RssAdapter),
-            Arc::new(json_api::JsonApiAdapter),
-            Arc::new(civitai::CivitaiAdapter),
-            Arc::new(bluesky::BlueskyAdapter),
-            Arc::new(mastodon::MastodonAdapter),
-            Arc::new(lemmy::LemmyAdapter),
-            Arc::new(piefed::PieFedAdapter),
-            Arc::new(arxiv::ArxivAdapter),
-            Arc::new(huggingface::HuggingFaceAdapter),
-            Arc::new(steam::SteamAdapter),
-            Arc::new(twitch::TwitchAdapter),
-            Arc::new(youtube::YouTubeAdapter),
-            Arc::new(github::GitHubAdapter),
-            Arc::new(wander::WanderAdapter),
-            Arc::new(anilist::AniListAdapter),
-        ];
+        let connectors: HashMap<&'static str, Arc<dyn Adapter>> = [
+            ("feed", Arc::new(rss::RssAdapter) as Arc<dyn Adapter>),
+            (
+                "http",
+                Arc::new(json_api::JsonApiAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "hackernews",
+                Arc::new(hackernews::HackerNewsAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "atproto",
+                Arc::new(bluesky::BlueskyAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "mastodon",
+                Arc::new(mastodon::MastodonAdapter) as Arc<dyn Adapter>,
+            ),
+            ("lemmy", Arc::new(lemmy::LemmyAdapter) as Arc<dyn Adapter>),
+            (
+                "piefed",
+                Arc::new(piefed::PieFedAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "civitai",
+                Arc::new(civitai::CivitaiAdapter) as Arc<dyn Adapter>,
+            ),
+            ("steam", Arc::new(steam::SteamAdapter) as Arc<dyn Adapter>),
+            (
+                "huggingface",
+                Arc::new(huggingface::HuggingFaceAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "twitch",
+                Arc::new(twitch::TwitchAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "youtube",
+                Arc::new(youtube::YouTubeAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "anilist",
+                Arc::new(anilist::AniListAdapter) as Arc<dyn Adapter>,
+            ),
+            (
+                "wander",
+                Arc::new(wander::WanderAdapter) as Arc<dyn Adapter>,
+            ),
+        ]
+        .into_iter()
+        .collect();
         Self {
-            adapters: adapters
+            adapters: crate::recipes::recipes()
                 .into_iter()
-                .map(|adapter| (adapter.kind(), adapter))
+                .map(|recipe| {
+                    let connector = connectors
+                        .get(recipe.meta.connector)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "recipe `{}` references missing connector `{}`",
+                                recipe.meta.kind, recipe.meta.connector
+                            )
+                        });
+                    (
+                        recipe.meta.kind,
+                        Arc::new(RecipeAdapter { recipe, connector }) as Arc<dyn Adapter>,
+                    )
+                })
                 .collect(),
         }
     }
@@ -321,6 +449,18 @@ pub fn checking_url(url: &str) -> Result<(), AdapterError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_covers_every_catalog_recipe() {
+        let registry = AdapterRegistry::built_in();
+        for kind in crate::catalog::source_kinds() {
+            assert!(
+                registry.get(kind.kind).is_some(),
+                "{} is missing from the adapter registry",
+                kind.kind
+            );
+        }
+    }
 
     #[test]
     fn normalizes_instances_and_rejects_paths() {

@@ -23,16 +23,19 @@ struct Mapping {
     title: Option<String>,
     title_template: Option<String>,
     url: Option<String>,
+    url_fallback: Option<String>,
     url_template: Option<String>,
     published: Option<String>,
     author: Option<String>,
     author_url: Option<String>,
+    author_url_template: Option<String>,
     summary: Option<String>,
     content: Option<String>,
     content_format: Option<String>,
     tags: Option<String>,
     tags_separator: Option<String>,
     language: Option<String>,
+    default_language: Option<String>,
     media: Option<String>,
     media_url: Option<String>,
     media_preview: Option<String>,
@@ -55,16 +58,19 @@ impl Default for Mapping {
             title: Some("title".to_string()),
             title_template: None,
             url: Some("url".to_string()),
+            url_fallback: None,
             url_template: None,
             published: Some("published_at".to_string()),
             author: Some("author".to_string()),
             author_url: Some("author_url".to_string()),
+            author_url_template: None,
             summary: Some("summary".to_string()),
             content: Some("content".to_string()),
             content_format: None,
             tags: Some("tags".to_string()),
             tags_separator: None,
             language: Some("language".to_string()),
+            default_language: None,
             media: Some("media".to_string()),
             media_url: Some("url".to_string()),
             media_preview: None,
@@ -116,10 +122,12 @@ impl Mapping {
             ("title", &mapping.title),
             ("title_template", &mapping.title_template),
             ("url", &mapping.url),
+            ("url_fallback", &mapping.url_fallback),
             ("url_template", &mapping.url_template),
             ("published", &mapping.published),
             ("author", &mapping.author),
             ("author_url", &mapping.author_url),
+            ("author_url_template", &mapping.author_url_template),
             ("summary", &mapping.summary),
             ("content", &mapping.content),
             ("tags", &mapping.tags),
@@ -296,6 +304,13 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
                 .and_then(|path| path_value(item, path))
                 .and_then(value_string)
         })
+        .or_else(|| {
+            mapping
+                .url_fallback
+                .as_deref()
+                .and_then(|path| path_value(item, path))
+                .and_then(value_string)
+        })
         .and_then(|raw| absolute_url(&raw, base_url));
     let id = mapping
         .id
@@ -326,10 +341,16 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .and_then(|path| path_value(item, path))
         .and_then(value_string);
     let author_url = mapping
-        .author_url
+        .author_url_template
         .as_deref()
-        .and_then(|path| path_value(item, path))
-        .and_then(value_string)
+        .and_then(|template| expand_template(template, item))
+        .or_else(|| {
+            mapping
+                .author_url
+                .as_deref()
+                .and_then(|path| path_value(item, path))
+                .and_then(value_string)
+        })
         .and_then(|raw| absolute_url(&raw, base_url));
     let summary = mapping
         .summary
@@ -359,7 +380,8 @@ fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Normalize
         .language
         .as_deref()
         .and_then(|path| path_value(item, path))
-        .and_then(value_string);
+        .and_then(value_string)
+        .or_else(|| mapping.default_language.clone());
     let media = mapping
         .media
         .as_deref()
@@ -764,6 +786,34 @@ mod tests {
         assert_eq!(mapping.items.as_deref(), Some("data"));
         assert_eq!(mapping.title.as_deref(), Some("name"));
         assert_eq!(mapping.id.as_deref(), Some("id"));
+    }
+
+    #[test]
+    fn maps_url_fallbacks_author_templates_and_default_language() {
+        let item = serde_json::json!({
+            "id": "abc",
+            "title": "Text post",
+            "url": "",
+            "short_id_url": "https://example.com/s/abc",
+            "submitter_user": "alice"
+        });
+        let mapping = Mapping {
+            url: Some("url".to_string()),
+            url_fallback: Some("short_id_url".to_string()),
+            author: Some("submitter_user".to_string()),
+            author_url_template: Some("https://example.com/~{submitter_user}".to_string()),
+            author_url: None,
+            default_language: Some("en".to_string()),
+            language: None,
+            ..Mapping::default()
+        };
+        let mapped = map_item(&item, &mapping, "https://example.com").unwrap();
+        assert_eq!(mapped.url.as_deref(), Some("https://example.com/s/abc"));
+        assert_eq!(
+            mapped.author_url.as_deref(),
+            Some("https://example.com/~alice")
+        );
+        assert_eq!(mapped.language.as_deref(), Some("en"));
     }
 
     #[test]

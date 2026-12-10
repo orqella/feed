@@ -29,9 +29,10 @@ person, and never asks for an account or sends behavioral data anywhere.
   items from indie blogs, Wikipedia, Hacker News, and Wiby's old-web index.
   The sites are not added to the rail as sources, and each deck can drive a
   channel view.
-- **Adds sources without a rebuild.** A declarative JSON source maps any
-  documented public endpoint into Feed's item model. An RSS feed remains the
-  universal fallback.
+- **Adds sources without a rebuild.** Sources are recipes over a small set of
+  connectors. The add-source picker groups recipes by family and searches
+  them; the generic Custom JSON API recipe maps documented JSON endpoints into
+  Feed's item model. An RSS feed remains the universal fallback.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
@@ -48,8 +49,8 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps loading.** **Load more** pages through local items first. When the
   local cursor is exhausted it fetches another page from the sources behind the
   current channel, appends the new items below the previous bottom, and
-  reveals them without jumping back to the top. Backfill-capable kinds fetch
-  older pages; other kinds refresh their current window. The button appears
+  reveals them without jumping back to the top. Backfill-capable recipes fetch
+  older pages; other recipes refresh their current window. The button appears
   when the list is near its bottom.
 - **Separates views from organization.** Channels combine source membership
   with labels, source folders and their subfolders, tags, keywords, authors,
@@ -99,7 +100,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Discovery samplers | Random draws from indie blog feeds, encyclopedia summaries, link lists, and an old-web index |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
-The built-in adapters are anonymous-first. A source can be tested before it is
+The built-in connectors are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, placed in a nested
 folder, moved between folders, duplicated into a new prefilled source, or
 refreshed individually from its context menu. The same menu can pause or resume
@@ -208,7 +209,7 @@ Feed contributes six tools to Orqella's MCP gateway, so a coding agent can set
 up feeds and channels without driving the UI:
 
 - `module.feed.state` — sources, channels, and folders without source secrets.
-- `module.feed.catalog` — adapter kinds, config fields, presets, and channel
+- `module.feed.catalog` — source recipes, connectors, config fields, presets, and channel
   filter shape.
 - `module.feed.create_source` — create a source from a kind and config.
 - `module.feed.create_channel` — create a saved channel view.

@@ -2,8 +2,16 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
-## 0.29.1
+## 0.30.0
 
+- Introduce **connectors and recipes**. A source is now a recipe over a
+  connector, and the add-source picker groups recipes by family and searches
+  them instead of presenting a flat kind list.
+- Move GitHub, arXiv, and Lobsters onto the generic feed and HTTP/JSON
+  connectors. Their source fields are unchanged, so existing sources, reading
+  state, and retention settings continue to work without a database migration.
+- Extend JSON recipes with URL fallbacks, author URL templates, and default
+  languages.
 - Space now toggles the reader. Enter and `o` open the original page.
 - Replace the rail-footer **Sources** button with a compact gear button for
   module configuration.

@@ -13,6 +13,7 @@ mod normalize;
 mod opml;
 mod rank;
 mod readability;
+mod recipes;
 mod repo;
 mod semantic;
 

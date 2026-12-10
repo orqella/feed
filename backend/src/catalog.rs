@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceKindMeta {
     pub kind: &'static str,
+    pub family: &'static str,
+    pub connector: &'static str,
     pub label: &'static str,
     pub description: &'static str,
     pub auth: &'static str,
@@ -181,6 +183,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
     vec![
         SourceKindMeta {
             kind: "hackernews",
+            family: "News",
+            connector: "hackernews",
             label: "Hacker News",
             description: "HN front page, new/best/Ask/Show/Jobs, or a search query.",
             auth: "none",
@@ -212,6 +216,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "lobsters",
+            family: "News",
+            connector: "http",
             label: "Lobsters",
             description: "Hottest, newest, or a tagged Lobsters feed.",
             auth: "none",
@@ -233,6 +239,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "rss",
+            family: "Feeds",
+            connector: "feed",
             label: "RSS / Atom / JSON Feed",
             description: "Any public feed URL. The universal fallback.",
             auth: "none",
@@ -249,6 +257,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "json",
+            family: "Web APIs",
+            connector: "http",
             label: "Custom JSON API",
             description: "Any public JSON endpoint with a configurable field mapping.",
             auth: "none",
@@ -272,6 +282,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "bluesky",
+            family: "Social",
+            connector: "atproto",
             label: "Bluesky",
             description: "A public custom feed or one author's feed.",
             auth: "none",
@@ -310,6 +322,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "mastodon",
+            family: "Social",
+            connector: "mastodon",
             label: "Mastodon",
             description: "A hashtag, public timeline, trending statuses, or one author on a Mastodon instance.",
             auth: "none",
@@ -342,6 +356,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "lemmy",
+            family: "Social",
+            connector: "lemmy",
             label: "Lemmy",
             description: "One community on a Lemmy instance.",
             auth: "none",
@@ -371,6 +387,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "piefed",
+            family: "Social",
+            connector: "piefed",
             label: "PieFed",
             description: "One community or topic on a PieFed instance.",
             auth: "none",
@@ -408,6 +426,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "civitai",
+            family: "Media",
+            connector: "civitai",
             label: "Model gallery",
             description: "Trending models from a public model gallery, with an optional mirror.",
             auth: "none",
@@ -457,6 +477,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "steam",
+            family: "Games",
+            connector: "steam",
             label: "Steam News",
             description: "News and announcements for one Steam app.",
             auth: "none",
@@ -488,6 +510,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "arxiv",
+            family: "Research",
+            connector: "feed",
             label: "arXiv",
             description: "A category or search query from the arXiv API.",
             auth: "none",
@@ -507,6 +531,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "huggingface",
+            family: "Research",
+            connector: "huggingface",
             label: "Hugging Face",
             description: "Trending models, datasets, spaces, or daily papers.",
             auth: "none",
@@ -534,6 +560,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "twitch",
+            family: "Video",
+            connector: "twitch",
             label: "Twitch channel",
             description: "Live streams and VODs from one Twitch channel. Requires a local Twitch app connection.",
             auth: "app",
@@ -560,6 +588,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "youtube",
+            family: "Video",
+            connector: "youtube",
             label: "YouTube channel",
             description: "A YouTube channel. The public feed exposes 15 videos; a YouTube connection unlocks upload history.",
             auth: "none",
@@ -579,6 +609,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "github",
+            family: "Code",
+            connector: "feed",
             label: "GitHub",
             description: "Releases, tags, or commits from a public repository.",
             auth: "none",
@@ -605,6 +637,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "anilist",
+            family: "Anime",
+            connector: "anilist",
             label: "AniList",
             description: "New anime entries from AniList, with backfill through older additions.",
             auth: "none",
@@ -643,6 +677,8 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
         },
         SourceKindMeta {
             kind: "wander",
+            family: "Discovery",
+            connector: "wander",
             label: "Wander",
             description: "Random discovery items from indie blogs, Wikipedia, Hacker News, and the old web.",
             auth: "none",
@@ -872,6 +908,8 @@ mod tests {
             assert!(seen.insert(kind.kind), "duplicate kind {}", kind.kind);
             assert!(kind.available, "{} is still marked unavailable", kind.kind);
             assert!(!kind.fields.is_empty(), "{} has no fields", kind.kind);
+            assert!(!kind.family.is_empty(), "{} has no family", kind.kind);
+            assert!(!kind.connector.is_empty(), "{} has no connector", kind.kind);
         }
         assert!(seen.contains("bluesky"));
         assert!(seen.contains("github"));

@@ -2606,18 +2606,43 @@
     }
   };
 
-  const populateKindSelect = () => {
+  const populateKindSelect = (query = "") => {
     const select = $("feed-source-kind");
     if (!select || !state.meta) return;
-    const kinds = (state.meta.source_kinds || []).filter((kind) => kind.available);
-    select.replaceChildren(
-      ...kinds.map((kind) => {
-        const option = document.createElement("option");
-        option.value = kind.kind;
-        option.textContent = kind.label;
-        return option;
-      })
-    );
+    const needle = query.trim().toLowerCase();
+    const kinds = (state.meta.source_kinds || [])
+      .filter((kind) => kind.available)
+      .filter(
+        (kind) =>
+          !needle ||
+          [kind.label, kind.description, kind.family, kind.connector]
+            .filter(Boolean)
+            .some((value) => value.toLowerCase().includes(needle))
+      );
+    const groups = new Map();
+    for (const kind of kinds) {
+      const family = kind.family || "Other";
+      if (!groups.has(family)) groups.set(family, []);
+      groups.get(family).push(kind);
+    }
+    const previous = select.value;
+    const nodes = [...groups.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([family, entries]) => {
+        const group = document.createElement("optgroup");
+        group.label = family;
+        for (const kind of entries) {
+          const option = document.createElement("option");
+          option.value = kind.kind;
+          option.textContent = kind.label;
+          group.append(option);
+        }
+        return group;
+      });
+    select.replaceChildren(...nodes);
+    if ([...select.options].some((option) => option.value === previous)) {
+      select.value = previous;
+    }
   };
 
   const kindMeta = (kind) => (state.meta?.source_kinds || []).find((entry) => entry.kind === kind);
@@ -3083,6 +3108,10 @@
       "feed-source-modal-title",
       duplicate ? `Copy of ${source.name}` : source ? source.name : "Add source"
     );
+    const search = $("feed-source-kind-search");
+    const searchField = $("feed-source-kind-search-field");
+    if (search) search.value = "";
+    if (searchField) searchField.hidden = Boolean(source);
     const select = $("feed-source-kind");
     if (select) {
       populateKindSelect();
@@ -5507,6 +5536,16 @@
       const interval = $("feed-source-interval");
       const kind = kindMeta(state.currentKind);
       if (interval && kind) interval.value = String(Math.max(1, Math.round(kind.default_interval_seconds / 60)));
+    });
+    $("feed-source-kind-search")?.addEventListener("input", (event) => {
+      const select = $("feed-source-kind");
+      if (!select) return;
+      const previous = select.value;
+      populateKindSelect(event.target.value);
+      if (select.value !== previous) {
+        state.currentKind = select.value;
+        buildSourceFields(state.currentKind);
+      }
     });
     $("feed-source-form")?.addEventListener("submit", saveSource);
     $("feed-source-test")?.addEventListener("click", testSource);
