@@ -2,9 +2,9 @@
 
 This is the adapter research for Feed. It records what each free service
 actually exposes, what authentication it needs, what the rate limits are, and
-what will break. Endpoints marked **verified** were checked live on
-2026-12-07. Every ingestion kind in the summary is implemented as of v0.17.0;
-later sections keep the research notes and any deliberate follow-ups.
+what will break. Endpoints marked **verified** were checked live. All summary
+kinds are implemented as of v0.24.0; later sections keep the research notes and
+any deliberate follow-ups.
 
 ## Ground rules
 
@@ -46,6 +46,7 @@ later sections keep the research notes and any deliberate follow-ups.
 | `huggingface` | Models/datasets/spaces/papers | `huggingface.co/api/...` | none | 60 min | 3 |
 | `youtube` | One channel | `youtube.com/feeds/videos.xml` | none | 60 min | 3 |
 | `github` | One repo + feed type | `github.com/{owner}/{repo}/releases.atom` | none | 60 min | 3 |
+| `wander` | Random discovery sampler | indieblog.page, Wikipedia, Hacker News, Wiby | none | 6 h | 3 |
 | `opml` | Import/export (not ingestion) | OPML file | n/a | n/a | 1 |
 
 `*` Mastodon instances may disable anonymous public/hashtag previews. On
@@ -684,6 +685,50 @@ REST API is https://docs.github.com/en/rest.
 
 **Verified 2026-12-07:** `rust-lang/rust/releases.atom` returned a valid Atom
 feed.
+
+## 13.1 Wander decks
+
+Wander is a sampler, not a subscription per site. One `wander` source selects
+one or more decks and draws `samples` items from each on every refresh.
+
+### Endpoints
+
+- **blogs**: `https://indieblog.page/dailyfeed?num=N` — RSS of N random posts
+  from the indieblog.page collection of personal blogs. The feed is regenerated
+  daily; `weeklyfeed` is available for a slower cadence.
+- **curiosities**: `https://{language}.wikipedia.org/api/rest_v1/page/random/summary`
+  — one random Wikipedia article summary per request.
+- **tech**: `https://hacker-news.firebaseio.com/v0/topstories.json` followed by
+  `item/{id}.json` — a shuffled top-list sample with score and comment counts.
+- **oldweb**: `https://wiby.me/json/?q={query}` — Wiby's public JSON search.
+  The adapter rotates a local list of old-web queries and picks a random result.
+
+### Mapping
+
+- Blogs: the RSS mapping, retagged with `wander`, `wander-blogs`, and
+  `indieblog`.
+- Curiosities: article title, summary, canonical Wikipedia URL, thumbnail or
+  original image, language, and `wikipedia`.
+- Tech: HN story title, URL, author, time, score, comments, and `hn`.
+- Old web: Wiby title, URL, snippet, and `wiby`.
+
+Every item carries `wander` and `wander-<deck>` tags, so a channel can provide
+per-deck views without separate sources. Deck errors are warnings when other
+decks succeed; the source only fails if every selected deck fails.
+
+### Caveats
+
+- Random sampling is intentionally repeatable only within a refresh. Canonical
+  URL dedupe prevents the same item from being stored twice.
+- The blogs feed is daily, so a more frequent interval mostly rechecks the same
+  random posts. Six hours is the default.
+- Wikipedia language codes are validated; `en` is the default.
+- Wiby search results can point at very old or plain-HTTP sites. The reader
+  still applies the normal safe HTTP client and on-demand readability pass.
+- No arbitrary HTML crawling. These are documented RSS/JSON endpoints.
+
+**Verified 2026-12-09:** indieblog.page daily feed, Wikipedia random summary,
+Hacker News Firebase items, and Wiby JSON search all returned valid responses.
 
 ## 14. OPML (import/export)
 

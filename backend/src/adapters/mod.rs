@@ -25,6 +25,7 @@ pub mod piefed;
 pub mod rss;
 pub mod steam;
 pub mod twitch;
+pub mod wander;
 pub mod youtube;
 
 #[derive(Debug, thiserror::Error)]
@@ -163,6 +164,7 @@ impl AdapterRegistry {
             Arc::new(twitch::TwitchAdapter),
             Arc::new(youtube::YouTubeAdapter),
             Arc::new(github::GitHubAdapter),
+            Arc::new(wander::WanderAdapter),
         ];
         Self {
             adapters: adapters

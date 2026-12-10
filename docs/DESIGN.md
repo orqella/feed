@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.23.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.24.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -188,7 +188,42 @@ position; the visibility toggle reveals it marked `hidden`. Because a channel
 is a saved view rather than an item container, hiding one does not remove
 items from All or other channels.
 
-### 3.4 First run
+### 3.4 Wander decks
+
+**Wander** is a source kind for drawing random items from pools that are not
+represented as individual sources. One `wander` source has a `decks` array, a
+`samples` count per deck, and an optional Wikipedia language. Supported decks:
+
+- **blogs** — `indieblog.page/dailyfeed?num=N`, a daily random selection from
+  thousands of personal blogs.
+- **curiosities** — N random Wikipedia article summaries for the configured
+  language.
+- **tech** — random stories from the Hacker News top list, with score and
+  comment counts.
+- **oldweb** — random results from Wiby's public JSON search using a local
+  list of old-web queries such as `typewriters`, `fossils`, or `lighthouses`.
+
+Every item is tagged `wander`, `wander-<deck>`, and the provider. The source
+keeps its own item provenance in `raw_json`. A deck failure becomes a warning
+and does not discard items from the other decks; the source only fails when
+every selected deck fails. Deduplication uses the usual external id and
+canonical URL rules.
+
+A Wander channel can filter on `wander` and define item-tag views such as
+Blogs (`wander-blogs`), Curiosities (`wander-curiosities`), Tech
+(`wander-tech`), and Old web (`wander-oldweb`). The source rail stays small:
+the sampled sites are not subscriptions. Wander uses documented JSON and RSS
+endpoints rather than arbitrary HTML crawling.
+
+```json
+{
+  "decks": ["blogs", "curiosities", "tech", "oldweb"],
+  "samples": 2,
+  "language": "en"
+}
+```
+
+### 3.5 First run
 
 The page starts with no sources and a short explanation. The user can add a
 source, import OPML, or choose a preset in the add-source form (arXiv

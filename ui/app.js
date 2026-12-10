@@ -2485,7 +2485,7 @@
     container.replaceChildren();
     if (!meta) return;
     for (const field of meta.fields || []) {
-      const label = document.createElement("label");
+      const label = document.createElement(field.type === "checks" ? "div" : "label");
       label.className = "field";
       const title = document.createElement("span");
       title.textContent = field.label;
@@ -2523,6 +2523,32 @@
           input.append(node);
         }
         input.value = String(value ?? field.default ?? field.options?.[0]?.value ?? "");
+      } else if (field.type === "checks") {
+        input = document.createElement("div");
+        input.className = "feed-check-list";
+        const selected = new Set(
+          Array.isArray(value)
+            ? value.map(String)
+            : String(value ?? "")
+                .split(",")
+                .map((entry) => entry.trim())
+                .filter(Boolean)
+        );
+        if (!value && Array.isArray(field.default)) {
+          field.default.forEach((entry) => selected.add(String(entry)));
+        }
+        for (const option of field.options || []) {
+          const item = document.createElement("label");
+          const box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = option.value;
+          box.checked = selected.has(option.value);
+          box.dataset.feedCheckValue = "true";
+          const text = document.createElement("span");
+          text.textContent = option.label || option.value;
+          item.append(box, text);
+          input.append(item);
+        }
       } else if (field.type === "boolean") {
         input = document.createElement("input");
         input.type = "checkbox";
@@ -2549,8 +2575,8 @@
       input.dataset.feedField = field.key;
       input.dataset.feedType = field.type;
       input.dataset.feedLabel = field.label;
-      if (field.required) input.required = true;
-      if (field.placeholder) input.placeholder = field.placeholder;
+      if (field.required && field.type !== "checks") input.required = true;
+      if (field.placeholder && field.type !== "checks") input.placeholder = field.placeholder;
       label.append(input);
       if (field.help) {
         const help = document.createElement("small");
@@ -2571,7 +2597,11 @@
     document.querySelectorAll("[data-feed-field]").forEach((input) => {
       const key = input.dataset.feedField;
       const type = input.dataset.feedType;
-      if (type === "boolean") {
+      if (type === "checks") {
+        config[key] = [
+          ...input.querySelectorAll("[data-feed-check-value]:checked"),
+        ].map((box) => box.value);
+      } else if (type === "boolean") {
         config[key] = Boolean(input.checked);
       } else if (type === "number") {
         if (input.value !== "") config[key] = Number(input.value);

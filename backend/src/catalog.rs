@@ -127,6 +127,27 @@ fn select(
     }
 }
 
+fn checks(
+    key: &'static str,
+    label: &'static str,
+    options: &[(&'static str, &'static str)],
+    defaults: &[&'static str],
+) -> SourceField {
+    SourceField {
+        key,
+        label,
+        field_type: "checks",
+        required: false,
+        default: Some(json!(defaults)),
+        options: options
+            .iter()
+            .map(|(value, label)| FieldOption { value, label })
+            .collect(),
+        placeholder: None,
+        help: None,
+    }
+}
+
 fn with_placeholder(mut field: SourceField, placeholder: &'static str) -> SourceField {
     field.placeholder = Some(placeholder);
     field
@@ -585,6 +606,42 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
                 with_placeholder(text("branch", "Branch", false), "main"),
             ],
         },
+        SourceKindMeta {
+            kind: "wander",
+            label: "Wander",
+            description: "Random discovery items from indie blogs, Wikipedia, Hacker News, and the old web.",
+            auth: "none",
+            available: true,
+            supports_backfill: false,
+            phase: 3,
+            default_interval_seconds: 6 * 60 * 60,
+            min_interval_seconds: 30 * 60,
+            docs: "https://indieblog.page/rss",
+            fields: vec![
+                with_help(
+                    checks(
+                        "decks",
+                        "Decks",
+                        &[
+                            ("blogs", "Indie blogs"),
+                            ("curiosities", "Curiosities"),
+                            ("tech", "Tech"),
+                            ("oldweb", "Old web"),
+                        ],
+                        &["blogs", "curiosities", "tech"],
+                    ),
+                    "Each selected deck contributes its own random samples. Old web uses Wiby's public JSON search.",
+                ),
+                with_help(
+                    number("samples", "Samples per deck", 2),
+                    "How many random items to draw from each selected deck on every refresh (1–10).",
+                ),
+                with_help(
+                    with_placeholder(text("language", "Wikipedia language", false), "en"),
+                    "Used by the Curiosities deck. Defaults to en.",
+                ),
+            ],
+        },
     ]
 }
 
@@ -703,6 +760,51 @@ pub fn presets() -> Vec<SourcePresetGroup> {
                     name: "GitHub · oven-sh/bun",
                     config: json!({ "repo": "oven-sh/bun", "feed": "releases" }),
                     interval_seconds: Some(3_600),
+                },
+            ],
+        },
+        SourcePresetGroup {
+            kind: "wander",
+            presets: vec![
+                SourcePreset {
+                    label: "Mixed wander",
+                    name: "Wander",
+                    config: json!({
+                        "decks": ["blogs", "curiosities", "tech", "oldweb"],
+                        "samples": 2,
+                        "language": "en"
+                    }),
+                    interval_seconds: Some(6 * 60 * 60),
+                },
+                SourcePreset {
+                    label: "Indie web",
+                    name: "Wander · Indie web",
+                    config: json!({
+                        "decks": ["blogs", "oldweb"],
+                        "samples": 3,
+                        "language": "en"
+                    }),
+                    interval_seconds: Some(6 * 60 * 60),
+                },
+                SourcePreset {
+                    label: "Curiosities",
+                    name: "Wander · Curiosities",
+                    config: json!({
+                        "decks": ["curiosities"],
+                        "samples": 4,
+                        "language": "en"
+                    }),
+                    interval_seconds: Some(6 * 60 * 60),
+                },
+                SourcePreset {
+                    label: "Tech",
+                    name: "Wander · Tech",
+                    config: json!({
+                        "decks": ["tech"],
+                        "samples": 4,
+                        "language": "en"
+                    }),
+                    interval_seconds: Some(6 * 60 * 60),
                 },
             ],
         },

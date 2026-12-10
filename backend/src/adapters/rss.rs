@@ -92,7 +92,7 @@ impl Adapter for RssAdapter {
     }
 }
 
-fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
+pub(crate) fn map_entry(entry: Entry, feed_url: &str) -> Option<NormalizedItem> {
     let id = entry.id.trim().to_string();
     let title = entry
         .title

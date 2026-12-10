@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "feed-server"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -783,6 +783,7 @@ dependencies = [
  "http-body-util",
  "model2vec-rs",
  "pulldown-cmark",
+ "rand 0.9.5",
  "reqwest",
  "roxmltree",
  "serde",

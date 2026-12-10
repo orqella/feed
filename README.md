@@ -25,6 +25,10 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Reads public protocols.** RSS, Atom, JSON Feed, public JSON APIs,
   federated timelines and communities, research catalogs, release feeds,
   channel feeds, and public gallery or listing APIs.
+- **Wanders outside subscriptions.** The **Wander** source samples random
+  items from indie blogs, Wikipedia, Hacker News, and Wiby's old-web index.
+  The sites are not added to the rail as sources, and each deck can drive a
+  channel view.
 - **Adds sources without a rebuild.** A declarative JSON source maps any
   documented public endpoint into Feed's item model. An RSS feed remains the
   universal fallback.
@@ -78,6 +82,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Releases and changelogs | Public Atom release, tag, and commit feeds |
 | Channel and video feeds | Public channel/creator feeds; Twitch live and VODs with a local app connection |
 | Game and app news | Public app-news endpoints |
+| Discovery samplers | Random draws from indie blog feeds, Wikipedia, Hacker News, and Wiby's old-web index |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
 The built-in adapters are anonymous-first. A source can be tested before it is

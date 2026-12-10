@@ -2,6 +2,18 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.24.0
+
+- Add the **Wander** source kind. One source samples random items from
+  selected decks: indie blogs, Wikipedia curiosities, Hacker News, and Wiby's
+  old-web search. Each deck contributes `samples` draws per refresh.
+- Tag every Wander item with `wander` and `wander-<deck>` so channels can
+  define per-deck views without adding the sampled sites as sources.
+- Add multi-checkbox source fields for deck selection, plus Wander presets for
+  mixed, indie web, curiosities, and tech sampling.
+- Keep deck failures isolated: a broken deck becomes a warning while the other
+  selected decks still populate the source.
+
 ## 0.23.1
 
 - Move **Saved** out of the scrollable channel list and place it directly above
