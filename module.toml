@@ -30,28 +30,28 @@ sandbox = false
 
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.27.1/feed-server-linux-x86_64"
-sha256 = "66b960217d226c82441a2b816aba23b9710d8a6bff02ebfff9be1ec1cbc647bc"
+url = "https://github.com/orqella/feed/releases/download/v0.28.0/feed-server-linux-x86_64"
+sha256 = "730ddfa37e09d5430b4813b7d87d34919083021a8be547ae0eddef495eb2ba47"
 
 [[backend.artifacts]]
 platform = "linux-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.27.1/feed-server-linux-aarch64"
-sha256 = "425066f867370c129e748b0df5d30668d6bfddc04d0030660305b57ea68ca734"
+url = "https://github.com/orqella/feed/releases/download/v0.28.0/feed-server-linux-aarch64"
+sha256 = "19dfe7803136cfbdd304865102e2ccc0dc4d9ca28f0d91106ee2850ecd8f793d"
 
 [[backend.artifacts]]
 platform = "macos-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.27.1/feed-server-macos-x86_64"
-sha256 = "5c59fbe17c7a006ecca0ea651cab32b84d54599616e208b61eb03c9a328c9c2e"
+url = "https://github.com/orqella/feed/releases/download/v0.28.0/feed-server-macos-x86_64"
+sha256 = "55f188211f9767469c3759565158393ad3e9702720166d584c5d4af3dc97694f"
 
 [[backend.artifacts]]
 platform = "macos-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.27.1/feed-server-macos-aarch64"
-sha256 = "280dc4f0c2a86113d79ae3ea3bf70d7300f6769e5dec61e4ab6c5dff3b5b9f8a"
+url = "https://github.com/orqella/feed/releases/download/v0.28.0/feed-server-macos-aarch64"
+sha256 = "ce9326b0089e7188bf38e644c3f011b4571e9963b0a6d785e2ea0fe471b3c38e"
 
 [[backend.artifacts]]
 platform = "windows-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.27.1/feed-server-windows-x86_64.exe"
-sha256 = "c7a6a3fb344f95343370b6edf11a45b1fd8053105d3e8e7689b0f8fcfbf81916"
+url = "https://github.com/orqella/feed/releases/download/v0.28.0/feed-server-windows-x86_64.exe"
+sha256 = "aad882bfc5deb98e08586c96dffc6ee65edc80aec17d78573acf10750fff1c5f"
 
 [[config.fields]]
 key = "default_refresh_minutes"
