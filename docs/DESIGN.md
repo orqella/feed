@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.23.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.23.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -43,8 +43,8 @@ The product has three layers:
 1. **Sources** — one configured endpoint each (an HN list, a Lemmy community,
    an arXiv query, an RSS URL, and so on).
 2. **Channels** — user-defined views that combine sources and filters
-   ("Rust", "AI research", "Gaming"). Built-in views are All, For You, and
-   Saved.
+   ("Rust", "AI research", "Gaming"). For You and Today are built-in views;
+   All is seeded as a normal editable channel; Saved is a built-in shortcut.
 3. **Ranking** — deterministic channel filters plus a local score driven by
    explicit actions, affinity, and optional semantic similarity. The user can
    hide or mute signals and reset the model.
@@ -165,11 +165,15 @@ applies to all enabled sources. If it has no rows and `explicit_sources` is
 true, the channel matches nothing; this prevents deleting the last selected
 source from silently turning a channel into "everything". Channels are cheap
 rows; the list query applies the filters in SQL and orders the result. M4 step 1 is chronological/top; the learned ranker is the next
-slice. Built-in channels are virtual:
+slice. For You, Today, and Saved are virtual built-ins; All is an ordinary
+seeded channel and can be edited or deleted:
 
-- **All** — every enabled source, chronological or recommended.
-- **For You** — every enabled source; chronological until the ranker lands.
-- **Saved** — items with `saved_at`, independent of source health.
+- **All** — a seeded ordinary channel with every enabled source, chronological
+  by default; editable or deletable like any custom channel.
+- **For You** — every enabled source, ranked by the local recommender.
+- **Today** — the last 24 hours.
+- **Saved** — items with `saved_at`, independent of source health and shown
+  directly above the Sources section.
 
 A channel is not a folder. The same item can appear in several channels, and
 read/saved state is global. A custom channel also has a hidden flag. Its
@@ -882,7 +886,8 @@ Responses are JSON; errors use:
 
 `GET /api/v1/items` parameters:
 
-- `channel` — built-in id (`all`, `for-you`, `today`, `saved`) or a channel UUID.
+- `channel` — built-in id (`for-you`, `today`, `saved`), a channel UUID, or the
+  legacy hidden `all` route used for source views.
 - `source` — source UUID (repeatable or comma-separated).
 - `sort` — `recommended`, `new`, `top`. For You defaults to `recommended`
   when the recommendations setting is on.
@@ -964,9 +969,10 @@ Desktop:
 ┌──────────────┬──────────────────────────────┬───────────────────────────┐
 │ Channels     │ Item list                    │ Reader                    │
 │  For You     │  [source] Title       2h     │  Title                    │
-│  All         │  summary…                    │  by author · source       │
-│  Saved       │                              │  sanitized content        │
+│  Today       │  summary…                    │  by author · source       │
+│  All         │                              │  sanitized content        │
 │  Rust        │  ...                         │  tags · related           │
+│ Saved        │                              │                           │
 │ Sources      │                              │                           │
 │  HN          │                              │                           │
 │  Lobsters    │                              │                           │
@@ -1093,7 +1099,9 @@ items plus source, item, and saved counts.
 
 ### 10.4 Channels
 
-- Built-ins cannot be edited or deleted. Custom channels have a **Configure…**
+- **For You** and **Today** cannot be edited or deleted. **Saved** is a
+  built-in shortcut. The seeded **All** channel is ordinary and can be edited
+  or deleted. Custom channels have a **Configure…**
   context-menu action, which opens the editor and source picker. An empty
   custom channel also has **Add sources** and **Configure channel** shortcuts;
   feeding a built-in empty view still offers **Add source**.
@@ -1169,6 +1177,10 @@ items plus source, item, and saved counts.
   disables ones that already include the source (or already cover all
   sources), and updates the chosen channel's membership without opening the
   channel editor.
+- **Saved** sits directly above the Sources section, outside the scrollable
+  channel list. **For You** and **Today** carry a small accent dot so the
+  built-in views read differently from custom channels. Hidden sources and
+  folder branches are greyed without a HIDDEN badge in the rail.
 - The rail shows channel and source totals, not unread counts. Read state is
   kept for ranking but has no visible controls or bulk actions.
 

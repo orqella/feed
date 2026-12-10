@@ -683,6 +683,47 @@ pub async fn reorder_channels(pool: &SqlitePool, ids: &[String]) -> sqlx::Result
     Ok(())
 }
 
+/// Seed "All" as an ordinary channel the first time this store sees it.
+/// The meta marker means deleting it stays deleted on later restarts.
+pub async fn backfill_all_channel(pool: &SqlitePool) -> sqlx::Result<bool> {
+    let seeded: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'all_channel_seeded'")
+            .fetch_optional(pool)
+            .await?;
+    if seeded.is_some() {
+        return Ok(false);
+    }
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM channels WHERE lower(name) = 'all' LIMIT 1")
+            .fetch_optional(pool)
+            .await?;
+    let mut created = false;
+    if existing.is_none() {
+        create_channel(
+            pool,
+            NewChannel {
+                name: "All".to_string(),
+                filter: ChannelFilter::default(),
+                sort: "new".to_string(),
+                position: Some(-1),
+                enabled: true,
+                hidden: false,
+                views: Vec::new(),
+                source_ids: Vec::new(),
+            },
+        )
+        .await?;
+        created = true;
+    }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('all_channel_seeded', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(pool)
+    .await?;
+    Ok(created)
+}
+
 /// Older channels were saved before `explicit_sources` existed. If they still
 /// have source membership, record that so deleting all their sources does not
 /// silently turn them into "all sources".
@@ -3104,6 +3145,35 @@ mod tests {
             },
             "rss",
         )
+    }
+
+    #[tokio::test]
+    async fn seeds_a_normal_all_channel_once() {
+        let pool = test_pool().await;
+        assert!(backfill_all_channel(&pool).await.unwrap());
+        let channels = list_channels(&pool).await.unwrap();
+        let all = channels
+            .iter()
+            .find(|channel| channel.name == "All")
+            .expect("seeded All channel");
+        assert!(!all.filter().explicit_sources);
+        assert_eq!(
+            channels
+                .iter()
+                .filter(|channel| channel.name == "All")
+                .count(),
+            1
+        );
+        assert!(!backfill_all_channel(&pool).await.unwrap());
+        assert!(delete_channel(&pool, &all.id).await.unwrap());
+        assert!(!backfill_all_channel(&pool).await.unwrap());
+        assert!(
+            list_channels(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .all(|channel| channel.name != "All")
+        );
     }
 
     #[tokio::test]

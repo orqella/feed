@@ -2,6 +2,19 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.23.1
+
+- Move **Saved** out of the scrollable channel list and place it directly above
+  the Sources section, so it stays visible whether Sources is open or closed.
+- Seed **All** as an ordinary channel with every enabled source instead of a
+  virtual built-in. It can be renamed, filtered, reordered, or deleted; deleting
+  it is remembered and it is not recreated on restart.
+- Give **For You** and **Today** a small accent dot so the built-in views read
+  differently from custom channels.
+- Remove the HIDDEN badge from shown hidden sources, folders, and channels in
+  the rail. Hidden folder branches are now greyed like hidden sources.
+- No database schema migration; a one-time metadata marker seeds All.
+
 ## 0.23.0
 
 - Add a **Source folders** rule to channel filters. A channel can match one or

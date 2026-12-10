@@ -263,7 +263,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
         source_presets: catalog::presets(),
-        builtin_channels: vec!["for-you", "today", "all", "saved"],
+        builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
             ingestion: true,
             recommendations: state.config.recommendations,
@@ -2631,7 +2631,7 @@ async fn mcp_catalog(
     Ok(Json(json!({
         "source_kinds": catalog::source_kinds(),
         "source_presets": catalog::presets(),
-        "builtin_channels": ["for-you", "today", "all", "saved"],
+        "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],
             "folder_ids": ["Match sources in these folders or their subfolders"],

@@ -72,6 +72,9 @@ async fn main() -> Result<()> {
             "backfilled channel source scope"
         );
     }
+    if repo::backfill_all_channel(&pool).await? {
+        tracing::info!("seeded editable All channel");
+    }
     let fts_enabled = db::fts_enabled(&pool).await;
     let shutdown_pool = pool.clone();
 

@@ -708,6 +708,7 @@
 
   const renderChannels = () => {
     const list = $("feed-channel-list");
+    const savedSlot = $("feed-saved-slot");
     if (!list) return;
     const channels = (
       state.channels.length
@@ -715,98 +716,107 @@
         : [
             { id: "for-you", name: "For You", builtin: true, total_count: 0 },
             { id: "today", name: "Today", builtin: true, total_count: 0 },
-            { id: "all", name: "All", builtin: true, total_count: 0 },
             { id: "saved", name: "Saved", builtin: true, total_count: 0 },
           ]
     ).filter((channel) => !channel.hidden || state.showHiddenSources);
-    list.replaceChildren(
-      ...channels.map((channel) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "feed-channel";
-        button.dataset.channel = channel.id;
-        button.dataset.builtin = String(Boolean(channel.builtin));
-        button.dataset.enabled = String(channel.enabled !== false);
-        button.dataset.hidden = String(Boolean(channel.hidden));
-        button.dataset.active = String(!state.source && channel.id === state.channel);
 
-        const name = document.createElement("span");
-        name.textContent = channel.name;
-        button.append(name);
-        if (channel.hidden) {
-          const hidden = document.createElement("span");
-          hidden.className = "feed-source-hidden";
-          hidden.textContent = "hidden";
-          button.append(hidden);
-        }
-        const count = document.createElement("span");
-        count.className = "feed-channel-count";
-        count.dataset.count = channel.id;
-        count.textContent = fmtNumber(channelTotal(channel));
-        button.append(count);
-        let longPressed = false;
-        if (!channel.builtin) {
-          button.setAttribute("aria-haspopup", "menu");
-          let pressTimer = null;
-          let pressOrigin = null;
-          const cancelPress = () => {
-            window.clearTimeout(pressTimer);
-            pressTimer = null;
-            pressOrigin = null;
-          };
-          button.addEventListener("contextmenu", (event) => {
-            event.preventDefault();
-            openChannelMenu(channel, event.clientX, event.clientY, button);
-          });
-          button.addEventListener("pointerdown", (event) => {
-            if (event.pointerType !== "touch") return;
-            cancelPress();
-            longPressed = false;
-            pressOrigin = { x: event.clientX, y: event.clientY };
-            pressTimer = window.setTimeout(() => {
-              longPressed = true;
-              openChannelMenu(channel, event.clientX, event.clientY, button);
-              try {
-                navigator.vibrate?.(10);
-              } catch {
-                // Vibration is optional in sandboxed frames.
-              }
-              cancelPress();
-            }, 550);
-          });
-          button.addEventListener("pointermove", (event) => {
-            if (!pressOrigin) return;
-            if (
-              Math.abs(event.clientX - pressOrigin.x) > 10 ||
-              Math.abs(event.clientY - pressOrigin.y) > 10
-            ) {
-              cancelPress();
-            }
-          });
-          button.addEventListener("pointerup", cancelPress);
-          button.addEventListener("pointercancel", cancelPress);
-          button.addEventListener("keydown", (event) => {
-            if (
-              event.key === "ContextMenu" ||
-              (event.shiftKey && event.key === "F10")
-            ) {
-              event.preventDefault();
-              const rect = button.getBoundingClientRect();
-              openChannelMenu(channel, rect.left, rect.bottom + 4, button);
-            }
-          });
-        }
-        button.addEventListener("click", (event) => {
-          if (longPressed) {
-            longPressed = false;
-            event.preventDefault();
-            return;
-          }
-          switchChannel(channel.id);
+    const channelButton = (channel) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "feed-channel";
+      button.dataset.channel = channel.id;
+      button.dataset.builtin = String(Boolean(channel.builtin));
+      button.dataset.featured = String(
+        Boolean(channel.builtin && (channel.id === "for-you" || channel.id === "today"))
+      );
+      button.dataset.saved = String(Boolean(channel.builtin && channel.id === "saved"));
+      button.dataset.enabled = String(channel.enabled !== false);
+      button.dataset.hidden = String(Boolean(channel.hidden));
+      button.dataset.active = String(!state.source && channel.id === state.channel);
+
+      const name = document.createElement("span");
+      name.className = "feed-channel-name";
+      name.textContent = channel.name;
+      button.append(name);
+      const count = document.createElement("span");
+      count.className = "feed-channel-count";
+      count.dataset.count = channel.id;
+      count.textContent = fmtNumber(channelTotal(channel));
+      button.append(count);
+      let longPressed = false;
+      if (!channel.builtin) {
+        button.setAttribute("aria-haspopup", "menu");
+        let pressTimer = null;
+        let pressOrigin = null;
+        const cancelPress = () => {
+          window.clearTimeout(pressTimer);
+          pressTimer = null;
+          pressOrigin = null;
+        };
+        button.addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          openChannelMenu(channel, event.clientX, event.clientY, button);
         });
-        return button;
-      })
+        button.addEventListener("pointerdown", (event) => {
+          if (event.pointerType !== "touch") return;
+          cancelPress();
+          longPressed = false;
+          pressOrigin = { x: event.clientX, y: event.clientY };
+          pressTimer = window.setTimeout(() => {
+            longPressed = true;
+            openChannelMenu(channel, event.clientX, event.clientY, button);
+            try {
+              navigator.vibrate?.(10);
+            } catch {
+              // Vibration is optional in sandboxed frames.
+            }
+            cancelPress();
+          }, 550);
+        });
+        button.addEventListener("pointermove", (event) => {
+          if (!pressOrigin) return;
+          if (
+            Math.abs(event.clientX - pressOrigin.x) > 10 ||
+            Math.abs(event.clientY - pressOrigin.y) > 10
+          ) {
+            cancelPress();
+          }
+        });
+        button.addEventListener("pointerup", cancelPress);
+        button.addEventListener("pointercancel", cancelPress);
+        button.addEventListener("keydown", (event) => {
+          if (
+            event.key === "ContextMenu" ||
+            (event.shiftKey && event.key === "F10")
+          ) {
+            event.preventDefault();
+            const rect = button.getBoundingClientRect();
+            openChannelMenu(channel, rect.left, rect.bottom + 4, button);
+          }
+        });
+      }
+      button.addEventListener("click", (event) => {
+        if (longPressed) {
+          longPressed = false;
+          event.preventDefault();
+          return;
+        }
+        switchChannel(channel.id);
+      });
+      return button;
+    };
+
+    const saved = channels.find(
+      (channel) => channel.builtin && channel.id === "saved"
     );
+    const visible = channels.filter(
+      (channel) =>
+        !(channel.builtin && (channel.id === "saved" || channel.id === "all"))
+    );
+    list.replaceChildren(...visible.map(channelButton));
+    if (savedSlot) {
+      savedSlot.replaceChildren(...(saved ? [channelButton(saved)] : []));
+    }
     updateCounts();
   };
 
@@ -1308,12 +1318,6 @@
     count.textContent = fmtNumber(source.item_count);
 
     button.append(dot, name);
-    if (source.hidden) {
-      const hidden = document.createElement("span");
-      hidden.className = "feed-source-hidden";
-      hidden.textContent = "hidden";
-      button.append(hidden);
-    }
     if (!source.enabled) {
       const paused = document.createElement("span");
       paused.className = "feed-source-hidden";
@@ -1449,12 +1453,6 @@
         name.className = "feed-folder-name";
         name.textContent = folder.name;
         button.append(chevron, name);
-        if (folder.hidden) {
-          const hidden = document.createElement("span");
-          hidden.className = "feed-source-hidden";
-          hidden.textContent = "hidden";
-          button.append(hidden);
-        }
         const count = document.createElement("span");
         count.className = "feed-folder-count";
         count.textContent = fmtNumber(visibleCount);

@@ -92,6 +92,7 @@ button {
 
 .feed-channels {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 3px;
   min-height: 0;
@@ -110,6 +111,42 @@ button {
   background: transparent;
   color: var(--muted);
   text-align: left;
+}
+
+.feed-channel-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-channel[data-featured="true"] {
+  color: var(--ink);
+}
+
+.feed-channel[data-featured="true"] .feed-channel-name::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mint);
+  opacity: 0.75;
+}
+
+.feed-saved-slot {
+  flex: none;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.feed-saved-slot:empty {
+  display: none;
 }
 
 .feed-channel:hover {
@@ -225,6 +262,10 @@ button {
 .feed-folder-row:hover {
   background: color-mix(in oklab, var(--panel) 70%, transparent);
   color: var(--ink);
+}
+
+.feed-folder-row[data-hidden="true"] {
+  opacity: 0.62;
 }
 
 .feed-folder-chevron {

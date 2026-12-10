@@ -96,8 +96,10 @@ For the per-endpoint research notes, quotas, and caveats, see
 
 ## Channels, ranking, and learning
 
-A channel is a saved view, not a folder. The built-ins are **For You**,
-**Today**, **All**, and **Saved**. User channels add source membership and any
+A channel is a saved view, not a folder. **For You** and **Today** are built-in;
+**Saved** is a built-in shortcut above the Sources rail. **All** is seeded as a
+normal editable channel with every enabled source. User channels add source
+membership and any
 combination of labels, source folders (including subfolders), include/exclude
 tags and keywords, authors, domains, languages, media-only, and maximum age. A custom channel can be hidden from
 the rail without deleting its rules or membership. Right-click or long-press a
@@ -153,9 +155,9 @@ single binary; no runtime toolchain is required.
 3. Use **Test** to fetch one page without saving, then save.
 4. Optional: use **New folder** in the same menu to group sources in the
    rail. The source editor also chooses a folder.
-5. Switch between **For You**, **Today**, **All**, **Saved**, or a custom
-   channel. Channels are saved views; their editor chooses source membership
-   and filters.
+5. Switch between **For You**, **Today**, the seeded **All** channel, **Saved**,
+   or a custom channel. Channels are saved views; their editor chooses source
+   membership and filters. All can be customized or deleted like any channel.
 6. Open an item to read it. Right-click or long-press items for save, hide,
    feedback, reader mode, or the original page.
 
