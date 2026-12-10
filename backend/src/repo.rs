@@ -2625,6 +2625,8 @@ pub async fn prune(
 ) -> sqlx::Result<usize> {
     let cutoff = (Utc::now() - chrono::Duration::days(retention_days as i64))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let fetched_grace_cutoff = (Utc::now() - chrono::Duration::days(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let raw_cutoff = (Utc::now() - chrono::Duration::days(7))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
@@ -2636,9 +2638,11 @@ pub async fn prune(
            LEFT JOIN item_state st ON st.item_id = i.id
            WHERE st.saved_at IS NULL
              AND COALESCE(i.published_at, i.fetched_at) < ?
+             AND i.fetched_at < ?
          )",
     )
     .bind(&cutoff)
+    .bind(&fetched_grace_cutoff)
     .execute(&mut *tx)
     .await?
     .rows_affected() as usize;
@@ -4377,6 +4381,13 @@ mod tests {
         upsert_items(&pool, &source.id, &[saved, dropped], false)
             .await
             .unwrap();
+        sqlx::query("UPDATE items SET fetched_at = ? WHERE source_id = ? AND external_id = ?")
+            .bind(old.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .bind(&source.id)
+            .bind("dropped-old")
+            .execute(&pool)
+            .await
+            .unwrap();
         let page = list_items(
             &pool,
             &ItemQuery {
@@ -4427,6 +4438,72 @@ mod tests {
         assert_eq!(remaining.items.len(), 1);
         assert_eq!(remaining.items[0].id, saved_id);
         assert!(remaining.items[0].state.saved);
+    }
+
+    #[tokio::test]
+    async fn retention_prune_keeps_old_but_freshly_fetched_items_for_a_day() {
+        let pool = test_pool().await;
+        let source = create_source(
+            &pool,
+            NewSource {
+                kind: "rss".to_string(),
+                name: "Retention grace".to_string(),
+                config: serde_json::json!({"url": "https://retention.example/grace"}),
+                labels: Vec::new(),
+                enabled: true,
+                hidden: false,
+                folder_id: None,
+                interval_seconds: 1800,
+            },
+        )
+        .await
+        .unwrap();
+        let old = Utc::now() - chrono::Duration::days(100);
+        let mut fresh = channel_item(
+            "fresh-old",
+            "https://retention.example/fresh-old",
+            "Freshly fetched old item",
+            &[],
+            "en",
+            Vec::new(),
+        );
+        fresh.item.published_at = Some(old);
+        let mut stale = channel_item(
+            "stale-old",
+            "https://retention.example/stale-old",
+            "Stale old item",
+            &[],
+            "en",
+            Vec::new(),
+        );
+        stale.item.published_at = Some(old);
+        upsert_items(&pool, &source.id, &[fresh, stale], false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE items SET fetched_at = ? WHERE source_id = ? AND external_id = ?")
+            .bind(old.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .bind(&source.id)
+            .bind("stale-old")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(prune(&pool, 7, false).await.unwrap(), 1);
+        let remaining = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(remaining.items.len(), 1);
+        assert_eq!(remaining.items[0].title, "Freshly fetched old item");
     }
 
     #[tokio::test]

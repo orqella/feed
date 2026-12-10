@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.26.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.26.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -1392,14 +1392,17 @@ boundary; do not treat unsandboxed as the long-term security goal.
   and keeps the 20 newest backups; the UI exposes it in **Sources →
   Maintenance**.
 - Retention deletes items older than `retention_days` unless `item_state.
-  saved_at` is set. Saved items are never deleted by retention or size pruning.
+  saved_at` is set. An item fetched within the last 24 hours is always kept,
+  even when its published date is older than the retention window. Saved items
+  are never deleted by retention or size pruning.
 - `db_size_limit_mb` (0 disables) is a physical limit on `feed.db` plus its
   WAL. When exceeded, the maintenance pass clears disposable media cache,
   compacts the database, and then deletes the oldest unsaved items in bounded
-  batches (at most 5,000 rows per pass, six passes, oldest first). It stops if
-  SQLite cannot compact, so a busy writer cannot cause an unbounded delete
-  cascade. `saved_bytes` in status estimates stored text held by saved items;
-  when saved data alone approaches the limit the UI warns to delete saved items
+  batches (at most 5,000 rows per pass, six passes, oldest first). Size
+  pruning is an emergency path and does not use the one-day fetch grace. It
+  stops if SQLite cannot compact, so a busy writer cannot cause an unbounded
+  delete cascade. `saved_bytes` in status estimates stored text held by saved
+  items; when saved data alone approaches the limit the UI warns to delete saved items
   or raise the limit.
 - An item's stored payload is capped at 1 MiB in `normalize::prepare` (raw JSON
   is dropped first, then duplicated text/HTML is trimmed). This keeps one

@@ -2,6 +2,15 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.26.1
+
+- Retention now keeps any unsaved item fetched in the last 24 hours, even when
+  its published date is older than the retention window. This gives re-fetched
+  history at least one day and prevents old YouTube videos from being pruned in
+  the same maintenance pass that fetched them.
+- Database-size pruning is unchanged: emergency deletions still remove the
+  oldest unsaved items when the file exceeds its configured limit.
+
 ## 0.26.0
 
 - Add an optional **YouTube** connection: paste a YouTube Data API v3 key in
