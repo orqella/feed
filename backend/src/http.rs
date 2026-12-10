@@ -903,7 +903,6 @@ async fn channel_views(
     for (id, name, base_sort) in [
         ("for-you", "For You", "new"),
         ("today", "Today", "new"),
-        ("all", "All", "new"),
         ("saved", "Saved", "saved"),
     ] {
         let mut sort = base_sort.to_string();
@@ -3384,6 +3383,9 @@ mod tests {
             .run(&pool)
             .await
             .expect("migrations");
+        crate::repo::backfill_all_channel(&pool)
+            .await
+            .expect("seed all channel");
 
         let registry = Arc::new(AdapterRegistry::built_in());
         let settings = Settings {
@@ -4061,6 +4063,34 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
+    #[tokio::test]
+    async fn channel_list_has_one_normal_all_channel() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/channels")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let channels: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let channels = channels["channels"].as_array().unwrap();
+        assert!(channels.iter().all(|channel| channel["id"] != "all"));
+        let all: Vec<_> = channels
+            .iter()
+            .filter(|channel| channel["name"] == "All")
+            .collect();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["builtin"], false);
+        assert_eq!(all[0]["filter"]["explicit_sources"], false);
+    }
+
     fn ranked_test_item(
         external_id: &str,
         title: &str,

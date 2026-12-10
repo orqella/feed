@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.24.1
+
+- Remove the virtual `all` channel from `/api/v1/channels`. The seeded
+  editable **All** channel is now the only All in channel lists, so API and
+  MCP clients cannot select a read-only duplicate. `channel=all` remains a
+  legacy route for source views.
+
 ## 0.24.0
 
 - Add the **Wander** source kind. One source samples random items from
