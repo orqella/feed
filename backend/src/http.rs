@@ -30,8 +30,8 @@ use crate::{
     http_client::SafeClient,
     ingest::{Ingestor, TestOutcome},
     model::{
-        ChannelFilter, ChannelView, ChannelViewFilter, Counts, ItemDetail, ItemListResponse,
-        ItemStateView, SourceView,
+        ChannelFilter, ChannelView, ChannelViewFilter, Counts, FolderRow, ItemDetail,
+        ItemListResponse, ItemStateView, SourceRow, SourceView,
     },
     opml, rank, readability, repo,
     semantic::{SemanticService, SemanticStatus},
@@ -117,6 +117,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/status", get(status))
         .route("/api/v1/items", get(list_items))
+        .route("/api/v1/items/fetch-more", post(fetch_more_items))
         .route("/api/v1/items/read-all", post(mark_all_read))
         .route("/api/v1/items/hidden", get(list_hidden_items))
         .route("/api/v1/items/{id}", get(get_item))
@@ -1920,6 +1921,291 @@ async fn list_items(
 }
 
 #[derive(Debug, Deserialize)]
+struct FetchMoreRequest {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    include_hidden_sources: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct FetchMoreSource {
+    id: String,
+    name: String,
+    kind: String,
+    mode: &'static str,
+    seen: usize,
+    new: usize,
+    error: Option<String>,
+}
+
+/// Load more first walks the local item cursor. When that cursor is exhausted
+/// this endpoint asks the sources behind the visible channel for another page.
+/// Kinds with real backfill fetch older items; the rest refresh their current
+/// window. The cap keeps a click from opening a large number of upstream calls.
+async fn fetch_more_items(
+    State(state): State<AppState>,
+    Json(body): Json<FetchMoreRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let channel_id = body.channel.unwrap_or_else(|| "all".to_string());
+    if channel_id == "saved" {
+        return Ok(Json(json!({
+            "attempted": 0,
+            "matching_sources": 0,
+            "remaining_sources": 0,
+            "new": 0,
+            "seen": 0,
+            "errors": [],
+            "sources": [],
+        })));
+    }
+    let include_hidden = body.include_hidden_sources.unwrap_or(false);
+    let all_sources = repo::list_sources(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal("sources_unavailable", error))?;
+    let mut selected = if let Some(source_id) = body.source {
+        let source = all_sources
+            .into_iter()
+            .find(|source| source.id == source_id)
+            .ok_or_else(|| {
+                ApiError::not_found("source_not_found", "That source does not exist.")
+            })?;
+        if source.enabled() {
+            vec![source]
+        } else {
+            Vec::new()
+        }
+    } else if !matches!(channel_id.as_str(), "all" | "for-you" | "today") {
+        let row = repo::get_channel(&state.pool, &channel_id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?
+            .ok_or_else(|| {
+                ApiError::not_found("channel_not_found", "That channel does not exist.")
+            })?;
+        let filter = row.filter();
+        let source_ids = repo::channel_source_ids(&state.pool, &row.id)
+            .await
+            .map_err(|error| ApiError::internal("channel_unavailable", error))?;
+        let folders = repo::list_folders(&state.pool)
+            .await
+            .map_err(|error| ApiError::internal("folders_unavailable", error))?;
+        let views = row.views();
+        let view = body
+            .view
+            .as_deref()
+            .and_then(|id| views.into_iter().find(|view| view.id == id));
+        matching_channel_sources(
+            all_sources,
+            &folders,
+            &filter,
+            &source_ids,
+            view.as_ref(),
+            include_hidden,
+        )
+    } else {
+        all_sources
+            .into_iter()
+            .filter(|source| source.enabled() && (include_hidden || source.hidden == 0))
+            .collect()
+    };
+    selected.sort_by(|left, right| {
+        left.last_fetch_at
+            .cmp(&right.last_fetch_at)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    let matching_sources = selected.len();
+    selected.truncate(3);
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
+    let mut total_new = 0usize;
+    let mut total_seen = 0usize;
+    for source in selected {
+        let Some(adapter) = state.registry.get(&source.kind) else {
+            let message = format!("unknown source kind `{}`", source.kind);
+            errors.push(format!("{}: {message}", source.name));
+            results.push(FetchMoreSource {
+                id: source.id,
+                name: source.name,
+                kind: source.kind,
+                mode: "refresh",
+                seen: 0,
+                new: 0,
+                error: Some(message),
+            });
+            continue;
+        };
+        let mode = if adapter.supports_backfill() {
+            "backfill"
+        } else {
+            "refresh"
+        };
+        let outcome = if adapter.supports_backfill() {
+            state.ingestor.backfill_source(&source.id).await
+        } else {
+            state.ingestor.refresh_source(&source.id, true).await
+        };
+        match outcome {
+            Ok(outcome) => {
+                total_new += outcome.new;
+                total_seen += outcome.seen;
+                results.push(FetchMoreSource {
+                    id: source.id,
+                    name: source.name,
+                    kind: source.kind,
+                    mode,
+                    seen: outcome.seen,
+                    new: outcome.new,
+                    error: None,
+                });
+            }
+            Err(error) => {
+                let message = error.to_string();
+                errors.push(format!("{}: {message}", source.name));
+                results.push(FetchMoreSource {
+                    id: source.id,
+                    name: source.name,
+                    kind: source.kind,
+                    mode,
+                    seen: 0,
+                    new: 0,
+                    error: Some(message),
+                });
+            }
+        }
+    }
+    let attempted = results.len();
+    Ok(Json(json!({
+        "attempted": attempted,
+        "matching_sources": matching_sources,
+        "remaining_sources": matching_sources.saturating_sub(attempted),
+        "new": total_new,
+        "seen": total_seen,
+        "errors": errors,
+        "sources": results,
+    })))
+}
+
+fn folder_subtree(folders: &[FolderRow], roots: &[String]) -> HashSet<String> {
+    if roots.is_empty() {
+        return HashSet::new();
+    }
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for folder in folders {
+        if let Some(parent) = folder.parent_id.as_ref() {
+            children
+                .entry(parent.clone())
+                .or_default()
+                .push(folder.id.clone());
+        }
+    }
+    let mut out = HashSet::new();
+    let mut stack = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        if out.insert(id.clone())
+            && let Some(children) = children.get(&id)
+        {
+            stack.extend(children.iter().cloned());
+        }
+    }
+    out
+}
+
+fn matching_channel_sources(
+    sources: Vec<SourceRow>,
+    folders: &[FolderRow],
+    filter: &ChannelFilter,
+    source_ids: &[String],
+    view: Option<&ChannelViewFilter>,
+    include_hidden: bool,
+) -> Vec<SourceRow> {
+    if filter.explicit_sources && source_ids.is_empty() {
+        return Vec::new();
+    }
+    let allowed_sources: Option<HashSet<&str>> = filter
+        .explicit_sources
+        .then(|| source_ids.iter().map(String::as_str).collect());
+    let base_labels: HashSet<String> = filter
+        .labels
+        .iter()
+        .map(|label| label.to_lowercase())
+        .collect();
+    let base_folders = folder_subtree(folders, &filter.folder_ids);
+    let view_labels: HashSet<String> = view
+        .map(|view| {
+            view.source_labels
+                .iter()
+                .map(|label| label.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let view_exclude_labels: HashSet<String> = view
+        .map(|view| {
+            view.exclude_source_labels
+                .iter()
+                .map(|label| label.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let view_folders = view
+        .map(|view| folder_subtree(folders, &view.folder_ids))
+        .unwrap_or_default();
+    let view_has_folder_rule = view
+        .map(|view| !view.folder_ids.is_empty())
+        .unwrap_or(false);
+    sources
+        .into_iter()
+        .filter(|source| {
+            if !source.enabled() || (!include_hidden && source.hidden != 0) {
+                return false;
+            }
+            if let Some(allowed) = allowed_sources.as_ref()
+                && !allowed.contains(source.id.as_str())
+            {
+                return false;
+            }
+            let labels: HashSet<String> = source
+                .labels()
+                .iter()
+                .map(|label| label.to_lowercase())
+                .collect();
+            if !base_labels.is_empty() && !base_labels.iter().any(|label| labels.contains(label)) {
+                return false;
+            }
+            if !view_labels.is_empty() && !view_labels.iter().any(|label| labels.contains(label)) {
+                return false;
+            }
+            if view_exclude_labels
+                .iter()
+                .any(|label| labels.contains(label))
+            {
+                return false;
+            }
+            if !filter.folder_ids.is_empty() {
+                let Some(folder_id) = source.folder_id.as_deref() else {
+                    return false;
+                };
+                if !base_folders.contains(folder_id) {
+                    return false;
+                }
+            }
+            if view_has_folder_rule {
+                let Some(folder_id) = source.folder_id.as_deref() else {
+                    return false;
+                };
+                if !view_folders.contains(folder_id) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
 struct MarkAllReadRequest {
     #[serde(default)]
     channel: Option<String>,
@@ -3416,6 +3702,125 @@ mod tests {
             header::HeaderName::from_static("x-orqella-module-token"),
             "test-token-0123456789",
         )
+    }
+
+    fn test_source_row(
+        id: &str,
+        name: &str,
+        labels: &[&str],
+        folder_id: Option<&str>,
+        hidden: bool,
+        enabled: bool,
+    ) -> SourceRow {
+        SourceRow {
+            id: id.to_string(),
+            kind: "rss".to_string(),
+            name: name.to_string(),
+            config_json: "{}".to_string(),
+            labels_json: serde_json::to_string(labels).unwrap(),
+            enabled: if enabled { 1 } else { 0 },
+            hidden: if hidden { 1 } else { 0 },
+            folder_id: folder_id.map(ToOwned::to_owned),
+            interval_seconds: 1800,
+            next_fetch_at: None,
+            etag: None,
+            last_modified: None,
+            cursor_json: None,
+            backfill_cursor_json: None,
+            last_fetch_at: None,
+            last_success_at: None,
+            last_error: None,
+            last_error_kind: None,
+            consecutive_failures: 0,
+            created_at: "2026-12-10T00:00:00.000Z".to_string(),
+        }
+    }
+
+    fn test_folder_row(id: &str, parent_id: Option<&str>) -> FolderRow {
+        FolderRow {
+            id: id.to_string(),
+            name: id.to_string(),
+            parent_id: parent_id.map(ToOwned::to_owned),
+            position: 0,
+            hidden: 0,
+            created_at: "2026-12-10T00:00:00.000Z".to_string(),
+            updated_at: "2026-12-10T00:00:00.000Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn channel_source_scope_respects_labels_folders_and_views() {
+        let folders = vec![
+            test_folder_row("root", None),
+            test_folder_row("child", Some("root")),
+            test_folder_row("outside", None),
+        ];
+        let sources = vec![
+            test_source_row("a", "Root animals", &["animals"], Some("root"), false, true),
+            test_source_row(
+                "b",
+                "Child lizards",
+                &["lizards"],
+                Some("child"),
+                false,
+                true,
+            ),
+            test_source_row("c", "Outside food", &["food"], Some("outside"), false, true),
+            test_source_row(
+                "d",
+                "Hidden animals",
+                &["animals"],
+                Some("root"),
+                true,
+                true,
+            ),
+            test_source_row(
+                "e",
+                "Paused animals",
+                &["animals"],
+                Some("root"),
+                false,
+                false,
+            ),
+        ];
+        let filter = ChannelFilter {
+            labels: vec!["animals".to_string(), "lizards".to_string()],
+            folder_ids: vec!["root".to_string()],
+            ..ChannelFilter::default()
+        };
+        let selected =
+            matching_channel_sources(sources.clone(), &folders, &filter, &[], None, false);
+        let ids = selected
+            .iter()
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["a", "b"]);
+
+        let view = ChannelViewFilter {
+            id: "child".to_string(),
+            name: "Child".to_string(),
+            folder_ids: vec!["child".to_string()],
+            ..ChannelViewFilter::default()
+        };
+        let selected =
+            matching_channel_sources(sources.clone(), &folders, &filter, &[], Some(&view), false);
+        let ids = selected
+            .iter()
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["b"]);
+
+        let explicit = ChannelFilter {
+            explicit_sources: true,
+            ..ChannelFilter::default()
+        };
+        let selected =
+            matching_channel_sources(sources, &folders, &explicit, &["c".to_string()], None, true);
+        let ids = selected
+            .iter()
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["c"]);
     }
 
     #[tokio::test]

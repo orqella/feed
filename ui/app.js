@@ -1595,7 +1595,10 @@
       } else {
         setText("feed-empty-eyebrow", "All clear");
         setText("feed-empty-title", "Nothing here yet");
-        setText("feed-empty-text", "New items will appear as sources refresh. You can also check the All channel or Saved.");
+        setText(
+          "feed-empty-text",
+          "New items will appear as sources refresh. Use Load more to check the sources behind this view now."
+        );
       }
       const activeChannel = channelMeta();
       const customChannel = Boolean(activeChannel && !activeChannel.builtin);
@@ -1617,7 +1620,16 @@
       const manage = $("feed-empty-manage");
       if (manage) manage.hidden = customChannel;
       list.hidden = true;
-      $("feed-load-more").hidden = true;
+      const more = $("feed-load-more");
+      if (more) {
+        const canFetch =
+          state.channel !== "saved" &&
+          !needsChannelSetup &&
+          (Boolean(state.source) || state.sources.length > 0);
+        more.hidden = !canFetch;
+        more.disabled = false;
+        more.textContent = "Load more";
+      }
       setText("feed-list-note", "");
       return;
     }
@@ -1798,7 +1810,20 @@
 
     list.replaceChildren(...nodes);
     list.hidden = false;
-    $("feed-load-more").hidden = !state.cursor;
+    const more = $("feed-load-more");
+    if (more) {
+      const activeChannel = channelMeta();
+      const needsSetup =
+        activeChannel?.filter?.explicit_sources &&
+        !activeChannel?.source_ids?.length;
+      const canFetch =
+        state.channel !== "saved" &&
+        !needsSetup &&
+        (Boolean(state.source) || state.sources.length > 0);
+      more.hidden = !(state.cursor || canFetch);
+      more.disabled = false;
+      more.textContent = "Load more";
+    }
     setText("feed-list-note", `${state.items.length} items`);
 
     const impressions = state.items
@@ -1868,6 +1893,55 @@
         state.loading = false;
         if (list) list.setAttribute("aria-busy", "false");
       }
+    }
+  };
+
+  const fetchMoreFromSources = async () => {
+    const button = $("feed-load-more");
+    if (!button || state.loading) return;
+    button.disabled = true;
+    button.textContent = "Fetching…";
+    try {
+      const payload = await api("POST", "/api/v1/items/fetch-more", {
+        channel: state.channel,
+        source: state.source || undefined,
+        view: state.channelViewId || undefined,
+        include_hidden_sources: state.showHiddenSources || undefined,
+      });
+      const attempted = Number(payload.attempted || 0);
+      const found = Number(payload.new || 0);
+      const errors = Array.isArray(payload.errors) ? payload.errors : [];
+      if (!attempted) {
+        showToast("No sources match this channel to fetch.");
+      } else if (found > 0) {
+        const suffix = errors.length
+          ? ` (${fmtNumber(errors.length)} source${
+              errors.length === 1 ? "" : "s"
+            } failed)`
+          : "";
+        showToast(
+          `Fetched ${fmtNumber(found)} new item${found === 1 ? "" : "s"}${suffix}`
+        );
+        await loadItems({ reset: true });
+      } else if (errors.length) {
+        showToast(
+          `Checked ${fmtNumber(attempted)} source${
+            attempted === 1 ? "" : "s"
+          }; ${fmtNumber(errors.length)} failed.`,
+          "bad"
+        );
+      } else {
+        showToast(
+          `Checked ${fmtNumber(attempted)} source${
+            attempted === 1 ? "" : "s"
+          }; no new items yet.`
+        );
+      }
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
+    } finally {
+      button.disabled = false;
+      button.textContent = "Load more";
     }
   };
 
@@ -5107,7 +5181,13 @@
       }
     });
 
-    $("feed-load-more")?.addEventListener("click", () => loadItems({ append: true }));
+    $("feed-load-more")?.addEventListener("click", () => {
+      if (state.cursor) {
+        loadItems({ append: true });
+      } else {
+        fetchMoreFromSources();
+      }
+    });
     $("feed-reader-close")?.addEventListener("click", closeReader);
     $("feed-manage-close")?.addEventListener("click", closeReader);
     $("feed-reader-open-original")?.addEventListener("click", () => {

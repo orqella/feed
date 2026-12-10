@@ -2,6 +2,18 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.25.0
+
+- **Load more** now falls back to fetching when the local cursor is exhausted.
+  For a channel or source view it selects up to three enabled sources that
+  belong to the visible scope, least recently fetched first.
+- Kinds with real backfill fetch an older page; other kinds refresh their
+  current window. Wander therefore draws a fresh random batch on demand.
+- Keep the button visible for every non-saved channel with available sources,
+  instead of hiding it whenever the local page fits in one response.
+- Source selection respects channel labels, source folders and views, explicit
+  source membership, and the hidden-sources visibility toggle.
+
 ## 0.24.1
 
 - Remove the virtual `all` channel from `/api/v1/channels`. The seeded

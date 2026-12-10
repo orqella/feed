@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.24.1. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
+Status: v0.25.0. M1 (Hacker News, Lobsters, RSS/Atom, Civitai, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -866,6 +866,7 @@ Responses are JSON; errors use:
 | GET | `/api/v1/meta` | Version, features, source-kind catalog, presets |
 | GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
 | GET | `/api/v1/items` | Paginated items; filters and sort |
+| POST | `/api/v1/items/fetch-more` | Refresh or backfill sources behind the current channel when local items run out |
 | POST | `/api/v1/items/read-all` | Mark the active channel/source/search unread items read |
 | GET | `/api/v1/items/hidden` | Hidden items for the restore manager |
 | GET | `/api/v1/items/:id` | Full item, sanitized content, group members |
@@ -974,6 +975,16 @@ HMAC-signed with an in-memory key or simply base64-encoded with validation.
 They are not security boundaries; they only prevent malformed queries. Items
 inserted after the first page do not disturb the cursor. The client resets the
 cursor when the channel changes.
+
+When the cursor is exhausted, **Load more** calls
+`POST /api/v1/items/fetch-more`. The endpoint resolves the visible channel or
+source view to its source scope, picks up to three enabled sources that are
+least recently fetched, and fetches one more page from each. Kinds with real
+backfill use the backfill path; kinds without it refresh their current window.
+The source scope respects channel labels, source folders and subfolders, view
+source-label/folder constraints, explicit source membership, and the
+hidden-sources visibility flag. Saved has no fetch path. The client reloads the
+list after the fetch and keeps the button available for another pass.
 
 ### 9.4 Refresh and source testing
 

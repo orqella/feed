@@ -39,6 +39,10 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps actions at the item.** Right-click or long-press an item for save,
   hide, feedback, reader mode, or the original page. The reader puts source and
   tags in a small collapsed footer so the body gets the space.
+- **Keeps loading.** **Load more** pages through local items first. When the
+  local cursor is exhausted it fetches another page from the sources behind the
+  current channel, using older-page backfill where the kind supports it and a
+  normal refresh where it does not.
 - **Separates views from organization.** Channels combine source membership
   with labels, source folders and their subfolders, tags, keywords, authors,
   domains, languages, media-only filters, and maximum age. Channels can define
