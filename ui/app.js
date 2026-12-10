@@ -1857,6 +1857,7 @@
     }
     state.loading = true;
     const list = $("feed-list");
+    const appendStart = append && list ? list.scrollHeight : 0;
     if (list) list.setAttribute("aria-busy", "true");
     const empty = $("feed-empty");
     if (reset && empty) empty.hidden = true;
@@ -1891,6 +1892,10 @@
       updateHeader();
       updateCounts();
       if (reset && list && !prefersReducedMotion) list.scrollTop = 0;
+      else if (append && list) {
+        list.scrollTop = Math.max(0, appendStart - 12);
+        updateLoadMoreVisibility();
+      }
     } catch (error) {
       if (token !== state.loadToken) return;
       showError(error);
@@ -1932,7 +1937,7 @@
         showToast("No sources match this channel to fetch.");
       } else if (fresh.length) {
         const list = $("feed-list");
-        const scrollTop = list?.scrollTop ?? 0;
+        const boundary = list?.scrollHeight ?? 0;
         state.items = state.items.concat(fresh);
         if (payload.counts) {
           state.counts = payload.counts;
@@ -1955,7 +1960,7 @@
           }
         }
         renderList();
-        if (list) list.scrollTop = scrollTop;
+        if (list) list.scrollTop = Math.max(0, boundary - 12);
         updateLoadMoreVisibility();
         updateHeader();
         updateCounts();

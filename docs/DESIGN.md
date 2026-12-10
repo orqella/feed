@@ -985,7 +985,8 @@ The source scope respects channel labels, source folders and subfolders, view
 source-label/folder constraints, explicit source membership, and the
 hidden-sources visibility flag. Saved has no fetch path. The response includes
 only the newly inserted items that match the current channel, view, and search,
-so the client appends them below the existing list without resetting scroll.
+so the client appends them below the previous bottom and reveals the new batch
+without jumping back to the top.
 **Load more** appears only when the list is near its bottom, or when the list is
 short enough that it does not scroll. YouTube reports a note because its public
 channel feed stops at the latest 15 videos.

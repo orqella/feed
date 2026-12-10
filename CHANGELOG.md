@@ -9,8 +9,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
   belong to the visible scope, least recently fetched first.
 - Kinds with real backfill fetch an older page; other kinds refresh their
   current window. Wander therefore draws a fresh random batch on demand.
-- Fetched items are appended below the current list and the scroll position is
-  preserved, instead of reloading the channel at the top.
+- Fetched items are appended below the previous bottom and revealed in place,
+  instead of reloading the channel at the top.
 - **Load more** is revealed near the bottom of the list, or immediately when
   the list is short enough not to scroll.
 - Source selection respects channel labels, source folders and views, explicit
