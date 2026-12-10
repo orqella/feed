@@ -2,7 +2,7 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
-## Unreleased
+## 0.26.2
 
 - Link-only items now open the original page directly instead of an empty
   reader pane. This includes items with no readable text and no displayable
