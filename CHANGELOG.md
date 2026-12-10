@@ -2,6 +2,14 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## Unreleased
+
+- Link-only items now open the original page directly instead of an empty
+  reader pane. This includes items with no readable text and no displayable
+  media, plus YouTube and Twitch videos whose only media is a poster frame.
+  The item menu's **Reader mode** still forces the pane for an explicit
+  extraction attempt.
+
 ## 0.26.1
 
 - Retention now keeps any unsaved item fetched in the last 24 hours, even when

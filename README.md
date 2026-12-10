@@ -170,8 +170,9 @@ single binary; no runtime toolchain is required.
 5. Switch between **For You**, **Today**, the seeded **All** channel, **Saved**,
    or a custom channel. Channels are saved views; their editor chooses source
    membership and filters. All can be customized or deleted like any channel.
-6. Open an item to read it. Right-click or long-press items for save, hide,
-   feedback, reader mode, or the original page.
+6. Open an item to read it. Link-only items open their original page directly;
+   right-click or long-press items for save, hide, feedback, reader mode, or
+   the original page.
 
 Nothing is fetched until you add a source. The page remains usable when the
 sidecar is stopped.

@@ -1038,8 +1038,13 @@ items plus source, item, and saved counts.
 
 ### 10.2 Interactions
 
-- Click/Enter opens the reader and marks read after the configured delay
-  (default 5s; 0 disables automatic marking). `m` toggles read immediately.
+- Click/Enter opens the reader when the item has readable text or displayable
+  media, and marks read after the configured delay (default 5s; 0 disables
+  automatic marking). Link-only items—including YouTube/Twitch videos with no
+  description—open the original page directly instead of an empty pane, and
+  are marked read immediately when auto-read is on. The item menu's **Reader
+  mode** still forces the pane for an explicit extraction attempt. `m` toggles
+  read immediately.
 - `j`/`k` move, `o`/Enter open, `s` save, `h` hide, `r` refresh, `/` search,
   `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
@@ -1080,9 +1085,10 @@ items plus source, item, and saved counts.
 - **Reader mode** fetches the original page through the safe client, prefers
   `<article>`/`<main>`, strips page chrome, and sanitizes the result. It is not
   stored. The UI warns that the page host sees the request.
-- Video items open on the provider. Embedded players are deferred until
-  mobile module origins can carry the loopback proxy token; see Orqella ADR
-  0008, "Mobile module-origin proxy handshake" (proposed, unimplemented).
+- Video items without a description open on the provider; a video with readable
+  text can still open in Feed. Embedded players are deferred until mobile
+  module origins can carry the loopback proxy token; see Orqella ADR 0008,
+  "Mobile module-origin proxy handshake" (proposed, unimplemented).
 - The AI/About panel explains reader mode, remote images, backups, and the
   absence of telemetry.
 - A textual content warning is stored separately from the body and rendered

@@ -2153,13 +2153,38 @@
     if (app) app.dataset.reader = "open";
   };
 
-  const openItem = async (id) => {
+  const VIDEO_SOURCE_KINDS = new Set(["twitch", "youtube"]);
+
+  const readerHasContent = (detail) => {
+    const hasText = [detail.content_html, detail.content_text, detail.snippet].some(
+      (value) => typeof value === "string" && value.trim()
+    );
+    if (hasText || detail.content_warning || detail.sensitive_media) return true;
+    const media = Array.isArray(detail.media) ? detail.media : [];
+    // YouTube and Twitch media is only a poster frame. Without text it gives
+    // the reader nothing to read, so let the provider page own the item.
+    return media.length > 0 && !VIDEO_SOURCE_KINDS.has(detail.source_kind);
+  };
+
+  const openItem = async (id, { forceReader = false } = {}) => {
     const token = ++state.openToken;
     window.clearTimeout(state.readTimer);
     try {
       if (state.selected?.id && state.selected.id !== id) flushDwell();
       const detail = await api("GET", `/api/v1/items/${encodeURIComponent(id)}`);
       if (token !== state.openToken) return;
+      const href = safeLink(detail.url);
+      if (!forceReader && href && !readerHasContent(detail)) {
+        if (state.selected || state.manageOpen) closeReader();
+        state.activeIndex = state.items.findIndex((item) => item.id === id);
+        renderList();
+        recordInteraction(id, "open_original", "list");
+        const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
+        if (!detail.state?.read && autoReadSeconds > 0) markRead(id, true);
+        openExternalUrl(href);
+        closeRail();
+        return;
+      }
       state.selected = detail;
       state.manageOpen = false;
       state.openedAt = Date.now();
@@ -5370,7 +5395,7 @@
       const item = itemById(state.itemMenuId);
       closeItemMenu({ restoreFocus: false });
       if (!item) return;
-      if (state.selected?.id !== item.id) await openItem(item.id);
+      if (state.selected?.id !== item.id) await openItem(item.id, { forceReader: true });
       if (state.selected?.id !== item.id) return;
       if (state.readerMode) renderReader(state.selected);
       else await loadReaderMode();
@@ -5699,7 +5724,7 @@
       await loadRankStatus();
       await loadItems({ reset: true });
       const linked = new URLSearchParams(window.location.search).get("item");
-      if (linked) openItem(linked);
+      if (linked) openItem(linked, { forceReader: true });
     } catch (error) {
       handleOffline(error);
     }
