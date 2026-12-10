@@ -36,6 +36,9 @@ person, and never asks for an account or sends behavioral data anywhere.
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
   limit prunes the oldest unsaved items when needed.
+- **Keeps retention tunable per source.** A source can override the module
+  retention window, so a high-volume feed and a long-lived archive can coexist.
+  Saved items are never pruned.
 - **Keeps actions at the item.** Right-click or long-press an item for save,
   hide, feedback, reader mode, or the original page. The reader puts source and
   tags in a small collapsed footer so the body gets the space.
@@ -254,12 +257,13 @@ ask you for any private URL or token.
   `data/backups/`; the 20 newest backups are kept.
 - The rail's **Auto: on/off** control pauses or resumes scheduled refreshes;
   manual refresh and backfill remain available.
-- Prune removes items past the configured retention period. Items fetched in
-  the last 24 hours are kept for at least a day, even if their published date
-  is older. A database size limit (MB) independently removes the oldest
-  unsaved items when the file grows too large; size pressure bypasses the
-  one-day grace. Saved items are never removed; if saved items alone exceed the
-  limit, Feed warns instead of deleting them. Hidden items are not exempt.
+- Prune removes items past their source's retention limit: the module default,
+  unless the source has its own override. Items fetched in the last 24 hours
+  are kept for at least a day, even if their published date is older. A
+  database size limit (MB) independently removes the oldest unsaved items when
+  the file grows too large; size pressure bypasses the one-day grace. Saved
+  items are never removed; if saved items alone exceed the limit, Feed warns
+  instead of deleting them. Hidden items are not exempt.
 - Config export/import moves feeds, channels, filters, membership, and folders
   between installs as JSON. Approve the module's **Downloads** permission to
   save the export file from the dialog. Config JSON can contain API keys stored

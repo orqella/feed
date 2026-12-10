@@ -2,6 +2,14 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.28.0
+
+- Add an optional per-source retention override. Leave it blank to use the
+  module default, or set 1–3,650 days for that source. Saved items and the
+  one-day fetch grace are unchanged.
+- Expose the override in the source editor, sources API, MCP source creation,
+  and config export/import.
+
 ## 0.27.1
 
 - Replace the per-provider source catalog with a generic source setup guide

@@ -34,6 +34,12 @@
       "type": "integer",
       "minimum": 60,
       "description": "Refresh interval in seconds. The adapter and module clamp invalid values."
+    },
+    "retention_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3650,
+      "description": "Optional per-source retention override in days. Omit or set null to use the module default."
     }
   },
   "required": ["kind", "config"],

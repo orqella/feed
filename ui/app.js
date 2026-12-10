@@ -3083,6 +3083,14 @@
       }
       const labels = $("feed-source-labels");
       if (labels) labels.value = (source?.labels || []).join(", ");
+      const retention = $("feed-source-retention-days");
+      if (retention) {
+        retention.value = source?.retention_days ? String(source.retention_days) : "";
+        const defaultDays = Number(state.status?.config?.retention_days || 0);
+        retention.placeholder = defaultDays
+          ? `Use default (${defaultDays} days)`
+          : "Use module default";
+      }
       fillFolderSelect(
         $("feed-source-folder"),
         source?.folder_id || "",
@@ -3148,6 +3156,18 @@
       .filter(Boolean);
     const enabled = Boolean($("feed-source-enabled")?.checked);
     const hidden = Boolean($("feed-source-hidden")?.checked);
+    const retentionRaw = String($("feed-source-retention-days")?.value || "").trim();
+    const retentionDays = retentionRaw ? Number(retentionRaw) : null;
+    if (
+      retentionDays !== null &&
+      (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650)
+    ) {
+      if (status) {
+        status.textContent = "Retention must be between 1 and 3650 days, or blank for the default.";
+        status.dataset.tone = "bad";
+      }
+      return;
+    }
     const body = {
       kind,
       config,
@@ -3156,6 +3176,7 @@
       hidden,
       folder_id: $("feed-source-folder")?.value || "",
       interval_seconds: Math.max(60, Math.round((intervalMinutes || 15) * 60)),
+      retention_days: retentionDays,
     };
     if (name) body.name = name;
     try {
@@ -4715,9 +4736,9 @@
     const limit = state.status?.config?.db_size_limit_bytes || 0;
     const confirmed = await showConfirm({
       title: "Prune now?",
-      message: `Remove items older than ${
-        retention ?? "the configured"
-      } days${
+      message: `Remove items past each source's retention limit (module default ${
+        retention ?? "configured"
+      } days; source overrides apply)${
         limit ? " and prune the oldest unsaved items to the database size limit" : ""
       }? Saved items are kept.`,
       confirmLabel: "Prune now",
@@ -4769,7 +4790,7 @@
     const total = (Number(storage.db_bytes) || 0) + (Number(storage.wal_bytes) || 0);
     const savedBytes = Number(storage.saved_bytes) || 0;
     const parts = [];
-    if (retention) parts.push(`retention ${retention} days`);
+    if (retention) parts.push(`retention default ${retention} days (source overrides apply)`);
     parts.push(
       limit
         ? `database ${fmtBytes(total)} of ${fmtBytes(limit)}`

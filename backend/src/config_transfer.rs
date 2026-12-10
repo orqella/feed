@@ -44,6 +44,8 @@ pub struct ConfigSource {
     #[serde(default)]
     pub interval_seconds: Option<u64>,
     #[serde(default)]
+    pub retention_days: Option<u64>,
+    #[serde(default)]
     pub folder: Vec<String>,
 }
 
@@ -321,6 +323,7 @@ pub async fn build_export(
             enabled: source.enabled(),
             hidden: source.hidden != 0,
             interval_seconds: Some(source.interval_seconds as u64),
+            retention_days: source.retention_days.map(|days| days as u64),
             folder: source
                 .folder_id
                 .as_deref()
@@ -431,7 +434,7 @@ fn unique_channel_name(name: &str, existing: &mut HashSet<String>) -> String {
 fn validate_source(
     registry: &AdapterRegistry,
     source: &ConfigSource,
-) -> Result<(String, Value, u64), String> {
+) -> Result<(String, Value, u64, Option<i64>), String> {
     let adapter = registry
         .get(&source.kind)
         .ok_or_else(|| format!("unknown source kind `{}`", source.kind))?;
@@ -450,7 +453,20 @@ fn validate_source(
         .interval_seconds
         .unwrap_or_else(|| adapter.default_interval_seconds())
         .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
-    Ok((name, validated.config, interval))
+    let retention_days = match source.retention_days {
+        None => None,
+        Some(days) if (1..=repo::SOURCE_RETENTION_MAX_DAYS as u64).contains(&days) => {
+            Some(days as i64)
+        }
+        Some(_) => {
+            return Err(format!(
+                "{}: retention must be between 1 and {} days",
+                source.name,
+                repo::SOURCE_RETENTION_MAX_DAYS
+            ));
+        }
+    };
+    Ok((name, validated.config, interval, retention_days))
 }
 
 async fn credential_error(
@@ -503,7 +519,7 @@ pub async fn inspect(
     let mut sources = Vec::new();
     for source in &file.sources {
         let preview = match validate_source(registry, source) {
-            Ok((name, config, _)) => {
+            Ok((name, config, _, _)) => {
                 let credential_error =
                     credential_error(pool, registry, &source.kind, &config).await;
                 if let Some(message) = &credential_error {
@@ -631,7 +647,7 @@ pub async fn import(
                 continue;
             }
         };
-        let (name, config, interval) = validated;
+        let (name, config, interval, retention_days) = validated;
         if let Some(error) = credential_error(pool, registry, &source.kind, &config).await {
             errors.push(error);
             continue;
@@ -677,6 +693,7 @@ pub async fn import(
                 hidden: source.hidden,
                 folder_id,
                 interval_seconds: interval as i64,
+                retention_days,
             },
         )
         .await?;
@@ -860,6 +877,7 @@ mod tests {
         let source = repo::create_source(
             &pool,
             repo::NewSource {
+                retention_days: Some(14),
                 kind: "rss".to_string(),
                 name: "Exported feed".to_string(),
                 config: serde_json::json!({"url": "https://example.com/feed"}),
@@ -924,6 +942,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(file.sources.len(), 1);
+        assert_eq!(file.sources[0].retention_days, Some(14));
         assert_eq!(file.channels.len(), 1);
         assert_eq!(file.channels[0].source_keys.len(), 1);
         assert!(!file.channels[0].all_sources);
@@ -1020,6 +1039,32 @@ mod tests {
         assert!(inspected.errors.is_empty(), "{:?}", inspected.errors);
         assert_eq!(inspected.sources.len(), 3);
         assert_eq!(inspected.channels.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn imports_source_retention_override() {
+        let pool = test_pool().await;
+        let registry = AdapterRegistry::built_in();
+        let content = serde_json::json!({
+            "format": CONFIG_FORMAT,
+            "version": CONFIG_VERSION,
+            "sources": [{
+                "key": "source-1",
+                "name": "Retained feed",
+                "kind": "rss",
+                "config": { "url": "https://example.com/retained" },
+                "retention_days": 21
+            }],
+            "channels": []
+        })
+        .to_string();
+        let result = import(&pool, &registry, &content, &["source-1".to_string()], &[])
+            .await
+            .unwrap();
+        assert_eq!(result.imported_sources, 1);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let sources = repo::list_sources(&pool).await.unwrap();
+        assert_eq!(sources[0].retention_days, Some(21));
     }
 
     #[test]

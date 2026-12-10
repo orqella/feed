@@ -513,6 +513,22 @@ async fn validate_source_folder(
     Ok(Some(folder_id))
 }
 
+fn validate_source_retention(days: Option<u64>) -> Result<Option<i64>, ApiError> {
+    let Some(days) = days else {
+        return Ok(None);
+    };
+    if (1..=repo::SOURCE_RETENTION_MAX_DAYS as u64).contains(&days) {
+        return Ok(Some(days as i64));
+    }
+    Err(ApiError::bad_request(
+        "invalid_retention",
+        format!(
+            "Retention must be between 1 and {} days.",
+            repo::SOURCE_RETENTION_MAX_DAYS
+        ),
+    ))
+}
+
 #[derive(Serialize)]
 struct SchedulerStatus {
     running: bool,
@@ -644,6 +660,8 @@ struct CreateSourceRequest {
     folder_id: Option<String>,
     #[serde(default)]
     interval_seconds: Option<u64>,
+    #[serde(default)]
+    retention_days: Option<u64>,
 }
 
 async fn insert_source(
@@ -669,6 +687,7 @@ async fn insert_source(
         .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
     let labels = body.labels.unwrap_or(validated.labels);
     let folder_id = validate_source_folder(state, body.folder_id).await?;
+    let retention_days = validate_source_retention(body.retention_days)?;
 
     let source = repo::create_source(
         &state.pool,
@@ -681,6 +700,7 @@ async fn insert_source(
             hidden: body.hidden.unwrap_or(false),
             folder_id,
             interval_seconds: interval as i64,
+            retention_days,
         },
     )
     .await
@@ -700,6 +720,32 @@ async fn create_source(
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
+#[derive(Debug, Default)]
+enum NullableRetention {
+    #[default]
+    Missing,
+    Days(u64),
+    Null,
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for NullableRetention {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value {
+            Value::Null => Self::Null,
+            Value::Number(number) => match number.as_u64() {
+                Some(days) => Self::Days(days),
+                None => Self::Invalid,
+            },
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct PatchSourceRequest {
     #[serde(default)]
@@ -716,6 +762,8 @@ struct PatchSourceRequest {
     folder_id: Option<String>,
     #[serde(default)]
     interval_seconds: Option<u64>,
+    #[serde(default)]
+    retention_days: NullableRetention,
 }
 
 async fn update_source(
@@ -752,6 +800,17 @@ async fn update_source(
         Some(raw) => validate_source_folder(&state, Some(raw)).await?,
         None => existing.folder_id.clone(),
     };
+    let retention_days = match body.retention_days {
+        NullableRetention::Missing => existing.retention_days,
+        NullableRetention::Null => None,
+        NullableRetention::Days(days) => validate_source_retention(Some(days))?,
+        NullableRetention::Invalid => {
+            return Err(ApiError::bad_request(
+                "invalid_retention",
+                "Retention must be a whole number of days or null.",
+            ));
+        }
+    };
 
     let updated = repo::update_source(
         &state.pool,
@@ -764,6 +823,7 @@ async fn update_source(
             hidden: body.hidden.unwrap_or(existing.hidden != 0),
             folder_id,
             interval_seconds: interval as i64,
+            retention_days,
             reset_fetch_state,
         },
     )
@@ -2938,6 +2998,7 @@ fn mcp_source_summary(source: &SourceView) -> Value {
         "hidden": source.hidden,
         "folder_id": source.folder_id,
         "interval_seconds": source.interval_seconds,
+        "retention_days": source.retention_days,
         "item_count": source.item_count,
         "last_success_at": source.last_success_at,
         "last_error": source.last_error,
@@ -3236,6 +3297,7 @@ async fn import(
                     hidden: false,
                     folder_id: None,
                     interval_seconds: adapter.default_interval_seconds() as i64,
+                    retention_days: None,
                 });
             }
             if !pending.is_empty() {
@@ -3342,6 +3404,20 @@ async fn import(
                     .and_then(Value::as_u64)
                     .unwrap_or_else(|| adapter.default_interval_seconds())
                     .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+                let retention_days = entry.get("retention_days").and_then(Value::as_u64);
+                let retention_days = match retention_days {
+                    None => None,
+                    Some(days) if (1..=repo::SOURCE_RETENTION_MAX_DAYS as u64).contains(&days) => {
+                        Some(days as i64)
+                    }
+                    Some(_) => {
+                        errors.push(format!(
+                            "entry {index}: retention must be between 1 and {} days",
+                            repo::SOURCE_RETENTION_MAX_DAYS
+                        ));
+                        continue;
+                    }
+                };
                 pending.push(repo::NewSource {
                     kind: kind.to_string(),
                     name,
@@ -3351,6 +3427,7 @@ async fn import(
                     hidden,
                     folder_id: None,
                     interval_seconds: interval as i64,
+                    retention_days,
                 });
             }
             if !pending.is_empty() {
@@ -3776,6 +3853,7 @@ mod tests {
         enabled: bool,
     ) -> SourceRow {
         SourceRow {
+            retention_days: None,
             id: id.to_string(),
             kind: "rss".to_string(),
             name: name.to_string(),
@@ -3984,6 +4062,77 @@ mod tests {
         assert_eq!(json["sources"].as_array().unwrap().len(), 1);
         assert_eq!(json["sources"][0]["kind"], "rss");
     }
+    #[tokio::test]
+    async fn source_retention_override_round_trips_and_validates() {
+        let app = router(test_state().await);
+        async fn call(
+            app: &axum::Router,
+            method: &str,
+            uri: &str,
+            payload: serde_json::Value,
+        ) -> (StatusCode, serde_json::Value) {
+            let (name, value) = token_header();
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(name, value)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let json = if body.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null)
+            };
+            (status, json)
+        }
+
+        let base = serde_json::json!({
+            "kind": "rss",
+            "name": "Retention feed",
+            "config": { "url": "https://example.com/retention.xml" }
+        });
+        let mut invalid = base.clone();
+        invalid["retention_days"] = serde_json::json!(0);
+        let (status, _) = call(&app, "POST", "/api/v1/sources", invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let mut create = base;
+        create["retention_days"] = serde_json::json!(14);
+        let (status, source) = call(&app, "POST", "/api/v1/sources", create).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(source["retention_days"], 14);
+        let id = source["id"].as_str().unwrap().to_string();
+
+        let (status, source) = call(
+            &app,
+            "PATCH",
+            &format!("/api/v1/sources/{id}"),
+            serde_json::json!({ "retention_days": 3 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(source["retention_days"], 3);
+
+        let (status, source) = call(
+            &app,
+            "PATCH",
+            &format!("/api/v1/sources/{id}"),
+            serde_json::json!({ "retention_days": null }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(source["retention_days"], serde_json::Value::Null);
+    }
+
     #[tokio::test]
     async fn credentials_gate_authenticated_sources() {
         let app = router(test_state().await);
@@ -4602,6 +4751,7 @@ mod tests {
         let source = repo::create_source(
             &state.pool,
             repo::NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Ranking".to_string(),
                 config: serde_json::json!({"url": "https://example.com/feed"}),

@@ -18,7 +18,7 @@ use crate::{
 };
 
 const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, hidden, \
-    folder_id, interval_seconds, next_fetch_at, etag, last_modified, cursor_json, \
+    folder_id, interval_seconds, retention_days, next_fetch_at, etag, last_modified, cursor_json, \
     backfill_cursor_json, last_fetch_at, last_success_at, last_error, last_error_kind, \
     consecutive_failures, created_at";
 
@@ -190,6 +190,7 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
         hidden: source.hidden != 0,
         folder_id: source.folder_id,
         interval_seconds: source.interval_seconds,
+        retention_days: source.retention_days,
         next_fetch_at: source.next_fetch_at,
         last_fetch_at: source.last_fetch_at,
         last_success_at: source.last_success_at,
@@ -203,6 +204,8 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
     }
 }
 
+pub const SOURCE_RETENTION_MAX_DAYS: i64 = 3650;
+
 pub struct NewSource {
     pub kind: String,
     pub name: String,
@@ -212,6 +215,7 @@ pub struct NewSource {
     pub hidden: bool,
     pub folder_id: Option<String>,
     pub interval_seconds: i64,
+    pub retention_days: Option<i64>,
 }
 
 pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result<SourceRow> {
@@ -222,8 +226,8 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     sqlx::query(
         "INSERT INTO sources
          (id, kind, name, config_json, labels_json, enabled, hidden, folder_id, interval_seconds,
-          next_fetch_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          retention_days, next_fetch_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&source.kind)
@@ -234,6 +238,7 @@ pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result
     .bind(if source.hidden { 1i64 } else { 0i64 })
     .bind(&source.folder_id)
     .bind(source.interval_seconds)
+    .bind(source.retention_days)
     .bind(&now)
     .bind(&now)
     .bind(&now)
@@ -258,8 +263,8 @@ pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx:
         sqlx::query(
             "INSERT INTO sources
              (id, kind, name, config_json, labels_json, enabled, hidden, interval_seconds,
-              next_fetch_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              retention_days, next_fetch_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&source.kind)
@@ -269,6 +274,7 @@ pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx:
         .bind(if source.enabled { 1i64 } else { 0i64 })
         .bind(if source.hidden { 1i64 } else { 0i64 })
         .bind(source.interval_seconds)
+        .bind(source.retention_days)
         .bind(&now)
         .bind(&now)
         .bind(&now)
@@ -291,6 +297,7 @@ pub struct SourceUpdate {
     pub hidden: bool,
     pub folder_id: Option<String>,
     pub interval_seconds: i64,
+    pub retention_days: Option<i64>,
     pub reset_fetch_state: bool,
 }
 
@@ -305,8 +312,8 @@ pub async fn update_source(
     let result = if update.reset_fetch_state {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, folder_id = ?, interval_seconds = ?, next_fetch_at = ?, etag = NULL,
-             last_modified = NULL, cursor_json = NULL, backfill_cursor_json = NULL,
+             hidden = ?, folder_id = ?, interval_seconds = ?, retention_days = ?, next_fetch_at = ?,
+             etag = NULL, last_modified = NULL, cursor_json = NULL, backfill_cursor_json = NULL,
              last_error = NULL, last_error_kind = NULL, consecutive_failures = 0, updated_at = ?
              WHERE id = ?",
         )
@@ -317,6 +324,7 @@ pub async fn update_source(
         .bind(if update.hidden { 1i64 } else { 0i64 })
         .bind(&update.folder_id)
         .bind(update.interval_seconds)
+        .bind(update.retention_days)
         .bind(&now)
         .bind(&now)
         .bind(id)
@@ -325,7 +333,8 @@ pub async fn update_source(
     } else {
         sqlx::query(
             "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, folder_id = ?, interval_seconds = ?, updated_at = ? WHERE id = ?",
+             hidden = ?, folder_id = ?, interval_seconds = ?, retention_days = ?, updated_at = ?
+             WHERE id = ?",
         )
         .bind(&update.name)
         .bind(config_json)
@@ -334,6 +343,7 @@ pub async fn update_source(
         .bind(if update.hidden { 1i64 } else { 0i64 })
         .bind(&update.folder_id)
         .bind(update.interval_seconds)
+        .bind(update.retention_days)
         .bind(&now)
         .bind(id)
         .execute(pool)
@@ -2685,14 +2695,19 @@ pub async fn prune(
         "DELETE FROM items
          WHERE id IN (
            SELECT i.id FROM items i
+           JOIN sources s ON s.id = i.source_id
            LEFT JOIN item_state st ON st.item_id = i.id
            WHERE st.saved_at IS NULL
-             AND COALESCE(i.published_at, i.fetched_at) < ?
              AND i.fetched_at < ?
+             AND COALESCE(i.published_at, i.fetched_at) <
+                 CASE
+                   WHEN s.retention_days IS NULL THEN ?
+                   ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || s.retention_days || ' days')
+                 END
          )",
     )
-    .bind(&cutoff)
     .bind(&fetched_grace_cutoff)
+    .bind(&cutoff)
     .execute(&mut *tx)
     .await?
     .rows_affected() as usize;
@@ -3079,6 +3094,7 @@ mod tests {
         let first = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "First".to_string(),
                 config: serde_json::json!({"url": "https://example.com/one"}),
@@ -3094,6 +3110,7 @@ mod tests {
         let second = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Second".to_string(),
                 config: serde_json::json!({"url": "https://example.com/two"}),
@@ -3247,6 +3264,7 @@ mod tests {
         let alpha = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Alpha".to_string(),
                 config: serde_json::json!({"url": "https://alpha.example/feed"}),
@@ -3262,6 +3280,7 @@ mod tests {
         let beta = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Beta".to_string(),
                 config: serde_json::json!({"url": "https://beta.example/feed"}),
@@ -3512,6 +3531,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Channel".to_string(),
                 config: serde_json::json!({"url": "https://example.com/feed"}),
@@ -3545,6 +3565,7 @@ mod tests {
         let creator = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Creator".to_string(),
                 config: serde_json::json!({"url": "https://creator.example/feed"}),
@@ -3560,6 +3581,7 @@ mod tests {
         let clips = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Clips".to_string(),
                 config: serde_json::json!({"url": "https://clips.example/feed"}),
@@ -3669,6 +3691,7 @@ mod tests {
                 create_source(
                     &pool,
                     NewSource {
+                        retention_days: None,
                         kind: "rss".to_string(),
                         name,
                         config: serde_json::json!({ "url": url }),
@@ -3792,6 +3815,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Doomed".to_string(),
                 config: serde_json::json!({"url": "https://doomed.example/feed"}),
@@ -3817,6 +3841,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Warned".to_string(),
                 config: serde_json::json!({"url": "https://example.com/feed"}),
@@ -3888,6 +3913,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Only".to_string(),
                 config: serde_json::json!({"url": "https://only.example/feed"}),
@@ -3958,6 +3984,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Generation".to_string(),
                 config: serde_json::json!({"url": "https://generation.example/feed"}),
@@ -4019,6 +4046,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Domains".to_string(),
                 config: serde_json::json!({"url": "https://domains.example/feed"}),
@@ -4104,6 +4132,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Hidden source".to_string(),
                 config: serde_json::json!({"url": "https://hidden.example/feed"}),
@@ -4146,6 +4175,7 @@ mod tests {
             &pool,
             &source.id,
             SourceUpdate {
+                retention_days: None,
                 name: source.name.clone(),
                 config: source.config(),
                 labels: source.labels(),
@@ -4192,6 +4222,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Legacy".to_string(),
                 config: serde_json::json!({"url": "https://legacy.example/feed"}),
@@ -4240,6 +4271,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Bulk".to_string(),
                 config: serde_json::json!({"url": "https://bulk.example/feed"}),
@@ -4319,6 +4351,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Preview".to_string(),
                 config: serde_json::json!({"url": "https://preview.example/feed"}),
@@ -4397,6 +4430,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Retention".to_string(),
                 config: serde_json::json!({"url": "https://retention.example/feed"}),
@@ -4491,11 +4525,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retention_prune_uses_per_source_overrides() {
+        let pool = test_pool().await;
+        let make_source = |name: &str, path: &str, retention_days| {
+            let pool = pool.clone();
+            let name = name.to_string();
+            let path = path.to_string();
+            async move {
+                create_source(
+                    &pool,
+                    NewSource {
+                        kind: "rss".to_string(),
+                        name,
+                        config: serde_json::json!({ "url": path }),
+                        labels: Vec::new(),
+                        enabled: true,
+                        hidden: false,
+                        folder_id: None,
+                        interval_seconds: 1800,
+                        retention_days,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let short = make_source(
+            "Short retention",
+            "https://retention.example/short",
+            Some(2),
+        )
+        .await;
+        let default = make_source(
+            "Default retention",
+            "https://retention.example/default",
+            None,
+        )
+        .await;
+        let long = make_source(
+            "Long retention",
+            "https://retention.example/long",
+            Some(1000),
+        )
+        .await;
+
+        let old = Utc::now() - chrono::Duration::days(10);
+        for (source, external_id, title, path) in [
+            (
+                &short,
+                "short-old",
+                "Short old item",
+                "https://retention.example/short-old",
+            ),
+            (
+                &default,
+                "default-old",
+                "Default old item",
+                "https://retention.example/default-old",
+            ),
+            (
+                &long,
+                "long-old",
+                "Long old item",
+                "https://retention.example/long-old",
+            ),
+        ] {
+            let mut item = channel_item(external_id, path, title, &[], "en", Vec::new());
+            item.item.published_at = Some(old);
+            upsert_items(&pool, &source.id, &[item], false)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE items SET fetched_at = ? WHERE source_id = ? AND external_id = ?")
+                .bind(old.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .bind(&source.id)
+                .bind(external_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(prune(&pool, 30, false).await.unwrap(), 1);
+        let page = list_items(
+            &pool,
+            &ItemQuery {
+                channel: "all".to_string(),
+                state: "all".to_string(),
+                sort: "new".to_string(),
+                limit: 10,
+                ..ItemQuery::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let titles: Vec<&str> = page.items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"Default old item"));
+        assert!(titles.contains(&"Long old item"));
+    }
+
+    #[tokio::test]
     async fn retention_prune_keeps_old_but_freshly_fetched_items_for_a_day() {
         let pool = test_pool().await;
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Retention grace".to_string(),
                 config: serde_json::json!({"url": "https://retention.example/grace"}),
@@ -4575,6 +4710,7 @@ mod tests {
         let source = create_source(
             &pool,
             NewSource {
+                retention_days: None,
                 kind: "rss".to_string(),
                 name: "Size".to_string(),
                 config: serde_json::json!({"url": "https://size.example/feed"}),

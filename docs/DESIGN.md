@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.27.1. M1 (link feeds, RSS/Atom, gallery support, reader, source
+Status: v0.28.0. M1 (link feeds, RSS/Atom, gallery support, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -104,7 +104,8 @@ Examples:
 | `github` | one repository plus releases, tags, or commits |
 
 Sources have a user-editable name, labels (for channel rules), an interval, an
-enabled flag, a hidden flag, and health state. A source can be paused without
+optional retention override, an enabled flag, a hidden flag, and health state.
+A source can be paused without
 deleting its items. A hidden source keeps polling. By default its sidebar row and all of its items
 are excluded from every channel, search, and count. Enabling **Show hidden
 sources, channels, and their items** reveals the row and includes those items
@@ -318,6 +319,7 @@ CREATE TABLE sources (
   labels_json           TEXT NOT NULL DEFAULT '[]',
   enabled               INTEGER NOT NULL DEFAULT 1,
   interval_seconds      INTEGER NOT NULL,
+  retention_days        INTEGER,
   next_fetch_at         TEXT,
   etag                  TEXT,
   last_modified         TEXT,
@@ -1136,7 +1138,9 @@ items plus source, item, and saved counts.
   `sources/test` before saving. The **Custom JSON API** kind exposes a JSON
   field-mapping editor; see [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The user can save anyway if the test fails
   (with the error shown), because instances can be temporarily down.
-- Edit source: same form; changing the interval or config resets backoff.
+- Edit source: same form; changing the interval or config resets backoff. A
+  blank retention override uses the module default; a value from 1 to 3,650
+  days applies only to that source.
 - Source health: last success, last error, next fetch, item count, a manual
   refresh, and an "Older" action for backfill-capable kinds. The source actions
   menu also offers Edit, Duplicate, and Delete from both the rail and the
@@ -1402,10 +1406,12 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - `POST /api/v1/maintenance/backup` runs `VACUUM INTO` under `data/backups/`
   and keeps the 20 newest backups; the UI exposes it in **Sources →
   Maintenance**.
-- Retention deletes items older than `retention_days` unless `item_state.
-  saved_at` is set. An item fetched within the last 24 hours is always kept,
-  even when its published date is older than the retention window. Saved items
-  are never deleted by retention or size pruning.
+- Retention deletes items older than their source's effective limit: the
+  per-source `retention_days` override when set, otherwise the module-wide
+  `retention_days` default. Saved items are always excluded. An item fetched
+  within the last 24 hours is always kept, even when its published date is
+  older than the effective window. Saved items are never deleted by retention
+  or size pruning.
 - `db_size_limit_mb` (0 disables) is a physical limit on `feed.db` plus its
   WAL. When exceeded, the maintenance pass clears disposable media cache,
   compacts the database, and then deletes the oldest unsaved items in bounded
