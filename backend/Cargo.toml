@@ -20,6 +20,7 @@ html2text = "0.17"
 model2vec-rs = { version = "0.6", default-features = false, features = ["fancy-regex", "local-only"] }
 pulldown-cmark = "0.13"
 rand = "0.9"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "gzip", "brotli", "deflate", "json", "http2"] }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
@@ -8,158 +7,13 @@ use super::{
     host_of, optional_text, require_text,
 };
 use crate::model::{Media, NormalizedItem};
+use crate::pipeline::mapping::Mapping;
 
 /// A declarative JSON API adapter. The config carries a URL and a small
 /// mapping document, so a new public JSON source can be added without a
 /// rebuild. It deliberately has no scripting hooks: every request still goes
 /// through the safe client and every field is plain data.
 pub struct JsonApiAdapter;
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-struct Mapping {
-    items: Option<String>,
-    id: Option<String>,
-    title: Option<String>,
-    title_template: Option<String>,
-    url: Option<String>,
-    url_fallback: Option<String>,
-    url_template: Option<String>,
-    published: Option<String>,
-    author: Option<String>,
-    author_url: Option<String>,
-    author_url_template: Option<String>,
-    summary: Option<String>,
-    content: Option<String>,
-    content_format: Option<String>,
-    tags: Option<String>,
-    tags_separator: Option<String>,
-    language: Option<String>,
-    default_language: Option<String>,
-    media: Option<String>,
-    media_url: Option<String>,
-    media_preview: Option<String>,
-    media_alt: Option<String>,
-    media_width: Option<String>,
-    media_height: Option<String>,
-    score: Option<String>,
-    comments: Option<String>,
-    content_warning: Option<String>,
-    sensitive_media: Option<String>,
-    sensitive_media_values: Option<Vec<String>>,
-    next_url: Option<String>,
-}
-
-impl Default for Mapping {
-    fn default() -> Self {
-        Self {
-            items: None,
-            id: Some("id".to_string()),
-            title: Some("title".to_string()),
-            title_template: None,
-            url: Some("url".to_string()),
-            url_fallback: None,
-            url_template: None,
-            published: Some("published_at".to_string()),
-            author: Some("author".to_string()),
-            author_url: Some("author_url".to_string()),
-            author_url_template: None,
-            summary: Some("summary".to_string()),
-            content: Some("content".to_string()),
-            content_format: None,
-            tags: Some("tags".to_string()),
-            tags_separator: None,
-            language: Some("language".to_string()),
-            default_language: None,
-            media: Some("media".to_string()),
-            media_url: Some("url".to_string()),
-            media_preview: None,
-            media_alt: Some("alt".to_string()),
-            media_width: Some("width".to_string()),
-            media_height: Some("height".to_string()),
-            score: Some("score".to_string()),
-            comments: Some("comments".to_string()),
-            content_warning: Some("content_warning".to_string()),
-            sensitive_media: None,
-            sensitive_media_values: None,
-            next_url: None,
-        }
-    }
-}
-
-impl Mapping {
-    fn from_config(config: &Value) -> Result<Self, AdapterError> {
-        let Some(raw) = config.get("mapping") else {
-            return Ok(Self::default());
-        };
-        if raw.is_null() {
-            return Ok(Self::default());
-        }
-        let raw = if let Some(text) = raw.as_str() {
-            serde_json::from_str::<Value>(text).map_err(|error| {
-                AdapterError::InvalidConfig(format!("mapping is not valid JSON: {error}"))
-            })?
-        } else {
-            raw.clone()
-        };
-        if !raw.is_object() {
-            return Err(AdapterError::InvalidConfig(
-                "mapping must be a JSON object".to_string(),
-            ));
-        }
-        let mapping: Self = serde_json::from_value(raw)
-            .map_err(|error| AdapterError::InvalidConfig(format!("invalid mapping: {error}")))?;
-        if let Some(format) = mapping.content_format.as_deref()
-            && !matches!(format, "auto" | "html" | "text")
-        {
-            return Err(AdapterError::InvalidConfig(
-                "mapping.content_format must be auto, html, or text".to_string(),
-            ));
-        }
-        for (name, path) in [
-            ("items", &mapping.items),
-            ("id", &mapping.id),
-            ("title", &mapping.title),
-            ("title_template", &mapping.title_template),
-            ("url", &mapping.url),
-            ("url_fallback", &mapping.url_fallback),
-            ("url_template", &mapping.url_template),
-            ("published", &mapping.published),
-            ("author", &mapping.author),
-            ("author_url", &mapping.author_url),
-            ("author_url_template", &mapping.author_url_template),
-            ("summary", &mapping.summary),
-            ("content", &mapping.content),
-            ("tags", &mapping.tags),
-            ("language", &mapping.language),
-            ("media", &mapping.media),
-            ("media_url", &mapping.media_url),
-            ("media_preview", &mapping.media_preview),
-            ("media_alt", &mapping.media_alt),
-            ("media_width", &mapping.media_width),
-            ("media_height", &mapping.media_height),
-            ("score", &mapping.score),
-            ("comments", &mapping.comments),
-            ("content_warning", &mapping.content_warning),
-            ("sensitive_media", &mapping.sensitive_media),
-            ("next_url", &mapping.next_url),
-        ] {
-            if let Some(path) = path
-                && path.trim().is_empty()
-            {
-                return Err(AdapterError::InvalidConfig(format!(
-                    "mapping.{name} must not be empty"
-                )));
-            }
-        }
-        if mapping.tags_separator.as_deref().is_some_and(str::is_empty) {
-            return Err(AdapterError::InvalidConfig(
-                "mapping.tags_separator must not be empty".to_string(),
-            ));
-        }
-        Ok(mapping)
-    }
-}
 
 #[async_trait]
 impl Adapter for JsonApiAdapter {
@@ -506,37 +360,14 @@ fn map_media(value: &Value, mapping: &Mapping, base_url: &str, item: &Value) -> 
 }
 
 fn path_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Some(value);
-    }
-    if path.starts_with('/') {
-        return value.pointer(path);
-    }
-    let mut current = value;
-    for part in path.split('.') {
-        current = if let Ok(index) = part.parse::<usize>() {
-            current.get(index)?
-        } else {
-            current.get(part)?
-        };
-    }
-    Some(current)
+    crate::pipeline::path::resolve(value, path)
 }
 
 fn expand_template(template: &str, item: &Value) -> Option<String> {
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let end = after.find('}')?;
-        let path = &after[..end];
-        out.push_str(path_value(item, path).and_then(value_string)?.as_str());
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    (!out.is_empty()).then_some(out)
+    let template = crate::pipeline::template::Template::parse(template).ok()?;
+    let rendered = template.render_string(item).ok()?;
+    let rendered = rendered.trim();
+    (!rendered.is_empty()).then(|| rendered.to_string())
 }
 
 fn value_string(value: &Value) -> Option<String> {

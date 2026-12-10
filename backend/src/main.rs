@@ -11,6 +11,7 @@ mod ingest;
 mod model;
 mod normalize;
 mod opml;
+mod pipeline;
 mod rank;
 mod readability;
 mod recipes;

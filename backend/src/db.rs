@@ -231,3 +231,38 @@ pub(crate) fn file_sizes(db_path: &Path) -> (u64, u64) {
 fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+
+    #[tokio::test]
+    async fn migrations_add_pipeline_source_metadata() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+
+        let rows = sqlx::query("PRAGMA table_info(sources)")
+            .fetch_all(&pool)
+            .await
+            .expect("table info");
+        let mut found = std::collections::HashMap::new();
+        for row in rows {
+            let name: String = row.get("name");
+            let default: Option<String> = row.try_get("dflt_value").ok();
+            found.insert(name, default);
+        }
+        assert!(found.contains_key("template"));
+        assert_eq!(
+            found.get("content_mode").and_then(|value| value.as_deref()),
+            Some("'article'")
+        );
+    }
+}

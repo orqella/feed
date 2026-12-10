@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{
-    ACCEPT, CONTENT_TYPE, ETAG, HeaderMap, LAST_MODIFIED, LOCATION, RETRY_AFTER,
+    ACCEPT, CONTENT_TYPE, ETAG, HeaderMap, LAST_MODIFIED, LINK, LOCATION, RETRY_AFTER,
 };
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
@@ -41,6 +41,10 @@ pub struct HttpResponse {
     pub last_modified: Option<String>,
     pub retry_after: Option<String>,
     pub content_type: Option<String>,
+    /// The RFC 8288 Link header, used by pagination modes. No other arbitrary
+    /// response headers are exposed.
+    #[allow(dead_code)] // consumed by the pipeline pagination phase
+    pub link: Option<String>,
     pub truncated: bool,
 }
 
@@ -139,11 +143,28 @@ impl SafeClient {
         body: &serde_json::Value,
         max_bytes: usize,
     ) -> Result<HttpResponse, HttpError> {
+        self.post_json_with_headers(raw_url, body, &[], max_bytes)
+            .await
+    }
+
+    /// POST JSON with caller-provided, allowlisted headers. The pipeline
+    /// runner uses this for provider authentication without exposing a general
+    /// header escape hatch.
+    pub async fn post_json_with_headers(
+        &self,
+        raw_url: &str,
+        body: &serde_json::Value,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
         let body =
             serde_json::to_string(body).map_err(|error| HttpError::Parse(error.to_string()))?;
+        let mut all_headers = Vec::with_capacity(headers.len() + 1);
+        all_headers.push(("Accept", "application/json"));
+        all_headers.extend_from_slice(headers);
         self.request_with(
             raw_url,
-            &[("Accept", "application/json")],
+            &all_headers,
             max_bytes,
             false,
             reqwest::Method::POST,
@@ -230,6 +251,7 @@ impl SafeClient {
             let last_modified = header_string(&response_headers, LAST_MODIFIED);
             let retry_after = header_string(&response_headers, RETRY_AFTER);
             let content_type = header_string(&response_headers, CONTENT_TYPE);
+            let link = header_string(&response_headers, LINK);
 
             if let Some(length) = response.content_length()
                 && length > max_bytes as u64
@@ -246,6 +268,7 @@ impl SafeClient {
                     last_modified,
                     retry_after,
                     content_type,
+                    link,
                     truncated: false,
                 });
             }
@@ -272,6 +295,7 @@ impl SafeClient {
                 last_modified,
                 retry_after,
                 content_type,
+                link,
                 truncated,
             });
         }

@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: proposed  
+Status: Phase 1 complete  
 Branch: `pipeline-connector`  
 Base: `b74849f` (`Make source examples compact and connector-first`)  
 Target: next unpublished Feed release (breaking; version decided at release time)
@@ -681,20 +681,21 @@ The migration tool:
 - [x] Write this plan.
 - [ ] Commit the plan revision on the branch.
 
-### Phase 1 — schema and primitives
+### Phase 1 — schema and primitives (complete)
 
-- [ ] Add `pipeline` module skeleton and schema types.
-- [ ] Implement dotted path and JSON Pointer resolution.
-- [ ] Implement template parsing/substitution and escaping.
-- [ ] Implement fixed filter operators.
-- [ ] Implement fixed transform registry.
-- [ ] Extract shared mapping from `json_api.rs`.
-- [ ] Extract the per-host request limiter into a shared module.
-- [ ] Extend the safe client for allowlisted POST headers and `Link` capture.
-- [ ] Add request/deadline budget helpers.
-- [ ] Add `sources.template` and `sources.content_mode` schema migration.
-- [ ] Add `pipeline_templates` metadata and builder interface.
-- [ ] Unit tests for all primitives.
+- [x] Add `pipeline` module skeleton and schema types.
+- [x] Implement dotted path and JSON Pointer resolution.
+- [x] Implement template parsing/substitution and escaping.
+- [x] Implement fixed filter operators.
+- [x] Implement fixed transform registry.
+- [x] Extract shared mapping from `json_api.rs`.
+- [x] Extract the per-host request limiter into a shared module
+  (`HostLimiter` already lived in `http_client.rs`).
+- [x] Extend the safe client for allowlisted POST headers and `Link` capture.
+- [x] Add request/deadline budget helpers.
+- [x] Add `sources.template` and `sources.content_mode` schema migration.
+- [x] Add `pipeline_templates` metadata and builder interface.
+- [x] Unit tests for all primitives.
 
 ### Phase 2 — single-request pipeline
 
