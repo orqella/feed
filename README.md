@@ -191,7 +191,7 @@ ready-to-import config with three public RSS feeds, nested `Starter` folders,
 and two channels. It contains no credentials.
 
 1. Open Feed.
-2. Click **Sources** in the rail footer.
+2. Click the gear button in the rail footer.
 3. Choose **Import config…**.
 4. Load the example file, or paste a direct URL to the raw JSON.
 5. Leave **Select all** checked, or choose individual feeds and channels.

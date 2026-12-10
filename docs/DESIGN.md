@@ -1076,9 +1076,9 @@ items plus source, item, and saved counts.
   collapsed **Source & tags** disclosure at the bottom, keeping the body area
   primary.
 - The Sources **+** button opens **New source / New folder**. The rail foot
-  **Sources** button opens the **Sources and data** pane in the reader; the
-  same pane holds source folders, connections, channels, hidden items, import,
-  and maintenance. The rail foot has an **Auto: on/off** toggle for scheduled
+  gear button opens the **Sources and data** pane in the reader; the same pane
+  holds source folders, connections, channels, hidden items, import, and
+  maintenance. The rail foot has an **Auto: on/off** toggle for scheduled
   refreshes; manual refresh is unaffected.
 - Save, hide, "more like this", and "less like this" update local state
   immediately and post the interaction in the background. Failures are shown

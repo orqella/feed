@@ -550,6 +550,28 @@ button {
   white-space: nowrap;
 }
 
+.feed-rail-actions .feed-rail-config {
+  display: inline-flex;
+  flex: 0 0 34px;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  padding: 6px;
+  color: var(--muted);
+}
+
+.feed-rail-actions .feed-rail-config:hover,
+.feed-rail-actions .feed-rail-config:focus-visible {
+  color: var(--ink);
+}
+
+.feed-rail-actions .feed-rail-config svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
 .feed-auto-refresh[data-off="true"] {
   border-color: color-mix(in oklab, var(--amber) 45%, var(--line));
   color: var(--amber);

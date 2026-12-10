@@ -5,6 +5,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 ## 0.29.1
 
 - Space now toggles the reader. Enter and `o` open the original page.
+- Replace the rail-footer **Sources** button with a compact gear button for
+  module configuration.
 
 ## 0.29.0
 
