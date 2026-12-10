@@ -2166,6 +2166,19 @@
     return true;
   };
 
+  const openOriginalItem = (item) => {
+    const href = safeLink(item?.url);
+    if (!href) {
+      if (item) showToast("No external URL for this item", "bad");
+      return false;
+    }
+    openExternalUrl(href);
+    recordInteraction(item.id, "open_original", "keyboard");
+    const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
+    if (!item.state?.read && autoReadSeconds > 0) markRead(item.id, true);
+    return true;
+  };
+
   const openItem = async (id, { forceReader = false, summary = null } = {}) => {
     const token = ++state.openToken;
     window.clearTimeout(state.readTimer);
@@ -5711,7 +5724,7 @@
       } else if (event.key === "ArrowUp" || event.key === "k") {
         event.preventDefault();
         moveActive(-1);
-      } else if (event.key === "Enter") {
+      } else if (event.key === " " || event.code === "Space") {
         if (
           interactive &&
           !(target instanceof HTMLElement && target.closest(".feed-item"))
@@ -5720,11 +5733,20 @@
         }
         event.preventDefault();
         toggleReader();
+      } else if (event.key === "Enter") {
+        if (
+          interactive &&
+          !(target instanceof HTMLElement && target.closest(".feed-item"))
+        ) {
+          return;
+        }
+        event.preventDefault();
+        openOriginalItem(selectedOrActive());
       } else if (event.key === "o") {
         const item = selectedOrActive();
         if (item) {
           event.preventDefault();
-          openItem(item.id);
+          openOriginalItem(item);
         }
       } else if (event.key === "s") {
         const item = selectedOrActive();

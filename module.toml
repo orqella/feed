@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.29.0"
+version = "0.29.1"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"

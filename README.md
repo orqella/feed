@@ -42,9 +42,9 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps actions at the item.** Right-click or long-press an item for save,
   hide, feedback, reader mode, or the original page. The reader puts source and
   tags in a small collapsed footer so the body gets the space.
-- **Keeps keyboard flow.** Up/Down or `j`/`k` move through the feed, Enter
-  toggles the reader, and `o` opens the selected item. Arrows update an open
-  reader without launching external pages.
+- **Keeps keyboard flow.** Up/Down or `j`/`k` move through the feed, Space
+  toggles the reader, and Enter or `o` opens the original page. Arrows update
+  an open reader without launching external pages.
 - **Keeps loading.** **Load more** pages through local items first. When the
   local cursor is exhausted it fetches another page from the sources behind the
   current channel, appends the new items below the previous bottom, and

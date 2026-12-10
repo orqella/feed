@@ -1,6 +1,6 @@
 # Feed — design
 
-Status: v0.29.0. M1 (link feeds, RSS/Atom, gallery support, reader, source
+Status: v0.29.1. M1 (link feeds, RSS/Atom, gallery support, reader, source
 management), M2/M3 (Bluesky, Mastodon, Lemmy, PieFed, arXiv, Hugging Face,
 Steam, YouTube, GitHub), M4 (channels, deterministic ranking, online learning,
 replay), and M5 product/release polish (reader mode, JSON import, backups,
@@ -1054,9 +1054,9 @@ items plus source, item, and saved counts.
   read immediately.
 - Up/Down arrows and `j`/`k` move the active item. With the reader closed they
   only move the highlight. With it open they also update the pane and never
-  open an external page. Enter toggles the reader for the active or selected
-  item; `o` opens the item through the normal click path. `s` save, `h` hide,
-  `r` refresh, `/` search, `Esc` close.
+  open an external page. Space toggles the reader for the active or selected
+  item; Enter or `o` opens the original page. `s` save, `h` hide, `r` refresh,
+  `/` search, `Esc` close.
 - Right-click a source, long-press it on touch, or press `Shift+F10`/the menu
   key on it to refresh it, pause/resume its scheduled polling, add it to a
   channel, or move it to a nested folder (including Top level).

@@ -2,6 +2,10 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.29.1
+
+- Space now toggles the reader. Enter and `o` open the original page.
+
 ## 0.29.0
 
 - Add Up/Down arrow navigation. Arrows move the active item; with the reader
