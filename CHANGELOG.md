@@ -18,8 +18,16 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
   engines.
 - Source exports/imports now use pipeline configs. Old per-kind exports are
   rejected.
-- The add-source dialog is generated from `pipeline_templates` and edits the
-  template params or the pipeline JSON.
+- Replace the add-source modal with a full-height, schema-driven pipeline
+  editor. The connector picker, presets, and per-template forms are gone.
+- Add guided controls for every pipeline surface: steps, references, JSON
+  trees, conditions, mappings, media filters, language detection, auth,
+  fallback branches, all pagination modes, backfill, limits, and output.
+- Add complete example pipelines, draft recovery, JSON import/export, inline
+  validation, and bounded trace previews that can insert output paths.
+- Add `GET /api/v1/pipeline/editor-schema`; validation now returns structured
+  errors. `/api/v1/meta` and the MCP catalog expose `pipeline_examples` instead
+  of source kinds, presets, or examples.
 
 ## 0.30.0
 

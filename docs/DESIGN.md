@@ -852,7 +852,7 @@ Responses are JSON; errors use:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness + version; 503 if the DB is unavailable |
-| GET | `/api/v1/meta` | Version, features, pipeline templates |
+| GET | `/api/v1/meta` | Version, features, pipeline examples |
 | GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
 | GET | `/api/v1/items` | Paginated items; filters and sort |
 | POST | `/api/v1/items/fetch-more` | Refresh or backfill sources behind the current channel when local items run out |
@@ -873,7 +873,11 @@ Responses are JSON; errors use:
 | DELETE | `/api/v1/sources/:id` | Delete source and its items |
 | POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
 | POST | `/api/v1/sources/:id/backfill` | Fetch one older upstream page |
-| POST | `/api/v1/sources/test` | Validate a config without saving |
+| POST | `/api/v1/sources/test` | Fetch a sample without saving |
+| GET | `/api/v1/pipeline/editor-schema` | Complete editor metadata and example pipelines |
+| POST | `/api/v1/sources/pipeline/build` | Expand template params into a pipeline document |
+| POST | `/api/v1/sources/pipeline/validate` | Validate a pipeline and return structured errors |
+| POST | `/api/v1/sources/pipeline/trace` | Fetch a bounded sample and optional step previews |
 | GET | `/api/v1/folders` | List source folders |
 | POST | `/api/v1/folders` | Create a source folder |
 | PATCH | `/api/v1/folders/:id` | Rename or move a source folder |
@@ -901,7 +905,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/config/inspect` | Load and validate a config from content or URL |
 | POST | `/api/v1/config/import` | Add selected feeds and channels |
 | POST | `/api/mcp/state` | MCP snapshot: sources without configs, channels, folders |
-| POST | `/api/mcp/catalog` | MCP pipeline-template catalog and filter shape |
+| POST | `/api/mcp/catalog` | MCP editor schema, example pipelines, and filter shape |
 | POST | `/api/mcp/create-source` | MCP source creation |
 | POST | `/api/mcp/create-channel` | MCP channel creation |
 | POST | `/api/mcp/add-sources` | MCP add existing sources to a channel |
@@ -986,7 +990,24 @@ without jumping back to the top.
 short enough that it does not scroll. YouTube reports a note because its public
 channel feed stops at the latest 15 videos.
 
-### 9.4 Refresh and source testing
+### 9.4 Pipeline editor metadata
+
+`GET /api/v1/pipeline/editor-schema` returns the complete editor contract:
+variables, field kinds, step groups and step fields, all pagination modes,
+limits, output, mapping sections, condition operators, transforms, auth,
+triggers, content modes, and full example pipelines. The Rust schema is the
+only field list; the UI renders descriptors and does not duplicate it.
+Completeness tests compare the metadata against serialized schema structs, so
+adding a pipeline field without editor metadata fails the test suite.
+
+`POST /api/v1/sources/pipeline/validate` returns HTTP 200 with either
+`{ "valid": true, ... }` or `{ "valid": false, "errors": [{ "path",
+"message" }] }`. `path` is a dotted field name when it can be derived from the
+validator message. `POST /api/v1/sources/pipeline/trace` accepts
+`include_outputs` and returns one bounded preview per step. Previews contain
+output data only, never request headers, credentials, or module tokens.
+
+### 9.5 Refresh and source testing
 
 - `POST /api/v1/sources/:id/refresh` returns `202` with a run id; the UI polls
   `/api/v1/status` or receives the next list refresh.
@@ -1124,13 +1145,20 @@ items plus source, item, and saved counts.
 - Add source or folder: the Sources header **+** opens a two-item menu. Both
   actions open their modal directly; the **Sources and data** reader pane keeps
   the full folder manager.
-- Add source: a modal with a pipeline-template selector, generated fields,
-  and the fields from `/api/v1/meta`. The form validates locally for required
-  fields, then calls `sources/test` before saving. The **Custom JSON API**
-  template exposes a JSON field-mapping editor; see
-  [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The user can save anyway if the
-  test fails (with the error shown), because instances can be temporarily
-  down.
+- Add source: a full-height, schema-driven pipeline editor with outline,
+  inspector, and health panes. The **Example** menu loads a complete pipeline;
+  there is no connector selector and no per-site form. Steps are edited with
+  structured controls for HTTP, feeds, hydration, resolution, transforms,
+  filters, mappings, fallbacks, and sampling. Conditions, JSON trees, media
+  filters, language detection, auth, every pagination mode, backfill, limits,
+  and output mode have dedicated controls. Import/export and a read-only JSON
+  view are available without making raw JSON the primary editor. See
+  [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
+- Pipeline editor health: validation errors are inline and clickable in the
+  Health pane. Trace fetches up to three items with bounded, redacted step
+  previews and can insert output paths into path and template fields. Drafts
+  persist locally until saved or discarded. Save is blocked by validation
+  errors, not warnings.
 - Edit source: same form; changing the interval or config resets backoff. A
   blank retention override uses the module default; a value from 1 to 3,650
   days applies only to that source.
@@ -1538,7 +1566,7 @@ continue.
 7. **Retention.** Default: 90 days for items, saved forever. Revisit after
    measuring DB growth and actual reading patterns.
 8. **Reddit.** Default: not in v1. Official API requires OAuth and app
-   registration; RSS is unreliable/blocked. Revisit as an optional connector.
+   registration; RSS is unreliable/blocked. Revisit as an optional provider.
 9. **Release remote.** Local repo now; publish under `orqella/feed` or the
    user's namespace when ready. Signing and artifact hosting are release tasks.
 

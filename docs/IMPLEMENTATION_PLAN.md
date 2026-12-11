@@ -35,7 +35,14 @@ M1, M2, M3, and M4 are implemented in this repository:
 
 The repo is intentionally design-first: the contracts and failure modes are
 written down before the adapters multiply. Live smoke tests cover one source
-per kind; adapter mapping and validation are covered offline.
+per template; pipeline mapping and validation are covered offline.
+
+> **Later architecture:** the per-site adapters and recipe catalog described
+> below were replaced by one declarative pipeline engine in the
+> `pipeline-connector` work. See [`PIPELINE_PLAN.md`](PIPELINE_PLAN.md) and
+> [`PIPELINE_EDITOR_PLAN.md`](PIPELINE_EDITOR_PLAN.md). The historical
+> milestones remain for context; current source behavior lives in
+> `backend/src/pipeline/`.
 
 ## Milestone map
 

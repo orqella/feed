@@ -389,6 +389,7 @@ impl Ingestor {
         &self,
         config: &Value,
         max_items: usize,
+        include_outputs: bool,
     ) -> Result<PipelineTrace, IngestError> {
         let adapter = crate::adapters::pipeline::PipelineAdapter;
         let validated = adapter.validate(config)?;
@@ -407,7 +408,7 @@ impl Ingestor {
             last_modified: None,
             max_items: max_items.clamp(1, 10),
         };
-        let trace = adapter.trace(&ctx, config).await?;
+        let trace = adapter.trace(&ctx, config, include_outputs).await?;
         let items = trace
             .result
             .items

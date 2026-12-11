@@ -32,10 +32,6 @@
     readTimer: null,
     editSourceId: null,
     editChannelId: null,
-    currentKind: null,
-    pipelineDirty: false,
-    customPipeline: false,
-    presets: new Map(),
     channelPreviewTimer: null,
     impressionIds: new Set(),
     searchTimer: null,
@@ -448,19 +444,17 @@
   };
 
   const feedAiContext = () => {
-    const kinds = (state.meta?.source_kinds || [])
-      .filter((kind) => kind.available)
-      .map((kind) => kind.kind);
+    const examples = (state.meta?.pipeline_examples || []).map((example) => example.id);
     const channels = state.channels
       .filter((channel) => !channel.builtin)
       .map((channel) => channel.name);
     const folders = state.folders.map((folder) => folder.name);
     return [
       `Current Feed state: ${state.sources.length} sources, ${channels.length} custom channels, ${folders.length} folders.`,
-      `Available source kinds: ${kinds.join(", ") || "unknown"}.`,
+      `Pipeline examples: ${examples.join(", ") || "unknown"}.`,
       channels.length ? `Custom channels: ${channels.slice(0, 30).join(", ")}.` : "",
       folders.length ? `Folders: ${folders.slice(0, 40).join(", ")}.` : "",
-      "Call module_feed_state for exact ids and module_feed_catalog for config schemas and presets.",
+      "Call module_feed_state for exact ids and module_feed_catalog for the editor schema and full example pipelines.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -626,12 +620,7 @@
 
   const loadMeta = async () => {
     state.meta = await api("GET", "/api/v1/meta");
-    state.presets = new Map(
-      (state.meta?.source_presets || []).map((group) => [group.kind, group.presets || []])
-    );
     updateModeChip();
-    renderSourceExamples();
-    populateConnectorSelect();
   };
 
   const loadSources = async () => {
@@ -2609,418 +2598,49 @@
     }
   };
 
-  const preferredConnectorKinds = new Map([
-    ["feed", "rss"],
-    ["http", "json"],
-  ]);
+  const sourceSupportsOlder = (source) => Boolean(source?.supports_backfill);
 
-  const preferredKindForConnector = (kind) =>
-    preferredConnectorKinds.get(kind.connector) || kind.kind;
-
-  const renderSourceExamples = () => {
-    const container = $("feed-source-examples");
-    if (!container) return;
-    const examples = state.meta?.source_examples || [];
-    container.replaceChildren(
-      ...examples.map((example) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "feed-example";
-        button.textContent = example.label;
-        button.title = example.description || example.label;
-        button.setAttribute(
-          "aria-label",
-          example.description ? `${example.label}: ${example.description}` : example.label
-        );
-        button.addEventListener("click", () => applySourceExample(example));
-        return button;
-      })
-    );
-    const field = $("feed-source-examples-field");
-    if (field) field.hidden = examples.length === 0;
-  };
-
-  const populateConnectorSelect = (currentKind = "json") => {
-    const select = $("feed-source-kind");
-    if (!select || !state.meta) return;
-    const kinds = (state.meta.pipeline_templates || state.meta.source_kinds || [])
-      .filter((kind) => kind.available !== false)
-      .map((kind) => ({
-        ...kind,
-        kind: kind.id || kind.kind,
-        connector: kind.connector || "pipeline",
-        available: true,
-      }));
-    const entries = [...kinds];
-    const selectedMeta = kindMeta(currentKind);
-    if (selectedMeta && !entries.some((kind) => kind.kind === selectedMeta.kind)) {
-      entries.unshift(selectedMeta);
-    }
-    entries.sort((left, right) => left.label.localeCompare(right.label));
-    const previous = currentKind || select.value;
-    select.replaceChildren(
-      ...entries.map((kind) => {
-        const option = document.createElement("option");
-        option.value = kind.kind;
-        option.textContent =
-          kind.kind === preferredKindForConnector(kind)
-            ? kind.label
-            : `${kind.label} · ${kind.connector}`;
-        return option;
-      })
-    );
-    if ([...select.options].some((option) => option.value === previous)) {
-      select.value = previous;
-    } else if (select.options.length) {
-      select.value = select.options[0].value;
-    }
-  };
-
-  const applySourceExample = (example) => {
-    if (!example) return;
-    state.currentKind = example.kind;
-    state.customPipeline = false;
-    populateConnectorSelect(example.kind);
-    buildSourceFields(example.kind, example.config || {});
-    setPipelineEditor(null);
-    const name = $("feed-source-name");
-    if (name) name.value = example.name || "";
-    const labels = $("feed-source-labels");
-    if (labels) labels.value = (example.labels || []).join(", ");
-    const interval = $("feed-source-interval");
-    if (interval) {
-      const seconds =
-        example.interval_seconds ||
-        kindMeta(example.kind)?.default_interval_seconds ||
-        900;
-      interval.value = String(Math.max(1, Math.round(seconds / 60)));
-    }
-    const status = $("feed-source-status");
-    if (status) {
-      status.textContent = `Example selected: ${example.label}`;
-      status.dataset.tone = "good";
-    }
-    $("feed-source-fields")
-      ?.querySelector("input:not([type=hidden]), select, textarea")
-      ?.focus();
-  };
-
-  const kindMeta = (kind) => {
-    const templates = (state.meta?.pipeline_templates || []).map((entry) => ({
-      ...entry,
-      kind: entry.id,
-      connector: "pipeline",
-      available: true,
-    }));
-    const entries = templates.length ? templates : state.meta?.source_kinds || [];
-    return entries.find((entry) => entry.kind === kind);
-  };
-
-  const sourceSupportsOlder = (source) => {
-    const template = source.template || source.kind;
-    const kind = kindMeta(template);
-    if (
-      template === "youtube" &&
-      !state.credentials.some((credential) => credential.provider === "youtube")
-    ) {
-      return false;
-    }
-    if (template === "huggingface" && source.config?.params?.mode !== "daily_papers") {
-      return false;
-    }
-    if (typeof source.supports_backfill === "boolean") {
-      return source.supports_backfill;
-    }
-    return Boolean(
-      kind?.supports_backfill &&
-        !(template === "huggingface" && source.config?.params?.mode !== "daily_papers")
-    );
-  };
-
-  const renderSourcePresets = (kind) => {
-    const container = $("feed-source-presets");
-    if (!container) return;
-    const presets = state.presets.get(kind) || [];
-    container.replaceChildren(
-      ...presets.map((preset) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "feed-preset";
-        button.textContent = preset.label;
-        button.addEventListener("click", () => applySourcePreset(preset));
-        return button;
-      })
-    );
-    container.hidden = presets.length === 0;
-  };
-
-  const applySourcePreset = (preset) => {
-    if (!state.currentKind) return;
-    state.customPipeline = false;
-    buildSourceFields(state.currentKind, preset.config || {});
-    setPipelineEditor(null);
-    const name = $("feed-source-name");
-    if (name && preset.name) name.value = preset.name;
-    const interval = $("feed-source-interval");
-    if (interval) {
-      const seconds =
-        preset.interval_seconds || kindMeta(state.currentKind)?.default_interval_seconds || 900;
-      interval.value = String(Math.max(1, Math.round(seconds / 60)));
-    }
-    const status = $("feed-source-status");
-    if (status) {
-      status.textContent = `Preset applied: ${preset.label}`;
-      status.dataset.tone = "good";
-    }
-  };
-
-  const buildSourceFields = (kind, config = {}) => {
-    const container = $("feed-source-fields");
-    if (!container) return;
-    const meta = kindMeta(kind);
-    renderSourcePresets(kind);
-    container.replaceChildren();
-    if (!meta) return;
-    for (const field of meta.fields || []) {
-      const label = document.createElement(field.type === "checks" ? "div" : "label");
-      label.className = "field";
-      const title = document.createElement("span");
-      title.textContent = field.label;
-      if (field.required) {
-        const required = document.createElement("span");
-        required.className = "muted";
-        required.textContent = " *";
-        title.append(required);
-      }
-      label.append(title);
-
-      let input;
-      const value = Object.prototype.hasOwnProperty.call(config, field.key) ? config[field.key] : field.default;
-      if (field.type === "credential") {
-        input = document.createElement("select");
-        const credentials =
-          kind === "twitch"
-            ? state.credentials.filter(
-                (credential) => credential.provider === "twitch"
-              )
-            : state.credentials;
-        const empty = document.createElement("option");
-        empty.value = "";
-        empty.textContent = credentials.length
-          ? "Choose a connection…"
-          : "No connections yet — add one in Sources → Connections";
-        input.append(empty);
-        for (const credential of credentials) {
-          const option = document.createElement("option");
-          option.value = credential.id;
-          option.textContent = `${credential.name} (${credential.provider})`;
-          input.append(option);
+  let sourceEditor = null;
+  const getSourceEditor = () => {
+    if (sourceEditor) return sourceEditor;
+    if (!window.FeedSourceEditor) throw new Error("The source editor did not load.");
+    sourceEditor = window.FeedSourceEditor.create({
+      api,
+      errorMessage,
+      getContext: () => ({
+        sources: state.sources,
+        folders: state.folders,
+        credentials: state.credentials,
+        status: state.status,
+        meta: state.meta,
+      }),
+      showConfirm,
+      showToast,
+      onSaved: async ({ created } = {}) => {
+        if (!state.sourcesExpanded) {
+          state.sourcesExpanded = true;
+          saveSourcesExpanded();
+          applySourcesExpanded();
         }
-        input.value = value === undefined || value === null ? "" : String(value);
-      } else if (field.type === "select") {
-        input = document.createElement("select");
-        for (const option of field.options || []) {
-          const node = document.createElement("option");
-          node.value = option.value;
-          node.textContent = option.label || option.value;
-          input.append(node);
-        }
-        input.value = String(value ?? field.default ?? field.options?.[0]?.value ?? "");
-      } else if (field.type === "checks") {
-        input = document.createElement("div");
-        input.className = "feed-check-list";
-        const selected = new Set(
-          Array.isArray(value)
-            ? value.map(String)
-            : String(value ?? "")
-                .split(",")
-                .map((entry) => entry.trim())
-                .filter(Boolean)
-        );
-        if (!value && Array.isArray(field.default)) {
-          field.default.forEach((entry) => selected.add(String(entry)));
-        }
-        for (const option of field.options || []) {
-          const item = document.createElement("label");
-          const box = document.createElement("input");
-          box.type = "checkbox";
-          box.value = option.value;
-          box.checked = selected.has(option.value);
-          box.dataset.feedCheckValue = "true";
-          const text = document.createElement("span");
-          text.textContent = option.label || option.value;
-          item.append(box, text);
-          input.append(item);
-        }
-      } else if (field.type === "boolean") {
-        input = document.createElement("input");
-        input.type = "checkbox";
-        input.checked = Boolean(value ?? field.default);
-      } else if (field.type === "json") {
-        input = document.createElement("textarea");
-        input.rows = 7;
-        input.className = "mono";
-        input.value =
-          value === undefined || value === null
-            ? ""
-            : typeof value === "string"
-              ? value
-              : JSON.stringify(value, null, 2);
-      } else {
-        input = document.createElement("input");
-        input.type = field.type === "number" ? "number" : "text";
-        if (field.type === "number") {
-          input.step = "1";
-          input.min = "0";
-        }
-        input.value = value === undefined || value === null ? "" : String(value);
-      }
-      input.dataset.feedField = field.key;
-      input.dataset.feedType = field.type;
-      input.dataset.feedLabel = field.label;
-      if (field.required && field.type !== "checks") input.required = true;
-      if (field.placeholder && field.type !== "checks") input.placeholder = field.placeholder;
-      label.append(input);
-      if (field.help) {
-        const help = document.createElement("small");
-        help.className = "muted";
-        help.textContent = field.help;
-        label.append(help);
-      }
-      container.append(label);
-    }
-    const help = $("feed-source-help");
-    if (help) {
-      help.textContent = meta.docs ? `Source docs: ${meta.docs}` : "";
-    }
-  };
-
-  const collectSourceConfig = () => {
-    const config = {};
-    document.querySelectorAll("[data-feed-field]").forEach((input) => {
-      const key = input.dataset.feedField;
-      const type = input.dataset.feedType;
-      if (type === "checks") {
-        config[key] = [
-          ...input.querySelectorAll("[data-feed-check-value]:checked"),
-        ].map((box) => box.value);
-      } else if (type === "boolean") {
-        config[key] = Boolean(input.checked);
-      } else if (type === "number") {
-        if (input.value !== "") config[key] = Number(input.value);
-      } else if (type === "json") {
-        const raw = String(input.value || "").trim();
-        if (raw) {
-          try {
-            config[key] = JSON.parse(raw);
-          } catch {
-            throw new Error(`${input.dataset.feedLabel || key} is not valid JSON`);
-          }
-        }
-      } else if (String(input.value).trim() !== "") {
-        config[key] = String(input.value).trim();
-      }
+        await Promise.all([
+          loadSources(),
+          loadChannels(),
+          loadItems({ reset: true }),
+          loadStatus(),
+        ]);
+        showToast(created ? "Source added" : "Source updated");
+      },
+      onDeleted: async () => {
+        await Promise.all([
+          loadSources(),
+          loadChannels(),
+          loadItems({ reset: true }),
+          loadStatus(),
+        ]);
+        showToast("Source deleted");
+      },
     });
-    return config;
-  };
-
-  const pipelineTextarea = () => $("feed-source-pipeline");
-  const pipelineOutput = () => $("feed-source-pipeline-output");
-  const showPipelineOutput = (value) => {
-    const output = pipelineOutput();
-    if (!output) return;
-    output.hidden = false;
-    output.textContent =
-      typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  };
-  const setPipelineEditor = (pipeline, { dirty = false, open = false } = {}) => {
-    const textarea = pipelineTextarea();
-    if (!textarea) return;
-    textarea.value = pipeline ? JSON.stringify(pipeline, null, 2) : "";
-    textarea.dataset.dirty = dirty ? "1" : "0";
-    state.pipelineDirty = dirty;
-    if (open) $("feed-source-pipeline-editor")?.setAttribute("open", "");
-    const output = pipelineOutput();
-    if (output) {
-      output.hidden = true;
-      output.textContent = "";
-    }
-  };
-  const templatePipeline = async () => {
-    const template = $("feed-source-kind")?.value;
-    if (!template) throw new Error("Choose a pipeline template first.");
-    const built = await api("POST", "/api/v1/sources/pipeline/build", {
-      template,
-      params: collectSourceConfig(),
-    });
-    setPipelineEditor(built.pipeline, { dirty: false });
-    return built.pipeline;
-  };
-  const editorPipeline = async ({ reload = false } = {}) => {
-    const textarea = pipelineTextarea();
-    const raw = String(textarea?.value || "").trim();
-    const dirty = textarea?.dataset.dirty === "1" || state.pipelineDirty;
-    if (!reload && raw && dirty) {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        throw new Error("Pipeline JSON is not valid JSON.");
-      }
-    }
-    return templatePipeline();
-  };
-  const validatePipelineEditor = async () => {
-    const status = $("feed-source-status");
-    try {
-      if (status) {
-        status.textContent = "Validating…";
-        status.dataset.tone = "";
-      }
-      const pipeline = await editorPipeline();
-      const result = await api("POST", "/api/v1/sources/pipeline/validate", {
-        pipeline,
-        template: state.pipelineDirty ? null : $("feed-source-kind")?.value || null,
-      });
-      showPipelineOutput(result);
-      if (status) {
-        status.textContent = "Pipeline is valid.";
-        status.dataset.tone = "good";
-      }
-    } catch (error) {
-      showPipelineOutput(errorMessage(error));
-      if (status) {
-        status.textContent = errorMessage(error);
-        status.dataset.tone = "bad";
-      }
-    }
-  };
-  const tracePipelineEditor = async () => {
-    const status = $("feed-source-status");
-    try {
-      if (status) {
-        status.textContent = "Tracing…";
-        status.dataset.tone = "";
-      }
-      const pipeline = await editorPipeline();
-      const trace = await api("POST", "/api/v1/sources/pipeline/trace", {
-        pipeline,
-        template: state.pipelineDirty ? null : $("feed-source-kind")?.value || null,
-        max_items: 3,
-      });
-      showPipelineOutput(trace);
-      if (status) {
-        status.textContent = trace.items?.length
-          ? `Trace returned ${trace.items.length} item(s).`
-          : "Trace completed with no items.";
-        status.dataset.tone = trace.items?.length ? "good" : "";
-      }
-    } catch (error) {
-      showPipelineOutput(errorMessage(error));
-      if (status) {
-        status.textContent = errorMessage(error);
-        status.dataset.tone = "bad";
-      }
-    }
+    return sourceEditor;
   };
 
   const rememberModalFocus = () => {
@@ -3272,88 +2892,11 @@
   };
 
   const openSourceModal = (source = null, { duplicate = false } = {}) => {
-    rememberModalFocus();
-    state.editSourceId = duplicate ? null : source?.id || null;
-    state.currentKind = source?.template || source?.kind || null;
-    state.customPipeline = Boolean(source && !source.template);
-    const sourcePipeline = duplicate ? null : source?.config?.pipeline || null;
-    setPipelineEditor(sourcePipeline, {
-      dirty: state.customPipeline,
-      open: state.customPipeline,
-    });
-    const modal = $("feed-source-modal");
-    if (!modal) return;
-    setText(
-      "feed-source-modal-eyebrow",
-      duplicate ? "Duplicate source" : source ? "Edit source" : "New source"
-    );
-    setText(
-      "feed-source-modal-title",
-      duplicate ? `Copy of ${source.name}` : source ? source.name : "Add source"
-    );
-    const examplesField = $("feed-source-examples-field");
-    if (examplesField) examplesField.hidden = Boolean(source);
-    const select = $("feed-source-kind");
-    if (select) {
-      populateConnectorSelect(source?.template || source?.kind || "json");
-      select.disabled = Boolean(source);
-      if (source) {
-        const sourceKind = source.template || source.kind;
-        if (![...select.options].some((option) => option.value === sourceKind)) {
-          const option = document.createElement("option");
-          option.value = sourceKind;
-          option.textContent = sourceKind;
-          select.append(option);
-        }
-        select.value = sourceKind;
-      }
-      state.currentKind = select.value;
-      buildSourceFields(state.currentKind, source?.config?.params || source?.config || {});
-      const name = $("feed-source-name");
-      if (name) {
-        name.value = source
-          ? duplicate
-            ? `${source.name} copy`
-            : source.name
-          : "";
-      }
-      const interval = $("feed-source-interval");
-      if (interval) {
-        const kind = kindMeta(state.currentKind);
-        const seconds = source?.interval_seconds || kind?.default_interval_seconds || 900;
-        interval.value = String(Math.max(1, Math.round(seconds / 60)));
-      }
-      const labels = $("feed-source-labels");
-      if (labels) labels.value = (source?.labels || []).join(", ");
-      const retention = $("feed-source-retention-days");
-      if (retention) {
-        retention.value = source?.retention_days ? String(source.retention_days) : "";
-        const defaultDays = Number(state.status?.config?.retention_days || 0);
-        retention.placeholder = defaultDays
-          ? `Use default (${defaultDays} days)`
-          : "Use module default";
-      }
-      fillFolderSelect(
-        $("feed-source-folder"),
-        source?.folder_id || "",
-        null,
-        "Top level"
-      );
-      const enabled = $("feed-source-enabled");
-      if (enabled) enabled.checked = source ? Boolean(source.enabled) : true;
-      const hidden = $("feed-source-hidden");
-      if (hidden) hidden.checked = duplicate ? false : Boolean(source?.hidden);
+    try {
+      getSourceEditor().open(source, { duplicate });
+    } catch (error) {
+      showToast(errorMessage(error), "bad");
     }
-    const status = $("feed-source-status");
-    if (status) {
-      status.textContent = "";
-      status.dataset.tone = "";
-    }
-    modal.hidden = false;
-    const first = modal.querySelector(
-      "input:not([type=hidden]), select:not([disabled]), textarea:not([disabled])"
-    );
-    first?.focus();
   };
 
   const closeModal = (id) => {
@@ -3370,118 +2913,6 @@
       const target = state.modalReturnFocus;
       state.modalReturnFocus = null;
       if (target?.isConnected) target.focus();
-    }
-  };
-
-  const saveSource = async (event) => {
-    event.preventDefault();
-    const kind = state.editSourceId
-      ? (state.sources.find((source) => source.id === state.editSourceId)?.template ||
-        state.sources.find((source) => source.id === state.editSourceId)?.kind)
-      : $("feed-source-kind")?.value;
-    if (!kind) return;
-    const status = $("feed-source-status");
-    const custom = state.pipelineDirty || state.customPipeline;
-    let config;
-    let saveKind = kind;
-    try {
-      config = custom ? { pipeline: await editorPipeline() } : collectSourceConfig();
-      if (custom) saveKind = "pipeline";
-    } catch (error) {
-      if (status) {
-        status.textContent = errorMessage(error);
-        status.dataset.tone = "bad";
-      }
-      return;
-    }
-    const name = $("feed-source-name")?.value.trim();
-    const intervalMinutes = Number($("feed-source-interval")?.value || 0);
-    const labels = String($("feed-source-labels")?.value || "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-    const enabled = Boolean($("feed-source-enabled")?.checked);
-    const hidden = Boolean($("feed-source-hidden")?.checked);
-    const retentionRaw = String($("feed-source-retention-days")?.value || "").trim();
-    const retentionDays = retentionRaw ? Number(retentionRaw) : null;
-    if (
-      retentionDays !== null &&
-      (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650)
-    ) {
-      if (status) {
-        status.textContent = "Retention must be between 1 and 3650 days, or blank for the default.";
-        status.dataset.tone = "bad";
-      }
-      return;
-    }
-    const body = {
-      kind: saveKind,
-      config,
-      labels,
-      enabled,
-      hidden,
-      folder_id: $("feed-source-folder")?.value || "",
-      interval_seconds: Math.max(60, Math.round((intervalMinutes || 15) * 60)),
-      retention_days: retentionDays,
-    };
-    if (name) body.name = name;
-    try {
-      if (status) {
-        status.textContent = "Saving…";
-        status.dataset.tone = "";
-      }
-      if (state.editSourceId) {
-        await api("PATCH", `/api/v1/sources/${encodeURIComponent(state.editSourceId)}`, body);
-      } else {
-        await api("POST", "/api/v1/sources", body);
-      }
-      closeModal("feed-source-modal");
-      if (!state.sourcesExpanded) {
-        state.sourcesExpanded = true;
-        saveSourcesExpanded();
-        applySourcesExpanded();
-      }
-      await Promise.all([loadSources(), loadChannels(), loadItems({ reset: true }), loadStatus()]);
-      showToast(state.editSourceId ? "Source updated" : "Source added");
-      state.editSourceId = null;
-    } catch (error) {
-      if (status) {
-        status.textContent = errorMessage(error);
-        status.dataset.tone = "bad";
-      }
-    }
-  };
-
-  const testSource = async () => {
-    const kind = state.editSourceId
-      ? (state.sources.find((source) => source.id === state.editSourceId)?.template ||
-        state.sources.find((source) => source.id === state.editSourceId)?.kind)
-      : $("feed-source-kind")?.value;
-    if (!kind) return;
-    const status = $("feed-source-status");
-    try {
-      if (status) {
-        status.textContent = "Testing…";
-        status.dataset.tone = "";
-      }
-      const custom = state.pipelineDirty || state.customPipeline;
-      const config = custom ? { pipeline: await editorPipeline() } : collectSourceConfig();
-      const result = await api("POST", "/api/v1/sources/test", {
-        kind: custom ? "pipeline" : kind,
-        config,
-      });
-      const sample = result?.items?.[0];
-      if (status) {
-        status.textContent = sample
-          ? `OK · ${sample.title}`
-          : "The source responded but returned no items.";
-        status.dataset.tone = sample ? "good" : "";
-      }
-    } catch (error) {
-      if (status) {
-        status.textContent = errorMessage(error);
-        status.dataset.tone = "bad";
-      }
     }
   };
 
@@ -5718,46 +5149,6 @@
         if (shouldClose) closeModal(backdrop.id);
       });
     });
-
-    $("feed-source-kind")?.addEventListener("change", (event) => {
-      state.currentKind = event.target.value;
-      state.customPipeline = false;
-      buildSourceFields(state.currentKind, {});
-      setPipelineEditor(null);
-      const interval = $("feed-source-interval");
-      const kind = kindMeta(state.currentKind);
-      if (interval && kind) interval.value = String(Math.max(1, Math.round(kind.default_interval_seconds / 60)));
-      const status = $("feed-source-status");
-      if (status) {
-        status.textContent = "";
-        status.dataset.tone = "";
-      }
-    });
-    $("feed-source-pipeline")?.addEventListener("input", () => {
-      state.pipelineDirty = true;
-      state.customPipeline = true;
-      $("feed-source-pipeline-editor")?.setAttribute("open", "");
-      const output = pipelineOutput();
-      if (output) output.hidden = true;
-    });
-    $("feed-source-validate")?.addEventListener("click", validatePipelineEditor);
-    $("feed-source-trace")?.addEventListener("click", tracePipelineEditor);
-    $("feed-source-reload")?.addEventListener("click", async () => {
-      try {
-        await templatePipeline();
-        state.pipelineDirty = false;
-        state.customPipeline = false;
-        const status = $("feed-source-status");
-        if (status) {
-          status.textContent = "Pipeline regenerated from template.";
-          status.dataset.tone = "good";
-        }
-      } catch (error) {
-        showPipelineOutput(errorMessage(error));
-      }
-    });
-    $("feed-source-form")?.addEventListener("submit", saveSource);
-    $("feed-source-test")?.addEventListener("click", testSource);
 
     $("feed-opml-export")?.addEventListener("click", () => exportSources("opml"));
     $("feed-config-export")?.addEventListener("click", openExportConfig);

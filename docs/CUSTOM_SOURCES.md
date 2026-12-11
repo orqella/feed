@@ -5,10 +5,11 @@ contains a pipeline document, an optional template profile, and optional
 parameters. Built-in templates are starting points and editor metadata; they do
 not create a second engine.
 
-The add-source dialog lists templates and generates fields from the template
-metadata returned by `/api/v1/meta` under `pipeline_templates`. Selecting a
-template and filling its fields saves a pipeline source. Existing sources can
-be edited through the same fields or by replacing the pipeline JSON.
+The source editor is schema-driven and has no connector picker. The
+**Example** menu loads a complete example pipeline from
+`/api/v1/pipeline/editor-schema`; after that every step, mapping, condition,
+pagination mode, limit, and output field is editable through guided controls.
+Raw JSON is available only for import, export, and read-only inspection.
 
 ## Ground rules
 
@@ -31,9 +32,10 @@ be edited through the same fields or by replacing the pipeline JSON.
   `fallback`, and `sample`. There is no scripting, expression language, or
   arbitrary header escape hatch.
 
-## Choose a template
+## Start from an example
 
-Start at **Sources + → New source** and pick the closest template:
+Start at **Sources + → New source** and load the closest example. Examples
+prefill the editor; they do not lock the source to that example:
 
 | Template | One source is... |
 | --- | --- |
@@ -67,9 +69,10 @@ Pipeline source config:
 }
 ```
 
-`pipeline` is authoritative. `template` and `params` are retained for editing
-and display. Source config exports use this shape; the old per-kind config
-exports are rejected.
+`pipeline` is authoritative. `template` only labels which example the source
+started from; `params` is retained for migration and display. Editing any
+pipeline field makes the source custom without losing the label. Source config
+exports use this shape; the old per-kind config exports are rejected.
 
 ## Research checklist
 

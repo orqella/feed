@@ -30,10 +30,11 @@ person, and never asks for an account or sends behavioral data anywhere.
   The sites are not added to the rail as sources, and each deck can drive a
   channel view.
 - **Adds sources without a rebuild.** Every source runs through one declarative
-  pipeline engine. The add-source dialog starts from pipeline templates such as
-  RSS, JSON, Hacker News, Steam, YouTube, Bluesky, Lemmy, or Wander; the custom
-  JSON template maps documented endpoints into Feed's item model. Existing
-  sources were converted to pipelines in a one-time local migration.
+  pipeline engine. The source editor is a full-height, schema-driven pipeline
+  editor: load an example such as RSS, JSON, Hacker News, Steam, YouTube,
+  Bluesky, Lemmy, or Wander, then edit every step, mapping, condition,
+  pagination mode, and limit with guided controls. Existing sources were
+  converted to pipelines in a one-time local migration.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
@@ -172,8 +173,10 @@ single binary; no runtime toolchain is required.
 ## First run
 
 1. Open **Sources + → New source** (or **Import config…**).
-2. Choose a pipeline template, fill its fields, or paste a feed/API URL.
-3. Use **Test** to fetch one page without saving, then save.
+2. Load an example, or build the pipeline directly. Add HTTP, feed, hydrate,
+   resolve, transform, filter, map, fallback, and sample steps from the outline.
+3. Use **Validate** to check the pipeline and **Trace** to inspect a bounded
+   sample. Then save.
 4. Optional: use **New folder** in the same menu to group sources in the
    rail. The source editor also chooses a folder.
 5. Switch between **For You**, **Today**, the seeded **All** channel, **Saved**,
@@ -210,8 +213,8 @@ Feed contributes six tools to Orqella's MCP gateway, so a coding agent can set
 up feeds and channels without driving the UI:
 
 - `module.feed.state` — sources, channels, and folders without source secrets.
-- `module.feed.catalog` — pipeline templates, fields, and channel filter shape.
-- `module.feed.create_source` — create a source from a template or pipeline config.
+- `module.feed.catalog` — pipeline editor schema, example pipelines, and channel filter shape.
+- `module.feed.create_source` — create a source from a full pipeline or template config.
 - `module.feed.create_channel` — create a saved channel view.
 - `module.feed.add_sources_to_channel` — add existing sources to an explicit
   channel.

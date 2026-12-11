@@ -3,11 +3,11 @@
   "properties": {
     "kind": {
       "type": "string",
-      "description": "Pipeline template id from the catalog tool, such as rss, json, hackernews, github, bluesky, or wander, or \"pipeline\" with a full config."
+      "description": "Use \"pipeline\" with a full pipeline config, or a template id from the catalog examples, such as rss, json, hackernews, github, bluesky, or wander, with params."
     },
     "config": {
       "type": "object",
-      "description": "Template params for a built-in template, or a full pipeline config with a pipeline document. Call the catalog tool first."
+      "description": "A full pipeline config with a pipeline document, or template params when kind is a template id. Call the catalog tool for the editor schema and examples."
     },
     "name": {
       "type": "string",

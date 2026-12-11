@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 10 cleanup complete; Phase 11 planned; release pending request
+Status: Phase 10 and Phase 11 complete; release pending request
 
 Branch: `pipeline-connector`
 
@@ -792,17 +792,17 @@ The migration tool:
 
 ### Phase 11 — guided pipeline editor
 
-Status: planned; see [`PIPELINE_EDITOR_PLAN.md`](PIPELINE_EDITOR_PLAN.md).
+Status: implemented; see [`PIPELINE_EDITOR_PLAN.md`](PIPELINE_EDITOR_PLAN.md).
 
-- [ ] Add a complete schema-driven editor contract for every step, mapping,
+- [x] Add a complete schema-driven editor contract for every step, mapping,
   condition, pagination, auth, transform, limit, and output field.
-- [ ] Replace the source modal and connector selector with a full-height
+- [x] Replace the source modal and connector selector with a full-height
   pipeline editor.
-- [ ] Build guided editors for nested steps, mappings, JSON trees, filters,
+- [x] Build guided editors for nested steps, mappings, JSON trees, filters,
   fallbacks, and pagination.
-- [ ] Add inline validation, trace-powered path insertion, examples, drafts,
+- [x] Add inline validation, trace-powered path insertion, examples, drafts,
   and import/export.
-- [ ] Remove `source_kinds` compatibility metadata and the template-generated
+- [x] Remove `source_kinds` compatibility metadata and the template-generated
   source form once the new editor is live.
 
 ## 12. Testing strategy
@@ -1150,4 +1150,4 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Phase 8 Wander sampler.
 - [x] Phase 9 one-time DB migration and live audit.
 - [x] Phase 10 cleanup; release/tag/module index pending explicit request.
-- [ ] Phase 11 guided pipeline editor.
+- [x] Phase 11 guided pipeline editor.

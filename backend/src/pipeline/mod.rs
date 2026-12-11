@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod budget;
+pub mod editor;
 pub mod filter;
 pub mod mapping;
 pub mod migrate;

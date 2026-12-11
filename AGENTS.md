@@ -22,14 +22,14 @@ part of the deliverable, not stale commentary.
 - Every outbound URL goes through the safe HTTP client
   (`backend/src/http_client.rs`): http/https only, no userinfo, private/
   loopback/link-local address rejection, redirect re-checks, timeouts, and a
-  response-size cap. Do not call `reqwest::get` directly from an adapter.
+  response-size cap. Do not call `reqwest::get` directly from a pipeline step.
 - Sanitize untrusted HTML with the allow-list in `backend/src/normalize.rs`
   before returning it to the page. The UI must never inject raw upstream HTML.
 - Use SQLx runtime queries and numbered migrations. Do not use compile-time
   `query!` macros that need a live database. Migrations are forward-only.
 - Keep the module anonymous-first. Do not add auth-required sources without a
   documented secret-storage design and a user-facing warning.
-- Source adapters must respect declared rate limits and `Retry-After`, send a
+- Pipeline steps must respect declared rate limits and `Retry-After`, send a
   descriptive User-Agent, and use conditional requests where supported.
 - Do not commit `backend/bin/`, `backend/target/`, `data/`, models, caches, or
   logs.
@@ -54,8 +54,12 @@ the sidecar.
 - `src/config.rs` — environment and module config parsing.
 - `src/db.rs` — pool options, migrations, status queries.
 - `src/http.rs` — router, token middleware, handlers, error shape.
-- `src/catalog.rs` — the source-kind catalog returned to the UI.
-- `src/adapters/` — one module per source kind, plus the shared contract.
+- `src/pipeline/editor.rs` — the editor schema returned to the UI; completeness
+  tests keep it aligned with the serde pipeline structs.
+- `src/pipeline/templates.rs` — built-in example pipelines and their starting
+  params. Templates build a pipeline; they are not a second source engine.
+- `src/adapters/` — the pipeline adapter and shared contract. There is no
+  per-site adapter or connector registry.
 - `src/ingest.rs` — scheduler, due-source polling, concurrency, backoff, upsert.
 - `src/repo.rs` — source/item/state queries, cursor pagination, pruning.
 - `src/normalize.rs` — HTML allow-list, plain text, canonical URLs, dedupe keys.
@@ -64,9 +68,11 @@ the sidecar.
 - `src/rank.rs` — features, deterministic score, diversity/exploration, learned model.
 - `src/eval.rs` — offline replay metrics and the `eval` subcommand.
 
-When adding an adapter, also add its catalog entry, a recorded fixture test, and
-(if the behavior is non-obvious) a note in `docs/CUSTOM_SOURCES.md` or the
-design. Do not add a generic "fetch this URL" adapter outside the RSS family.
+When adding a pipeline step or editable field, update `pipeline/editor.rs`,
+`pipeline/schema.rs`, the editor completeness test, and the UI control that
+renders the new field kind. When adding an example template, add it to
+`pipeline/templates.rs`, include a default-params example, and add a recorded
+or live smoke test. Do not add per-site adapters or hidden connector code.
 
 ## UI rules
 
@@ -82,6 +88,6 @@ design. Do not add a generic "fetch this URL" adapter outside the RSS family.
 
 ## Documentation
 
-Update the docs when a contract changes: endpoint, table, source kind, ranking
+Update the docs when a contract changes: endpoint, table, pipeline field, ranking
 signal, permission, packaging step, or retention rule. Keep `module.toml`,
 `README.md`, and `docs/IMPLEMENTATION_PLAN.md` consistent with the code.

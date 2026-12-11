@@ -40,6 +40,8 @@ pub struct TraceStep {
     pub step_type: &'static str,
     pub items: Option<usize>,
     pub not_modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -58,6 +60,29 @@ enum OutputValue {
 }
 
 impl OutputValue {
+    fn preview(&self) -> Value {
+        match self {
+            Self::Json { value, .. } => bounded_preview(value),
+            Self::Items(items) => Value::Array(
+                items
+                    .iter()
+                    .take(3)
+                    .map(|item| {
+                        json!({
+                            "external_id": item.external_id,
+                            "url": item.url,
+                            "title": item.title,
+                            "author": item.author,
+                            "published_at": item.published_at,
+                            "tags": item.tags,
+                            "media_count": item.media.len(),
+                        })
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
     fn item_count(&self) -> Option<usize> {
         match self {
             Self::Json { value, .. } => value.as_array().map(Vec::len),
@@ -105,6 +130,15 @@ pub async fn run(
     config: &Value,
     pipeline: &Pipeline,
 ) -> Result<TraceResult, AdapterError> {
+    run_with_previews(ctx, config, pipeline, false).await
+}
+
+pub async fn run_with_previews(
+    ctx: &FetchContext<'_>,
+    config: &Value,
+    pipeline: &Pipeline,
+    include_outputs: bool,
+) -> Result<TraceResult, AdapterError> {
     pipeline
         .validate()
         .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
@@ -121,6 +155,7 @@ pub async fn run(
         trace: Vec::new(),
         page_state: PageState::default(),
         high_water: None,
+        include_outputs,
     }
     .run()
     .await
@@ -139,6 +174,7 @@ struct Runner<'a> {
     trace: Vec<TraceStep>,
     page_state: PageState,
     high_water: Option<HighWaterStats>,
+    include_outputs: bool,
 }
 
 impl Runner<'_> {
@@ -234,12 +270,7 @@ impl Runner<'_> {
         for step in &self.pipeline.steps {
             match self.execute(step).await? {
                 StepOutcome::NotModified => {
-                    self.trace.push(TraceStep {
-                        id: step.id().to_string(),
-                        step_type: step_type(step),
-                        items: None,
-                        not_modified: true,
-                    });
+                    self.trace.push(self.trace_step(step, None, true, None));
                     return Ok(PageOutcome {
                         items: Vec::new(),
                         not_modified: true,
@@ -247,12 +278,12 @@ impl Runner<'_> {
                     });
                 }
                 StepOutcome::Output(output) => {
-                    self.trace.push(TraceStep {
-                        id: step.id().to_string(),
-                        step_type: step_type(step),
-                        items: output.item_count(),
-                        not_modified: false,
-                    });
+                    self.trace.push(self.trace_step(
+                        step,
+                        output.item_count(),
+                        false,
+                        Some(&output),
+                    ));
                     self.outputs.insert(step.id().to_string(), output);
                 }
             }
@@ -278,6 +309,24 @@ impl Runner<'_> {
             not_modified: false,
             high_water: self.high_water.take(),
         })
+    }
+
+    fn trace_step(
+        &self,
+        step: &Step,
+        items: Option<usize>,
+        not_modified: bool,
+        output: Option<&OutputValue>,
+    ) -> TraceStep {
+        TraceStep {
+            id: step.id().to_string(),
+            step_type: step_type(step),
+            items,
+            not_modified,
+            output_preview: output
+                .filter(|_| self.include_outputs)
+                .map(|output| output.preview()),
+        }
     }
 
     fn active_pagination(&self) -> &Pagination {
@@ -693,21 +742,17 @@ impl Runner<'_> {
             for branch_step in &branch.steps {
                 match Box::pin(self.execute(branch_step)).await {
                     Ok(StepOutcome::NotModified) => {
-                        self.trace.push(TraceStep {
-                            id: branch_step.id().to_string(),
-                            step_type: step_type(branch_step),
-                            items: None,
-                            not_modified: true,
-                        });
+                        self.trace
+                            .push(self.trace_step(branch_step, None, true, None));
                         return Ok(StepOutcome::NotModified);
                     }
                     Ok(StepOutcome::Output(output)) => {
-                        self.trace.push(TraceStep {
-                            id: branch_step.id().to_string(),
-                            step_type: step_type(branch_step),
-                            items: output.item_count(),
-                            not_modified: false,
-                        });
+                        self.trace.push(self.trace_step(
+                            branch_step,
+                            output.item_count(),
+                            false,
+                            Some(&output),
+                        ));
                         self.outputs.insert(branch_step.id().to_string(), output);
                     }
                     Err(error) => {
@@ -1611,6 +1656,44 @@ fn query_value(value: &Value, vars: &Value) -> Result<Option<String>, AdapterErr
     }
 }
 
+const PREVIEW_BYTES: usize = 16 * 1024;
+const PREVIEW_DEPTH: usize = 4;
+
+fn bounded_preview(value: &Value) -> Value {
+    bounded_preview_depth(value, 0)
+}
+
+fn bounded_preview_depth(value: &Value, depth: usize) -> Value {
+    let serialized = serde_json::to_string(value).unwrap_or_default();
+    if serialized.len() <= PREVIEW_BYTES {
+        return value.clone();
+    }
+    if depth >= PREVIEW_DEPTH {
+        return json!("…");
+    }
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(8)
+                .map(|item| bounded_preview_depth(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .take(24)
+                .map(|(key, value)| (key.clone(), bounded_preview_depth(value, depth + 1)))
+                .collect(),
+        ),
+        Value::String(text) => {
+            let mut truncated: String = text.chars().take(4096).collect();
+            truncated.push('…');
+            Value::String(truncated)
+        }
+        other => other.clone(),
+    }
+}
+
 fn step_type(step: &Step) -> &'static str {
     match step {
         Step::Http(_) => "http",
@@ -1809,6 +1892,7 @@ mod tests {
                 trace: Vec::new(),
                 page_state: PageState::default(),
                 high_water: None,
+                include_outputs: false,
             };
             runner.outputs.insert(
                 "a".to_string(),
@@ -1998,6 +2082,7 @@ mod tests {
             trace: Vec::new(),
             page_state: PageState::default(),
             high_water: None,
+            include_outputs: false,
         };
         let state = runner.initial_page_state(&pipeline.backfill);
         assert_eq!(state.page, 2);
@@ -2029,6 +2114,7 @@ mod tests {
             trace: Vec::new(),
             page_state: PageState::default(),
             high_water: None,
+            include_outputs: false,
         };
         let date_state = date_runner.initial_page_state(&date_pagination);
         assert_eq!(date_state.date.as_deref(), Some("2026-12-09"));
@@ -2078,6 +2164,7 @@ mod tests {
             trace: Vec::new(),
             page_state: PageState::default(),
             high_water: None,
+            include_outputs: false,
         };
         scheduled_runner.outputs.insert(
             "page".to_string(),
@@ -2141,6 +2228,7 @@ mod tests {
             trace: Vec::new(),
             page_state: PageState::default(),
             high_water: None,
+            include_outputs: false,
         };
         let (_, backfill) = scheduled_with_backfill_runner.finish_pagination(
             &pagination,
@@ -2204,6 +2292,27 @@ mod tests {
             next_link,
             Some(json!({ "v": 1, "data": { "url": "https://example.com/page/2" } }))
         );
+    }
+
+    #[test]
+    fn trace_previews_are_bounded_and_do_not_include_request_metadata() {
+        let huge = json!({
+            "items": (0..500)
+                .map(|index| json!({
+                    "id": index,
+                    "title": "x".repeat(400),
+                    "nested": { "value": "y".repeat(400) }
+                }))
+                .collect::<Vec<_>>(),
+            "headers": { "authorization": "secret" }
+        });
+        let preview = bounded_preview(&huge);
+        let serialized = serde_json::to_string(&preview).expect("preview");
+        assert!(serialized.len() <= 16 * 1024 + 1024);
+        assert_eq!(preview["items"].as_array().map(Vec::len), Some(8));
+        // The preview is output data, never the request context.
+        assert!(!serialized.contains("credential_id"));
+        assert!(!serialized.contains("X-Orqella-Module-Token"));
     }
 
     #[test]

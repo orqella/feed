@@ -122,7 +122,7 @@ mutating = false
 [[mcp.tools]]
 name = "catalog"
 title = "Feed source catalog"
-description = "List pipeline templates with their fields, plus built-in channels and the channel filter shape. Use before creating a source."
+description = "List the pipeline editor schema, full example pipelines, built-in channels, and the channel filter shape. Use before creating or editing a source."
 input_schema = "mcp/empty.schema.json"
 path = "/api/mcp/catalog"
 mutating = false
@@ -130,7 +130,7 @@ mutating = false
 [[mcp.tools]]
 name = "create_source"
 title = "Create a source"
-description = "Create a source from a pipeline template and params, or a full pipeline config. Use labels and folder_id to organize it. Requires the dev MCP profile."
+description = "Create a pipeline source from a full pipeline document or a template id plus params. Use labels and folder_id to organize it. Requires the dev MCP profile."
 input_schema = "mcp/create_source.schema.json"
 path = "/api/mcp/create-source"
 mutating = true

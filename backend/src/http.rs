@@ -24,7 +24,6 @@ use url::Url;
 
 use crate::{
     adapters::{Adapter, AdapterError, AdapterRegistry},
-    catalog,
     config::{ModuleConfig, Settings},
     db::{self, StatusSnapshot},
     http_client::SafeClient,
@@ -115,6 +114,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/media", get(media_proxy))
         .route("/api/v1/meta", get(meta))
+        .route(
+            "/api/v1/pipeline/editor-schema",
+            get(pipeline_editor_schema),
+        )
         .route("/api/v1/status", get(status))
         .route("/api/v1/items", get(list_items))
         .route("/api/v1/items/fetch-more", post(fetch_more_items))
@@ -253,10 +256,7 @@ struct MetaResponse {
     version: &'static str,
     api_version: &'static str,
     node_scope: &'static str,
-    source_kinds: Vec<catalog::SourceKindMeta>,
-    source_presets: Vec<catalog::SourcePresetGroup>,
-    source_examples: Vec<catalog::SourceExample>,
-    pipeline_templates: Vec<crate::pipeline::templates::PipelineTemplateMeta>,
+    pipeline_examples: Vec<crate::pipeline::editor::ExampleMeta>,
     builtin_channels: Vec<&'static str>,
     features: Features,
 }
@@ -267,10 +267,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         version: env!("CARGO_PKG_VERSION"),
         api_version: API_VERSION,
         node_scope: "hub",
-        source_kinds: catalog::source_kinds(),
-        source_presets: catalog::presets(),
-        source_examples: catalog::examples(),
-        pipeline_templates: crate::pipeline::templates::template_meta(),
+        pipeline_examples: crate::pipeline::editor::schema().examples,
         builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
             ingestion: true,
@@ -1037,6 +1034,8 @@ struct PipelineRequest {
     content_mode: Option<String>,
     #[serde(default)]
     max_items: Option<usize>,
+    #[serde(default)]
+    include_outputs: bool,
 }
 
 impl PipelineRequest {
@@ -1087,24 +1086,85 @@ async fn build_pipeline(Json(body): Json<BuildPipelineRequest>) -> Result<Json<V
     })))
 }
 
+async fn pipeline_editor_schema() -> Json<crate::pipeline::editor::EditorSchema> {
+    Json(crate::pipeline::editor::schema())
+}
+
 async fn validate_pipeline(Json(body): Json<PipelineRequest>) -> Result<Json<Value>, ApiError> {
     let config = body.config();
+    match pipeline_validation(&config) {
+        Ok(value) => Ok(Json(value)),
+        Err(error) if error.status == StatusCode::BAD_REQUEST => Ok(Json(json!({
+            "valid": false,
+            "errors": [{
+                "path": editor_error_path(&error.message),
+                "message": error.message,
+            }],
+        }))),
+        Err(error) => Err(error),
+    }
+}
+
+fn pipeline_validation(config: &Value) -> Result<Value, ApiError> {
     let adapter = crate::adapters::pipeline::PipelineAdapter;
-    let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+    let validated = adapter.validate(config).map_err(api_error_from_adapter)?;
     let pipeline =
-        crate::adapters::pipeline::parse_source_config(&config).map_err(api_error_from_adapter)?;
-    let content_mode = match crate::adapters::pipeline::source_content_mode(&config, &pipeline) {
+        crate::adapters::pipeline::parse_source_config(config).map_err(api_error_from_adapter)?;
+    let content_mode = match crate::adapters::pipeline::source_content_mode(config, &pipeline) {
         crate::pipeline::schema::ContentMode::Media => "media",
         crate::pipeline::schema::ContentMode::Article => "article",
     };
-    Ok(Json(json!({
+    Ok(json!({
         "valid": true,
+        "errors": [],
         "host": validated.host,
-        "template": crate::adapters::pipeline::source_template(&config),
+        "template": crate::adapters::pipeline::source_template(config),
         "content_mode": content_mode,
-        "supports_backfill": adapter.supports_backfill_for(&config),
-        "credential_provider": adapter.credential_provider_for(&config),
-    })))
+        "supports_backfill": adapter.supports_backfill_for(config),
+        "credential_provider": adapter.credential_provider_for(config),
+    }))
+}
+
+/// Best-effort mapping from a validation message to the field that owns it.
+/// Messages are written by the schema validators and start with a dotted path.
+fn editor_error_path(message: &str) -> &str {
+    let mut message = message.trim();
+    for prefix in [
+        "invalid pipeline: ",
+        "invalid mapping: ",
+        "invalid filter: ",
+    ] {
+        while let Some(rest) = message.strip_prefix(prefix) {
+            message = rest.trim();
+        }
+    }
+    let candidate = message
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(':');
+    for prefix in [
+        "http.",
+        "feed.",
+        "expand.",
+        "resolve.",
+        "transform.",
+        "filter.",
+        "map.",
+        "fallback.",
+        "sample.",
+        "pagination.",
+        "backfill.",
+        "limits.",
+        "auth.",
+        "mapping.",
+        "output.",
+    ] {
+        if candidate.starts_with(prefix) {
+            return candidate;
+        }
+    }
+    ""
 }
 
 async fn trace_pipeline(
@@ -1114,7 +1174,7 @@ async fn trace_pipeline(
     let config = body.config();
     state
         .ingestor
-        .trace_pipeline(&config, body.max_items.unwrap_or(3))
+        .trace_pipeline(&config, body.max_items.unwrap_or(3), body.include_outputs)
         .await
         .map(Json)
         .map_err(|error| match error {
@@ -3218,7 +3278,7 @@ async fn mcp_state(
         "credentials": credentials,
         "notes": [
             "Source configs are omitted from this view because they can contain credentials.",
-            "Use the catalog tool for source kind config fields and presets.",
+            "Use the catalog tool for the pipeline editor schema and full example pipelines.",
             "Channels are saved views; adding sources does not copy items."
         ],
     })))
@@ -3229,10 +3289,8 @@ async fn mcp_catalog(
     _body: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({
-        "source_kinds": catalog::source_kinds(),
-        "source_presets": catalog::presets(),
-        "source_examples": catalog::examples(),
-        "pipeline_templates": crate::pipeline::templates::template_meta(),
+        "editor_schema": "/api/v1/pipeline/editor-schema",
+        "pipeline_examples": crate::pipeline::editor::schema().examples,
         "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],
@@ -4609,6 +4667,83 @@ mod tests {
         assert_eq!(updated["template"], "example2");
         assert_eq!(updated["content_mode"], "article");
         assert_eq!(updated["supports_backfill"], true);
+    }
+
+    #[tokio::test]
+    async fn exposes_editor_schema_and_structured_validation_errors() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/pipeline/editor-schema")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let schema: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(schema["version"], 1);
+        let steps: Vec<&str> = schema["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["id"].as_str())
+            .collect();
+        for expected in [
+            "http",
+            "feed",
+            "expand",
+            "resolve",
+            "transform",
+            "filter",
+            "map",
+            "fallback",
+            "sample",
+        ] {
+            assert!(steps.contains(&expected), "missing step {expected}");
+        }
+        assert!(
+            schema["mapping_sections"].as_array().unwrap().len() >= 8,
+            "mapping sections should be complete"
+        );
+        assert!(
+            schema["examples"].as_array().unwrap().len() >= 15,
+            "examples should cover the built-in templates"
+        );
+
+        let (name, value) = token_header();
+        let invalid = serde_json::json!({
+            "pipeline": { "version": 1, "steps": [] }
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources/pipeline/validate")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(invalid.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["valid"], false);
+        assert!(result["errors"].as_array().unwrap().len() == 1);
+        assert!(
+            result["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("at least one step")
+        );
     }
 
     #[tokio::test]

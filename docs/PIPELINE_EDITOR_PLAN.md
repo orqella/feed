@@ -1,6 +1,6 @@
 # Phase 11 — Guided Pipeline Editor
 
-Status: planned; implementation not started
+Status: implemented in the `pipeline-connector` branch
 
 Parent plan: [`PIPELINE_PLAN.md`](PIPELINE_PLAN.md)
 
@@ -485,76 +485,76 @@ UI:
 
 ### 11.1 Editor schema contract
 
-- [ ] Add `pipeline/editor.rs` with step, pagination, mapping, condition,
+- [x] Add `pipeline/editor.rs` with step, pagination, mapping, condition,
   transform, auth, trigger, and limit metadata.
-- [ ] Add completeness tests against schema types.
-- [ ] Add `GET /api/v1/pipeline/editor-schema`.
-- [ ] Add example pipeline documents to `pipeline_templates` metadata.
-- [ ] Keep the existing UI working during this phase.
+- [x] Add completeness tests against schema types.
+- [x] Add `GET /api/v1/pipeline/editor-schema`.
+- [x] Add example pipeline documents to `pipeline_templates` metadata.
+- [x] Keep the existing UI working during this phase.
 
 Acceptance: every pipeline schema field appears in editor metadata; no UI
 dependence on connector names.
 
 ### 11.2 Editor shell and draft state
 
-- [ ] Replace the source modal with a full-height editor.
-- [ ] Basics, outline, inspector, health panes.
-- [ ] Examples dropdown with confirmation.
-- [ ] Draft save/restore and unsaved-change guard.
-- [ ] Save/validate/trace wiring against existing endpoints.
+- [x] Replace the source modal with a full-height editor.
+- [x] Basics, outline, inspector, health panes.
+- [x] Examples dropdown with confirmation.
+- [x] Draft save/restore and unsaved-change guard.
+- [x] Save/validate/trace wiring against existing endpoints.
 
 Acceptance: a source can be created and edited using only the shell and scalar
 fields; opening/closing preserves drafts.
 
 ### 11.3 Step list and simple step inspectors
 
-- [ ] Step cards, add menu, reorder, duplicate, delete, id validation.
-- [ ] Inspectors for http, feed, expand, transform, filter, sample.
-- [ ] Step-reference pickers respecting ordering.
-- [ ] JSON tree editor for query/body/params.
+- [x] Step cards, add menu, reorder, duplicate, delete, id validation.
+- [x] Inspectors for http, feed, expand, transform, filter, sample.
+- [x] Step-reference pickers respecting ordering.
+- [x] JSON tree editor for query/body/params.
 
 Acceptance: all non-nested steps are fully editable without raw JSON.
 
 ### 11.4 Mapping and auth inspectors
 
-- [ ] All mapping sections and fields.
-- [ ] Condition list control.
-- [ ] Media filter and language detect controls.
-- [ ] Auth provider/credential/injection editor.
-- [ ] Resolve extract/transform inspector.
-- [ ] Fallback branch editor and mapping final-step checks.
+- [x] All mapping sections and fields.
+- [x] Condition list control.
+- [x] Media filter and language detect controls.
+- [x] Auth provider/credential/injection editor.
+- [x] Resolve extract/transform inspector.
+- [x] Fallback branch editor and mapping final-step checks.
 
 Acceptance: every mapping and auth field is editable; fallback branches use the
 same step editor.
 
 ### 11.5 Pagination, backfill, limits, output
 
-- [ ] All seven pagination modes.
-- [ ] Backfill copy/override behavior.
-- [ ] Limits and output controls.
-- [ ] Inline completion and warnings.
+- [x] All seven pagination modes.
+- [x] Backfill copy/override behavior.
+- [x] Limits and output controls.
+- [x] Inline completion and warnings.
 
 Acceptance: every pagination and limit field is editable; validation matches the
 backend schema.
 
 ### 11.6 Trace-powered path picker and health
 
-- [ ] Bounded trace output previews.
-- [ ] Step timeline and warnings.
-- [ ] “Use as path” from trace nodes.
-- [ ] Clickable validation errors focused to the owning field.
-- [ ] Redaction tests.
+- [x] Bounded trace output previews.
+- [x] Step timeline and warnings.
+- [x] “Use as path” from trace nodes.
+- [x] Clickable validation errors focused to the owning field.
+- [x] Redaction tests.
 
 Acceptance: path fields can be filled from a trace; no secret or header data
 appears in trace output.
 
 ### 11.7 Remove the old dialog and compatibility bridge
 
-- [ ] Delete connector selector and template-generated field code.
-- [ ] Remove `source_kinds`, `source_presets`, and `source_examples` from meta.
-- [ ] Remove `catalog.rs` bridge.
-- [ ] Update CUSTOM_SOURCES/DESIGN/README/MCP guidance.
-- [ ] Run full checks and live smoke tests.
+- [x] Delete connector selector and template-generated field code.
+- [x] Remove `source_kinds`, `source_presets`, and `source_examples` from meta.
+- [x] Remove `catalog.rs` bridge.
+- [x] Update CUSTOM_SOURCES/DESIGN/README/MCP guidance.
+- [x] Run full checks and live smoke tests.
 
 Acceptance: one editor handles all sources; no connector list or per-site form
 remains in the UI.

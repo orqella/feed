@@ -2,20 +2,42 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{
-    catalog::{FieldOption, SourceField},
-    pipeline::{
-        PipelineError,
-        filter::{Condition, FilterMode, Operator},
-        mapping::Mapping,
-        schema::{
-            Auth, AuthInject, Branch, Compare, ContentMode, Direction, ExpandStep, Extract,
-            FallbackStep, FallbackTrigger, FeedStep, FilterStep, HighWaterUpdate, HttpMethod,
-            HttpStep, Limits, MapStep, Output, Pagination, PaginationKind, ParseMode, Pipeline,
-            ResolveStep, SampleStep, Step, TransformStep,
-        },
+use crate::pipeline::{
+    PipelineError,
+    filter::{Condition, FilterMode, Operator},
+    mapping::Mapping,
+    schema::{
+        Auth, AuthInject, Branch, Compare, ContentMode, Direction, ExpandStep, Extract,
+        FallbackStep, FallbackTrigger, FeedStep, FilterStep, HighWaterUpdate, HttpMethod, HttpStep,
+        Limits, MapStep, Output, Pagination, PaginationKind, ParseMode, Pipeline, ResolveStep,
+        SampleStep, Step, TransformStep,
     },
 };
+
+/// A field in a pipeline template. Template fields are example-editor metadata
+/// only; the pipeline document is authoritative once a source is saved.
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplateField {
+    pub key: &'static str,
+    pub label: &'static str,
+    #[serde(rename = "type")]
+    pub field_type: &'static str,
+    pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<FieldOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FieldOption {
+    pub value: &'static str,
+    pub label: &'static str,
+}
 
 /// A built-in pipeline example. Templates are editing metadata and starting
 /// points only; the pipeline document is the source of truth.
@@ -28,7 +50,7 @@ pub struct PipelineTemplate {
     pub default_interval_seconds: u64,
     pub min_interval_seconds: u64,
     pub supports_backfill: bool,
-    pub fields: Vec<SourceField>,
+    pub fields: Vec<TemplateField>,
     pub build: fn(&Value) -> Result<Pipeline, PipelineError>,
 }
 
@@ -42,7 +64,7 @@ pub struct PipelineTemplateMeta {
     pub default_interval_seconds: u64,
     pub min_interval_seconds: u64,
     pub supports_backfill: bool,
-    pub fields: Vec<SourceField>,
+    pub fields: Vec<TemplateField>,
 }
 
 pub fn template_meta() -> Vec<PipelineTemplateMeta> {
@@ -2483,8 +2505,8 @@ fn required_text(params: &Value, key: &str) -> Result<String, PipelineError> {
         .ok_or_else(|| PipelineError::Invalid(format!("template parameter `{key}` is required")))
 }
 
-fn credential_field(key: &'static str, label: &'static str) -> SourceField {
-    SourceField {
+fn credential_field(key: &'static str, label: &'static str) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "credential",
@@ -2501,8 +2523,8 @@ fn text_field(
     label: &'static str,
     required: bool,
     placeholder: &'static str,
-) -> SourceField {
-    SourceField {
+) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "text",
@@ -2519,8 +2541,8 @@ fn select_field(
     label: &'static str,
     default: &'static str,
     options: &[(&'static str, &'static str)],
-) -> SourceField {
-    SourceField {
+) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "select",
@@ -2535,8 +2557,8 @@ fn select_field(
     }
 }
 
-fn json_field(key: &'static str, label: &'static str, help: &'static str) -> SourceField {
-    SourceField {
+fn json_field(key: &'static str, label: &'static str, help: &'static str) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "json",
@@ -2548,8 +2570,8 @@ fn json_field(key: &'static str, label: &'static str, help: &'static str) -> Sou
     }
 }
 
-fn number_field(key: &'static str, label: &'static str, default: u64) -> SourceField {
-    SourceField {
+fn number_field(key: &'static str, label: &'static str, default: u64) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "number",
@@ -2561,8 +2583,8 @@ fn number_field(key: &'static str, label: &'static str, default: u64) -> SourceF
     }
 }
 
-fn boolean_field(key: &'static str, label: &'static str, default: bool) -> SourceField {
-    SourceField {
+fn boolean_field(key: &'static str, label: &'static str, default: bool) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "boolean",
@@ -2579,8 +2601,8 @@ fn checks_field(
     label: &'static str,
     options: &[(&'static str, &'static str)],
     defaults: &[&'static str],
-) -> SourceField {
-    SourceField {
+) -> TemplateField {
+    TemplateField {
         key,
         label,
         field_type: "checks",

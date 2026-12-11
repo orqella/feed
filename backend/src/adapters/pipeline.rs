@@ -18,9 +18,10 @@ impl PipelineAdapter {
         &self,
         ctx: &FetchContext<'_>,
         config: &Value,
+        include_outputs: bool,
     ) -> Result<TraceResult, AdapterError> {
         let pipeline = parse_source_config(config)?;
-        runner::run(ctx, config, &pipeline).await
+        runner::run_with_previews(ctx, config, &pipeline, include_outputs).await
     }
 }
 

@@ -172,7 +172,8 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
         kind: source.kind.clone(),
         template: source.template,
         content_mode: source.content_mode,
-        supports_backfill: crate::catalog::source_supports_backfill(&source.kind, &config),
+        supports_backfill: crate::pipeline::templates::pipeline_from_config(&config)
+            .is_some_and(|pipeline| pipeline.supports_backfill()),
         name: source.name,
         config,
         labels,

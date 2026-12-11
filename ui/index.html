@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/assets/theme.css">
   <link rel="stylesheet" href="/assets/module.css">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="source-editor.css">
 </head>
 <body>
   <a class="feed-skip" href="#feed-list">Skip to items</a>
@@ -347,86 +348,49 @@
     </aside>
   </div>
 
-  <div class="feed-modal-backdrop" id="feed-source-modal" hidden>
-    <section class="feed-modal" role="dialog" aria-modal="true" aria-labelledby="feed-source-modal-title">
-      <header class="row spread feed-modal-head">
+  <section class="feed-editor" id="feed-source-editor" hidden aria-labelledby="feed-editor-title">
+    <header class="feed-editor-head">
+      <div class="feed-editor-head-main">
+        <button class="icon-button" type="button" id="feed-editor-close" aria-label="Close editor">×</button>
         <div>
-          <p class="eyebrow" id="feed-source-modal-eyebrow">New source</p>
-          <h2 id="feed-source-modal-title">Add source</h2>
+          <p class="eyebrow" id="feed-editor-eyebrow">New source</p>
+          <h2 id="feed-editor-title">Add source</h2>
         </div>
-        <button class="icon-button" type="button" data-close="feed-source-modal" aria-label="Close">×</button>
-      </header>
-      <form id="feed-source-form" class="feed-form">
-        <div class="feed-form-body" id="feed-source-form-body">
-          <div class="feed-example-block" id="feed-source-examples-field">
-            <span class="feed-form-label">Examples</span>
-            <div id="feed-source-examples" class="feed-examples"></div>
-          </div>
-          <label class="field">
-            <span>Pipeline template <small class="muted">(advanced)</small></span>
-            <select id="feed-source-kind" required></select>
-            <small class="muted" id="feed-source-kind-help">Choose a template, then edit its fields or replace the generated pipeline JSON.</small>
-          </label>
-          <div id="feed-source-presets" class="feed-presets" hidden></div>
-          <div class="feed-form-checks">
-            <label class="feed-check">
-              <input type="checkbox" id="feed-source-enabled" checked>
-              <span>Refresh automatically</span>
-            </label>
-            <label class="feed-check">
-              <input type="checkbox" id="feed-source-hidden">
-              <span>Hidden source</span>
-            </label>
-          </div>
-          <p class="small muted feed-form-note">Uncheck automatic refresh to add the source paused. Manual refresh still works.</p>
-          <div id="feed-source-fields" class="feed-form-fields"></div>
-          <details class="feed-pipeline-editor" id="feed-source-pipeline-editor">
-            <summary>Pipeline JSON <small class="muted">(advanced)</small></summary>
-            <p class="small muted">The pipeline is authoritative. Editing this JSON saves a custom pipeline; leave it untouched to keep using the template fields.</p>
-            <textarea id="feed-source-pipeline" class="mono" rows="14" spellcheck="false" placeholder="Generated from the selected template when you validate, trace, or save."></textarea>
-            <div class="row">
-              <button class="button ghost" type="button" id="feed-source-validate">Validate</button>
-              <button class="button ghost" type="button" id="feed-source-trace">Trace</button>
-              <button class="button ghost" type="button" id="feed-source-reload">Reload from template</button>
-            </div>
-            <pre class="feed-pipeline-output small mono" id="feed-source-pipeline-output" hidden></pre>
-          </details>
-          <div class="feed-form-grid">
-            <label class="field">
-              <span>Name <small class="muted">(optional)</small></span>
-              <input type="text" id="feed-source-name" maxlength="120" placeholder="A short label">
-            </label>
-            <label class="field">
-              <span>Refresh interval (minutes)</span>
-              <input type="number" id="feed-source-interval" min="1" max="10080" step="1">
-            </label>
-          </div>
-          <label class="field">
-            <span>Labels <small class="muted">(comma-separated)</small></span>
-            <input type="text" id="feed-source-labels" placeholder="ai, rust, news">
-          </label>
-          <label class="field">
-            <span>Folder</span>
-            <select id="feed-source-folder"></select>
-          </label>
-          <label class="field">
-            <span>Retention override (days) <small class="muted">(optional)</small></span>
-            <input type="number" id="feed-source-retention-days" min="1" max="3650" step="1" placeholder="Use module default">
-            <small class="muted">Blank uses the module default. Saved items are never pruned.</small>
-          </label>
-          <p class="small muted" id="feed-source-help"></p>
-          <p class="small feed-form-status" id="feed-source-status" role="status"></p>
-        </div>
-        <div class="row spread feed-modal-actions">
-          <button class="button ghost" type="button" id="feed-source-test">Test</button>
-          <div class="row">
-            <button class="button ghost" type="button" data-close="feed-source-modal">Cancel</button>
-            <button class="button" type="submit" id="feed-source-submit">Save source</button>
-          </div>
-        </div>
-      </form>
-    </section>
-  </div>
+      </div>
+      <div class="feed-editor-head-actions">
+        <label class="feed-editor-quick-add">
+          <span>Add</span>
+          <select id="feed-editor-quick-add">
+            <option value="">Step…</option>
+          </select>
+        </label>
+        <label class="feed-editor-example-picker">
+          <span>Example</span>
+          <select id="feed-editor-examples">
+            <option value="">Choose an example…</option>
+          </select>
+        </label>
+        <button class="button ghost" type="button" id="feed-editor-validate">Validate</button>
+        <button class="button ghost" type="button" id="feed-editor-trace">Trace</button>
+        <button class="button ghost feed-editor-health-toggle" type="button" id="feed-editor-health-toggle">Health</button>
+        <button class="button" type="button" id="feed-editor-save">Save source</button>
+      </div>
+    </header>
+    <div class="feed-editor-body">
+      <nav class="feed-editor-outline" id="feed-editor-outline" aria-label="Pipeline outline"></nav>
+      <main class="feed-editor-inspector" id="feed-editor-inspector"></main>
+      <aside class="feed-editor-health" id="feed-editor-health" aria-label="Validation and trace"></aside>
+    </div>
+    <footer class="feed-editor-footer">
+      <div class="row feed-editor-footer-left">
+        <button class="button ghost small" type="button" id="feed-editor-import">Import JSON</button>
+        <button class="button ghost small" type="button" id="feed-editor-export">Export JSON</button>
+        <button class="button ghost small is-danger" type="button" id="feed-editor-delete" hidden>Delete source</button>
+        <input type="file" id="feed-editor-import-file" accept="application/json,.json" hidden>
+      </div>
+      <p class="small feed-editor-status" id="feed-editor-status" role="status"></p>
+    </footer>
+  </section>
 
   <div class="feed-modal-backdrop" id="feed-credential-modal" hidden>
     <section class="feed-modal" role="dialog" aria-modal="true" aria-labelledby="feed-credential-title">
@@ -796,6 +760,8 @@
 
   <div class="feed-toast" id="feed-toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="pipeline-editor-core.js"></script>
+  <script src="source-editor.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
