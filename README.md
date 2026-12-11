@@ -88,6 +88,9 @@ person, and never asks for an account or sends behavioral data anywhere.
 
 ## Protocols and source families
 
+> [!NOTE]
+> The source confiugration is very generalized, and meant to be complex for a human, but easy for an AI to figure out. 
+
 | Family | What Feed can read |
 | --- | --- |
 | Syndicated feeds | RSS, Atom, and JSON Feed; OPML import/export |
