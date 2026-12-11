@@ -28,6 +28,31 @@ ready_timeout_ms = 15000
 # directory and network; opt out like the other first-party modules.
 sandbox = false
 
+[[backend.artifacts]]
+platform = "linux-x86_64"
+url = "https://github.com/orqella/feed/releases/download/v0.31.0/feed-server-linux-x86_64"
+sha256 = "84e38aef06ca77621a4cc5d80830d336818db85617a24692dad2907205992448"
+
+[[backend.artifacts]]
+platform = "linux-aarch64"
+url = "https://github.com/orqella/feed/releases/download/v0.31.0/feed-server-linux-aarch64"
+sha256 = "aa5f94c3963a8b5bea9076c28b112d466c3135ce595dc882829161aab00e712f"
+
+[[backend.artifacts]]
+platform = "macos-x86_64"
+url = "https://github.com/orqella/feed/releases/download/v0.31.0/feed-server-macos-x86_64"
+sha256 = "7f10dee8dbf60de28632d3640042ba5e4aa3d62e88a6cc4721f65a1963ae112b"
+
+[[backend.artifacts]]
+platform = "macos-aarch64"
+url = "https://github.com/orqella/feed/releases/download/v0.31.0/feed-server-macos-aarch64"
+sha256 = "99215f5d85921b13505a8301cf6592468d0cc637cb972a6b637f76525f892eb6"
+
+[[backend.artifacts]]
+platform = "windows-x86_64"
+url = "https://github.com/orqella/feed/releases/download/v0.31.0/feed-server-windows-x86_64.exe"
+sha256 = "fc2777b7893fd906124cef875adc0b3313e53f9f8399df000058a04bc1d64c3a"
+
 [[config.fields]]
 key = "default_refresh_minutes"
 type = "number"
