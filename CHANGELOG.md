@@ -30,6 +30,14 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
   of source kinds, presets, or examples.
 - Fix Mastodon author pipelines to use the resolved account id and accept
   either `channelId` or `externalId` when resolving a YouTube handle.
+- Config export/import carries the complete pipeline document plus template,
+  params, source metadata, retention, folder paths, channel filters, views,
+  and membership. A full 9-step pipeline round-trip is covered by a regression
+  test.
+- The MCP catalog now returns the full editor schema, a pipeline contract and
+  workflow, and complete example pipelines, so an agent can compose a source
+  without guessing. Source tool responses include template, content mode, and
+  backfill capability.
 
 ## 0.30.0
 

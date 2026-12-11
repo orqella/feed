@@ -1474,14 +1474,20 @@ boundary; do not treat unsandboxed as the long-term security goal.
   per-tool JSON Schemas under `mcp/`. Tools are namespaced by Orqella as
   `module.feed.<name>`.
 - Read tools: `state` (sources without `config`, channels, folders) and
-  `catalog` (pipeline templates, fields, built-in channels, filter shape).
-  Source configs are deliberately omitted because custom API/RSS URLs may carry
-  credentials.
+  `catalog` (the complete editor schema, step and mapping fields, transforms,
+  conditions, complete example pipelines, a pipeline contract and workflow,
+  built-in channels, and filter shape). Source configs are deliberately
+  omitted from `state` because custom API/RSS URLs may carry credentials.
 - Mutating tools: `create_source`, `create_channel`, `add_sources_to_channel`,
   and `create_folder`. They reuse the same pipeline validation and repository
   paths as the UI/API. Mutating tools require Orqella's `dev` MCP profile; read
   tools work in the default `read` profile. The `mcp` permission remains the
   security boundary and every call is audited by the host.
+- `catalog` is designed to be sufficient without docs: an agent can copy an
+  example pipeline, edit its URL and mapping paths, and submit it as
+  `kind: "pipeline"`. Validation errors name the failing field so the agent can
+  repair the pipeline. See the AI agent section of
+  [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
 - The MCP sidecar paths accept a JSON body and return JSON. They are ordinary
   token-protected sidecar routes; the daemon gateway forwards the tool
   arguments after the `mcp` grant.

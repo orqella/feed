@@ -260,6 +260,62 @@ test, and are validated through the same builder used by the add-source dialog
 and migration tool. Do not add arbitrary code, custom headers, or a generic
 "fetch this URL" step.
 
+## AI agents and MCP
+
+Feed is designed so a user can ask their AI agent to add a source without
+knowing the pipeline format. The agent should:
+
+1. Call `module_feed_state` to see existing sources, folders, and credentials.
+2. Call `module_feed_catalog`. It returns the complete editor schema, every
+   step and mapping field, the transform and condition vocabularies, a
+   `pipeline_contract` with the ordering and reference rules, and complete
+   example pipelines.
+3. Copy the closest `pipeline_examples[].pipeline` and change only the URL,
+   query, extraction, and mapping paths for the target site. Do not invent a
+   connector or a new engine.
+4. Send `kind: "pipeline"` with
+   `config: { "pipeline": ..., "template": null, "params": {} }` to
+   `module_feed_create_source`. A built-in template id plus params is also
+   accepted for the common examples.
+5. If creation fails with `invalid_config`, fix the field named in the message
+   and retry. Call `module_feed_state` to confirm the source.
+6. Use `module_feed_add_sources_to_channel` or
+   `module_feed_create_channel` to place the source in a channel.
+
+The catalog is the source of truth. It includes the rules an agent needs:
+steps run in order, references must point to earlier step ids,
+`{path}` is a template token, the final step must be `map`, `feed`,
+`fallback`, or `sample`, nested `expand` is not supported, and configs must
+never contain secrets. Auth is limited to configured Twitch and YouTube
+credentials.
+
+A minimal source call looks like:
+
+```json
+{
+  "kind": "pipeline",
+  "name": "Example JSON API",
+  "config": {
+    "pipeline": {
+      "version": 1,
+      "steps": [
+        { "type": "http", "id": "page", "url": "https://example.com/api" },
+        {
+          "type": "map",
+          "id": "items",
+          "from": "page",
+          "mapping": { "id": "id", "title": "title", "url": "url" }
+        }
+      ]
+    },
+    "template": null,
+    "params": {}
+  },
+  "labels": ["api"],
+  "interval_seconds": 1800
+}
+```
+
 ## Feed config transfers
 
 A pipeline config can use the `json` template with a `mapping` param. The

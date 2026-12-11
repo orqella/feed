@@ -1078,6 +1078,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preserves_a_full_pipeline_config_through_export_and_import() {
+        let pool = test_pool().await;
+        let registry = AdapterRegistry::built_in();
+        let folder = repo::create_folder(&pool, "AI", None, false).await.unwrap();
+        let folder = repo::create_folder(&pool, "Research", Some(&folder.id), false)
+            .await
+            .unwrap();
+        let pipeline = serde_json::json!({
+            "version": 1,
+            "steps": [
+                {
+                    "type": "http",
+                    "id": "page",
+                    "url": "https://example.com/api",
+                    "query": { "q": "rust" }
+                },
+                {
+                    "type": "map",
+                    "id": "items",
+                    "from": "page",
+                    "mapping": {
+                        "id": "id",
+                        "title": "title",
+                        "url": "url",
+                        "media_filter": {
+                            "max_items": 3,
+                            "where": [
+                                { "path": "type", "op": "equals", "value": "image" }
+                            ]
+                        },
+                        "language_detect": {
+                            "paths": ["title", "summary"],
+                            "strip_html": true
+                        },
+                        "static_tags": ["round-trip"]
+                    }
+                }
+            ],
+            "pagination": {
+                "type": "cursor",
+                "from": "page",
+                "cursor": "next",
+                "param": "cursor"
+            },
+            "backfill": {
+                "type": "date",
+                "from": "page",
+                "param": "date",
+                "cursor_key": "date",
+                "step_days": -1
+            },
+            "limits": { "max_items": 50 },
+            "output": { "content_mode": "media" }
+        });
+        let config = serde_json::json!({
+            "pipeline": pipeline,
+            "template": null,
+            "params": { "origin": "round-trip" }
+        });
+        let source = repo::create_source(
+            &pool,
+            repo::NewSource {
+                kind: "pipeline".to_string(),
+                name: "Full pipeline".to_string(),
+                config: config.clone(),
+                labels: vec!["ai".to_string(), "research".to_string()],
+                enabled: true,
+                hidden: true,
+                folder_id: Some(folder.id.clone()),
+                interval_seconds: 1234,
+                retention_days: Some(21),
+            },
+        )
+        .await
+        .unwrap();
+
+        let file = build_export(&pool, std::slice::from_ref(&source.id), &[])
+            .await
+            .unwrap();
+        assert_eq!(file.sources.len(), 1);
+        assert_eq!(file.sources[0].config, config);
+        assert_eq!(file.sources[0].folder, vec!["AI", "Research"]);
+        assert_eq!(file.sources[0].labels, vec!["ai", "research"]);
+        assert_eq!(file.sources[0].interval_seconds, Some(1234));
+        assert_eq!(file.sources[0].retention_days, Some(21));
+        assert!(file.sources[0].hidden);
+
+        let content = serde_json::to_string(&file).unwrap();
+        let inspected = inspect(&pool, &registry, &content).await.unwrap();
+        assert!(inspected.errors.is_empty(), "{:?}", inspected.errors);
+        assert!(inspected.sources[0].duplicate);
+
+        let destination = test_pool().await;
+        let result = import(
+            &destination,
+            &registry,
+            &content,
+            &[file.sources[0].key.clone()],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.imported_sources, 1);
+        let imported = repo::list_sources(&destination).await.unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].config(), config);
+        assert_eq!(imported[0].name, "Full pipeline");
+        assert_eq!(imported[0].labels(), vec!["ai", "research"]);
+        assert_eq!(imported[0].interval_seconds, 1234);
+        assert_eq!(imported[0].retention_days, Some(21));
+        assert_eq!(imported[0].hidden, 1);
+        let folders = repo::list_folders(&destination).await.unwrap();
+        let imported_folder = imported[0].folder_id.as_deref().expect("folder");
+        let folder = folders
+            .iter()
+            .find(|entry| entry.id == imported_folder)
+            .expect("research folder");
+        assert_eq!(folder.name, "Research");
+        assert!(
+            folders
+                .iter()
+                .any(|entry| entry.id == folder.parent_id.clone().unwrap() && entry.name == "AI")
+        );
+    }
+
+    #[tokio::test]
     async fn starter_example_config_validates() {
         let pool = test_pool().await;
         let registry = AdapterRegistry::built_in();

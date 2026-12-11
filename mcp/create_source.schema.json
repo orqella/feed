@@ -1,17 +1,37 @@
 {
   "type": "object",
+  "description": "Create a pipeline source. Call the catalog tool first: it returns the full editor schema and complete example pipelines.",
   "properties": {
     "kind": {
       "type": "string",
-      "description": "Use \"pipeline\" with a full pipeline config, or a template id from the catalog examples, such as rss, json, hackernews, github, bluesky, or wander, with params."
+      "description": "Use \"pipeline\" with a full pipeline config, or a template id from the catalog examples, such as rss, json, hackernews, github, bluesky, or wander, with template params."
     },
     "config": {
       "type": "object",
-      "description": "A full pipeline config with a pipeline document, or template params when kind is a template id. Call the catalog tool for the editor schema and examples."
+      "description": "For kind \"pipeline\": a full pipeline config. For a template id: the template params object. The catalog tool contains the step schema, mapping fields, and examples.",
+      "properties": {
+        "pipeline": {
+          "type": "object",
+          "description": "Full pipeline document: {version: 1, steps: [...], pagination, backfill, limits, output}. Steps run in order and must end in map, feed, fallback, or sample."
+        },
+        "template": {
+          "type": "string",
+          "description": "Optional example id retained as a label. It does not change the pipeline once the pipeline document is present."
+        },
+        "params": {
+          "type": "object",
+          "description": "Optional template parameters retained for display and migration."
+        },
+        "credential_id": {
+          "type": "string",
+          "description": "Optional saved provider credential id. Never put a token, cookie, or password in the config."
+        }
+      },
+      "additionalProperties": true
     },
     "name": {
       "type": "string",
-      "description": "Optional display name. The template usually derives a useful name when omitted."
+      "description": "Optional display name. The template or pipeline usually derives a useful name when omitted."
     },
     "labels": {
       "type": "array",
@@ -48,5 +68,47 @@
     "kind",
     "config"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "examples": [
+    {
+      "kind": "pipeline",
+      "name": "Example JSON API",
+      "config": {
+        "pipeline": {
+          "version": 1,
+          "steps": [
+            {
+              "type": "http",
+              "id": "page",
+              "url": "https://example.com/api"
+            },
+            {
+              "type": "map",
+              "id": "items",
+              "from": "page",
+              "mapping": {
+                "id": "id",
+                "title": "title",
+                "url": "url"
+              }
+            }
+          ]
+        },
+        "template": null,
+        "params": {}
+      },
+      "labels": [
+        "api"
+      ],
+      "interval_seconds": 1800
+    },
+    {
+      "kind": "rss",
+      "config": {
+        "url": "https://example.com/feed.xml"
+      },
+      "name": "Example feed",
+      "interval_seconds": 1800
+    }
+  ]
 }

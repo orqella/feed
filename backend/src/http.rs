@@ -3244,6 +3244,9 @@ fn mcp_source_summary(source: &SourceView) -> Value {
         "id": source.id,
         "name": source.name,
         "kind": source.kind,
+        "template": source.template,
+        "content_mode": source.content_mode,
+        "supports_backfill": source.supports_backfill,
         "labels": source.labels,
         "enabled": source.enabled,
         "hidden": source.hidden,
@@ -3288,9 +3291,69 @@ async fn mcp_catalog(
     State(_state): State<AppState>,
     _body: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
+    let schema = crate::pipeline::editor::schema();
+    let examples = schema.examples.clone();
     Ok(Json(json!({
-        "editor_schema": "/api/v1/pipeline/editor-schema",
-        "pipeline_examples": crate::pipeline::editor::schema().examples,
+        "source_engine": "pipeline",
+        "workflow": [
+            "Call module_feed_state to see existing sources, folders, and credentials.",
+            "Call module_feed_catalog before creating or editing a source.",
+            "Start from the closest pipeline_examples[].pipeline, then change the URL, query, extract, and mapping paths for the target site.",
+            "Send kind \"pipeline\" with config {pipeline, template, params} to module_feed_create_source. A built-in template id plus params is also accepted.",
+            "Call module_feed_state to confirm the created source, then use module_feed_add_sources_to_channel or module_feed_create_channel."
+        ],
+        "pipeline_contract": {
+            "config": {
+                "pipeline": "Required JSON document with version=1 and a steps array.",
+                "template": "Optional example id used only as a label.",
+                "params": "Optional template parameters retained for display and migration.",
+                "credential_id": "Optional saved provider credential id; never put a secret in the config."
+            },
+            "steps": {
+                "http": "Fetch a URL, optionally POST JSON and inject auth.",
+                "feed": "Parse RSS, Atom, or JSON Feed.",
+                "expand": "Fetch one URL per item; nested expand steps are not supported.",
+                "resolve": "Fetch a value, extract JSON, regex, or a URL part, optionally transform it.",
+                "transform": "Apply one fixed transform from the editor_schema.transform list.",
+                "filter": "Keep items where all or any conditions match.",
+                "map": "Convert the input into normalized feed items using the mapping sections.",
+                "fallback": "Try ordered branches on HTTP, parse, empty, or any error.",
+                "sample": "Draw a stable sample from one or more earlier steps."
+            },
+            "rules": [
+                "Steps run in order. A step may reference only earlier step ids.",
+                "The final step must be map, feed, fallback, or sample.",
+                "Templates use {path} tokens and {{ or }} for literal braces.",
+                "Step references in from fields use <step-id>, <step-id>.<path>, or config.params.KEY.",
+                "There is no scripting or expression language; use the fixed conditions and transforms.",
+                "Only public http/https URLs are allowed; private, loopback, and link-local hosts are rejected.",
+                "Auth providers are twitch and youtube and require an existing credential id."
+            ],
+            "create_example": {
+                "kind": "pipeline",
+                "name": "Example JSON API",
+                "config": {
+                    "pipeline": {
+                        "version": 1,
+                        "steps": [
+                            { "type": "http", "id": "page", "url": "https://example.com/api" },
+                            {
+                                "type": "map",
+                                "id": "items",
+                                "from": "page",
+                                "mapping": { "id": "id", "title": "title", "url": "url" }
+                            }
+                        ]
+                    },
+                    "template": null,
+                    "params": {}
+                },
+                "labels": ["api"],
+                "interval_seconds": 1800
+            }
+        },
+        "editor_schema": schema,
+        "pipeline_examples": examples,
         "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],
