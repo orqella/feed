@@ -1450,15 +1450,21 @@ boundary; do not treat unsandboxed as the long-term security goal.
 - `GET /api/v1/export?format=json` remains the legacy source-definition
   export; OPML remains the RSS subscription format. The config transfer
   endpoints use `orqella-feed-config` version 1 with `sources` and `channels`
-  arrays. Channels carry filters, sort, hidden/enabled state, `all_sources`,
-  `source_keys`, and view filters; sources carry kind/config/labels/interval
-  and an optional folder path. Export auto-includes a selected explicit channel's sources.
-  Import reuses identical local sources, creates selected folders, previews
-  validation errors, and gives duplicate channel names an `(imported)` suffix.
-  A selected channel whose source keys were neither selected nor already local
-  is skipped with an error rather than silently losing membership. Like the
-  SQLite file itself, exported JSON can contain credentials embedded in custom
-  source URLs; the UI warns that exports should be treated as secrets.
+  arrays. Sources carry `kind`, the complete `config` (pipeline document plus
+  optional template/params/credential id), labels, enabled/hidden state,
+  interval, retention override, and an optional folder path. Channels carry
+  filters, sort, hidden/enabled state, `all_sources`, `source_keys`, folder
+  paths, and complete view filters. Export auto-includes a selected explicit
+  channel's sources. Import reuses identical local sources, rebuilds folders,
+  previews validation errors, and gives duplicate channel names an
+  `(imported)` suffix. A selected channel whose source keys were neither
+  selected nor already local is skipped with an error rather than silently
+  losing membership.
+- Exports do not carry item state, cursors, source health, fetch history, or
+  secrets. Credentials are referenced by id; an import fails if that id is not
+  configured locally. Like the SQLite file itself, exported JSON can contain
+  tokens embedded in custom source URLs; the UI warns that exports should be
+  treated as secrets.
 - Config JSON is written under `data/exports/` and downloaded through the
   daemon's prepared-download route, which requires the `downloads` permission.
   Direct-URL import is fetched through the SSRF-safe client with a 4 MiB cap.
