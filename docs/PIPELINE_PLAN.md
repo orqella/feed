@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 2 complete
+Status: Phase 3 complete
 
 Branch: `pipeline-connector`
 
@@ -717,13 +717,14 @@ The migration tool:
 
 ### Phase 3 — cursors and backfill
 
-- [ ] `cursor`, `page`, `date`, `link_header`, and `high_water` pagination.
-- [ ] Versioned pipeline cursor shape.
-- [ ] Backfill isolation and stop conditions.
-- [ ] Pipeline templates for Hugging Face and AniList.
-- [ ] Migration mappings for both.
-- [ ] Behavior comparison tests against the old implementations while they
+- [x] `cursor`, `page`, `date`, `link_header`, and `high_water` pagination.
+- [x] Versioned pipeline cursor shape (`{ "v": 1, "data": {...} }`).
+- [x] Backfill isolation and stop conditions.
+- [x] Pipeline templates for Hugging Face and AniList.
+- [x] Migration mappings for both.
+- [x] Behavior comparison tests against the old implementations while they
   still exist.
+- [x] Live smoke tests for Hugging Face daily papers and AniList.
 
 ### Phase 4 — hydration
 
@@ -1125,7 +1126,7 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Commit plan revision.
 - [x] Phase 1 primitives + schema columns + templates.
 - [x] Phase 2 single-request pipeline + one engine.
-- [ ] Phase 3 cursors/backfill + HF/AniList.
+- [x] Phase 3 cursors/backfill + HF/AniList.
 - [ ] Phase 4 hydration + HN.
 - [ ] Phase 5 filters/transforms/fallback + Steam/Civitai.
 - [ ] Phase 6 auth/resolve + YouTube/Twitch.

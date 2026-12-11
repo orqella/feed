@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,6 +8,7 @@ use super::{
     filter::{self, Condition, FilterMode},
     mapping::Mapping,
     path,
+    template::Template,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -166,6 +168,11 @@ pub struct HttpStep {
 impl HttpStep {
     fn validate(&self) -> Result<(), PipelineError> {
         require_text("http.url", &self.url)?;
+        validate_templates(&Value::String(self.url.clone()))?;
+        validate_templates(&self.query)?;
+        if let Some(body) = &self.body {
+            validate_templates(body)?;
+        }
         if let Some(auth) = &self.auth {
             auth.validate()?;
         }
@@ -192,6 +199,7 @@ pub struct FeedStep {
 impl FeedStep {
     fn validate(&self) -> Result<(), PipelineError> {
         require_text("feed.url", &self.url)?;
+        validate_templates(&Value::String(self.url.clone()))?;
         if self.max_bytes.is_some_and(|bytes| bytes == 0) {
             return Err(PipelineError::Invalid(
                 "feed.max_bytes must be positive".to_string(),
@@ -218,6 +226,7 @@ impl ExpandStep {
     fn validate(&self, seen: &[String]) -> Result<(), PipelineError> {
         validate_reference("expand.from", &self.from, seen)?;
         require_text("expand.url", &self.url)?;
+        validate_templates(&Value::String(self.url.clone()))?;
         if self.concurrency == 0 || self.concurrency > 16 {
             return Err(PipelineError::Invalid(
                 "expand.concurrency must be between 1 and 16".to_string(),
@@ -246,6 +255,7 @@ impl ResolveStep {
     fn validate(&self, seen: &[String]) -> Result<(), PipelineError> {
         validate_reference("resolve.from", &self.from, seen)?;
         require_text("resolve.fetch", &self.fetch)?;
+        validate_templates(&Value::String(self.fetch.clone()))?;
         self.extract.validate()
     }
 }
@@ -320,7 +330,22 @@ pub struct MapStep {
 
 impl MapStep {
     fn validate(&self, seen: &[String]) -> Result<(), PipelineError> {
-        validate_reference("map.from", &self.from, seen)
+        validate_reference("map.from", &self.from, seen)?;
+        for template in [
+            &self.mapping.title_template,
+            &self.mapping.url_template,
+            &self.mapping.author_url_template,
+            &self.mapping.dedupe_url_template,
+            &self.mapping.id_template,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            Template::parse(template).map_err(|error| {
+                PipelineError::Template(format!("mapping template `{template}`: {error}"))
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -446,7 +471,9 @@ pub enum AuthInject {
 #[serde(rename_all = "snake_case")]
 pub enum HttpMethod {
     #[default]
+    #[serde(alias = "GET")]
     Get,
+    #[serde(alias = "POST")]
     Post,
 }
 
@@ -567,6 +594,8 @@ pub struct Pagination {
     #[serde(default)]
     pub compare: Option<Compare>,
     #[serde(default)]
+    pub update: Option<HighWaterUpdate>,
+    #[serde(default)]
     pub rel: Option<String>,
 }
 
@@ -586,6 +615,7 @@ impl Default for Pagination {
             min_date: None,
             direction: None,
             compare: None,
+            update: None,
             rel: None,
         }
     }
@@ -612,11 +642,24 @@ impl Pagination {
             PaginationKind::Date => {
                 require_optional_text("pagination.param", self.param.as_deref())?;
                 require_optional_text("pagination.cursor_key", self.cursor_key.as_deref())?;
+                if self.step_days == Some(0) {
+                    return Err(PipelineError::Invalid(
+                        "pagination.step_days must not be zero".to_string(),
+                    ));
+                }
+                if let Some(min_date) = &self.min_date
+                    && NaiveDate::parse_from_str(min_date, "%Y-%m-%d").is_err()
+                {
+                    return Err(PipelineError::Invalid(
+                        "pagination.min_date must use YYYY-MM-DD".to_string(),
+                    ));
+                }
             }
             PaginationKind::LinkHeader => {}
             PaginationKind::HighWater => {
                 require_optional_text("pagination.path", self.path.as_deref())?;
                 require_optional_text("pagination.cursor_key", self.cursor_key.as_deref())?;
+                require_optional_text("pagination.param", self.param.as_deref())?;
             }
         }
         if self.max_pages == Some(0) {
@@ -657,6 +700,14 @@ pub enum Compare {
     Date,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighWaterUpdate {
+    Max,
+    Min,
+    Keep,
+}
+
 fn default_version() -> u32 {
     SCHEMA_VERSION
 }
@@ -675,6 +726,30 @@ fn default_samples() -> usize {
 
 fn default_fallback_triggers() -> Vec<FallbackTrigger> {
     vec![FallbackTrigger::HttpError, FallbackTrigger::Empty]
+}
+
+fn validate_templates(value: &Value) -> Result<(), PipelineError> {
+    match value {
+        Value::String(raw) => {
+            Template::parse(raw).map_err(|error| {
+                PipelineError::Template(format!("invalid template `{raw}`: {error}"))
+            })?;
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                validate_templates(item)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for value in map.values() {
+                validate_templates(value)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn require_text(name: &str, value: &str) -> Result<(), PipelineError> {
@@ -847,6 +922,44 @@ mod tests {
     }
 
     #[test]
+    fn accepts_uppercase_http_methods() {
+        let raw = json!({
+            "version": 1,
+            "steps": [
+                { "type": "http", "id": "page", "method": "POST", "url": "https://example.com/api", "body": {} },
+                { "type": "map", "id": "items", "from": "page", "mapping": {} }
+            ]
+        });
+        let pipeline: Pipeline = serde_json::from_value(raw).expect("pipeline");
+        assert!(matches!(
+            pipeline.steps.first(),
+            Some(Step::Http(HttpStep {
+                method: HttpMethod::Post,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn rejects_unmatched_template_braces() {
+        let raw = json!({
+            "version": 1,
+            "steps": [
+                {
+                    "type": "http",
+                    "id": "page",
+                    "method": "POST",
+                    "url": "https://example.com/api",
+                    "body": { "query": "query { Page { id } }" }
+                },
+                { "type": "map", "id": "items", "from": "page", "mapping": {} }
+            ]
+        });
+        let pipeline: Pipeline = serde_json::from_value(raw).expect("pipeline");
+        assert!(pipeline.validate().is_err());
+    }
+
+    #[test]
     fn rejects_unknown_steps() {
         let raw = json!({
             "version": 1,
@@ -892,5 +1005,15 @@ mod tests {
         pipeline.steps.insert(0, http("page"));
         pipeline.validate().expect("pipeline");
         assert!(pipeline.supports_backfill());
+
+        pipeline.pagination = Pagination {
+            kind: PaginationKind::Date,
+            from: Some("page".to_string()),
+            param: Some("date".to_string()),
+            cursor_key: Some("date".to_string()),
+            min_date: Some("12/31/2026".to_string()),
+            ..Pagination::default()
+        };
+        assert!(pipeline.validate().is_err());
     }
 }

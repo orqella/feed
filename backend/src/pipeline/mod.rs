@@ -5,6 +5,7 @@
 pub mod budget;
 pub mod filter;
 pub mod mapping;
+pub mod migration;
 pub mod path;
 pub mod runner;
 pub mod schema;

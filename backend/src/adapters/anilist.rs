@@ -742,4 +742,53 @@ mod tests {
                 .is_some()
         );
     }
+
+    #[test]
+    fn pipeline_mapping_matches_anilist_core_fields() {
+        let value = json!({
+            "id": 220827,
+            "idMal": 65680,
+            "title": { "romaji": "Example", "english": null },
+            "description": "A description.",
+            "format": "TV",
+            "status": "FINISHED",
+            "startDate": { "year": 2020, "month": 4, "day": 2 },
+            "isAdult": false,
+            "coverImage": {
+                "extraLarge": "https://example.com/cover.jpg",
+                "medium": "https://example.com/cover-medium.jpg"
+            },
+            "siteUrl": "https://anilist.co/anime/220827",
+            "studios": { "nodes": [{ "name": "A-1 Pictures", "isAnimationStudio": true }] },
+            "externalLinks": []
+        });
+        let old_media: Media = serde_json::from_value(value.clone()).expect("old media");
+        let old = map_media(&old_media, FetchMode::Scheduled).expect("old mapping");
+        let template = crate::pipeline::templates::template("anilist").expect("template");
+        let pipeline = (template.build)(&json!({})).expect("pipeline");
+        let mapping = pipeline
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                crate::pipeline::schema::Step::Map(step) => Some(&step.mapping),
+                _ => None,
+            })
+            .expect("map step");
+        let (items, _) = crate::pipeline::mapping::map_items(
+            &[value],
+            mapping,
+            "https://graphql.anilist.co",
+            10,
+        );
+        let new = items.first().expect("pipeline item");
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.dedupe_url, old.dedupe_url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+        assert_eq!(new.media[0].preview_url, old.media[0].preview_url);
+    }
 }

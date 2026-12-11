@@ -450,4 +450,52 @@ mod tests {
             Some("https://arxiv.org/abs/2601.00001")
         );
     }
+
+    #[test]
+    fn pipeline_mapping_matches_daily_paper_core_fields() {
+        let value = serde_json::json!({
+            "paper": {
+                "id": "2601.00001",
+                "title": "A paper",
+                "summary": "Abstract",
+                "authors": [{ "name": "Alice" }],
+                "upvotes": 5,
+                "publishedAt": "2026-12-01T00:00:00Z",
+                "submittedOnDailyAt": "2026-12-07T00:00:00Z",
+                "ai_keywords": ["agents"]
+            },
+            "thumbnail": "https://example.com/thumb.png",
+            "publishedAt": "2026-12-01T00:00:00Z",
+            "numComments": 2
+        });
+        let old_item: DailyPaperItem = serde_json::from_value(value.clone()).expect("old item");
+        let old = map_paper(old_item).expect("old mapping");
+        let template = crate::pipeline::templates::template("huggingface").expect("template");
+        let pipeline =
+            (template.build)(&serde_json::json!({ "mode": "daily_papers" })).expect("pipeline");
+        let mapping = pipeline
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                crate::pipeline::schema::Step::Map(step) => Some(&step.mapping),
+                _ => None,
+            })
+            .expect("map step");
+        let (items, _) = crate::pipeline::mapping::map_items(
+            &[value],
+            mapping,
+            "https://huggingface.co/api/daily_papers",
+            10,
+        );
+        let new = items.first().expect("pipeline item");
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.dedupe_url, old.dedupe_url);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.content_text, old.content_text);
+        assert_eq!(new.media.len(), old.media.len());
+    }
 }

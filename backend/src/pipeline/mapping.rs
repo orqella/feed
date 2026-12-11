@@ -16,8 +16,10 @@ use crate::{
 pub struct Mapping {
     pub items: Option<String>,
     pub id: Option<String>,
+    pub id_template: Option<String>,
     pub title: Option<String>,
     pub title_template: Option<String>,
+    pub title_fallbacks: Option<Vec<String>>,
     pub url: Option<String>,
     pub url_fallback: Option<String>,
     pub url_template: Option<String>,
@@ -49,6 +51,7 @@ pub struct Mapping {
     pub static_tags: Option<Vec<String>>,
     /// Optional canonical URL path used for cross-source grouping.
     pub dedupe_url: Option<String>,
+    pub dedupe_url_template: Option<String>,
 }
 
 impl Default for Mapping {
@@ -56,8 +59,10 @@ impl Default for Mapping {
         Self {
             items: None,
             id: Some("id".to_string()),
+            id_template: None,
             title: Some("title".to_string()),
             title_template: None,
+            title_fallbacks: None,
             url: Some("url".to_string()),
             url_fallback: None,
             url_template: None,
@@ -86,6 +91,7 @@ impl Default for Mapping {
             next_url: None,
             static_tags: None,
             dedupe_url: None,
+            dedupe_url_template: None,
         }
     }
 }
@@ -131,6 +137,7 @@ impl Mapping {
         for (name, path) in [
             ("items", &self.items),
             ("id", &self.id),
+            ("id_template", &self.id_template),
             ("title", &self.title),
             ("title_template", &self.title_template),
             ("url", &self.url),
@@ -156,6 +163,7 @@ impl Mapping {
             ("sensitive_media", &self.sensitive_media),
             ("next_url", &self.next_url),
             ("dedupe_url", &self.dedupe_url),
+            ("dedupe_url_template", &self.dedupe_url_template),
         ] {
             if let Some(path) = path
                 && path.trim().is_empty()
@@ -164,6 +172,13 @@ impl Mapping {
                     "mapping.{name} must not be empty"
                 )));
             }
+        }
+        if let Some(paths) = &self.title_fallbacks
+            && (paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()))
+        {
+            return Err(AdapterError::InvalidConfig(
+                "mapping.title_fallbacks must contain non-empty paths".to_string(),
+            ));
         }
         if self.tags_separator.as_deref().is_some_and(str::is_empty) {
             return Err(AdapterError::InvalidConfig(
@@ -230,10 +245,16 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
         })
         .and_then(|raw| absolute_url(&raw, base_url));
     let id = mapping
-        .id
+        .id_template
         .as_deref()
-        .and_then(|path| path::resolve(item, path))
-        .and_then(value_string)
+        .and_then(|template| expand_template(template, item))
+        .or_else(|| {
+            mapping
+                .id
+                .as_deref()
+                .and_then(|path| path::resolve(item, path))
+                .and_then(value_string)
+        })
         .or_else(|| url.clone())?;
     let title = mapping
         .title_template
@@ -245,6 +266,13 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
                 .as_deref()
                 .and_then(|path| path::resolve(item, path))
                 .and_then(value_string)
+        })
+        .or_else(|| {
+            mapping.title_fallbacks.as_ref().and_then(|paths| {
+                paths
+                    .iter()
+                    .find_map(|path| path::resolve(item, path).and_then(value_string))
+            })
         })
         .unwrap_or_else(|| "(untitled)".to_string());
     let published_at = mapping
@@ -350,10 +378,16 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
         })
         .unwrap_or(false);
     let dedupe_url = mapping
-        .dedupe_url
+        .dedupe_url_template
         .as_deref()
-        .and_then(|path| path::resolve(item, path))
-        .and_then(value_string)
+        .and_then(|template| expand_template(template, item))
+        .or_else(|| {
+            mapping
+                .dedupe_url
+                .as_deref()
+                .and_then(|path| path::resolve(item, path))
+                .and_then(value_string)
+        })
         .and_then(|raw| absolute_url(&raw, base_url));
     let raw = serde_json::to_string(item)
         .ok()
@@ -586,5 +620,33 @@ mod tests {
         );
         assert!(Mapping::from_value(&json!({ "static_tags": ["ok", ""] })).is_err());
         assert!(Mapping::from_value(&json!({ "dedupe_url": " " })).is_err());
+        assert!(Mapping::from_value(&json!({ "title_fallbacks": [""] })).is_err());
+    }
+
+    #[test]
+    fn maps_id_title_fallbacks_and_dedupe_templates() {
+        let mapping = Mapping::from_value(&json!({
+            "id_template": "anilist:{id}",
+            "title_fallbacks": ["title.english", "title.romaji"],
+            "url_template": "https://anilist.co/anime/{id}",
+            "dedupe_url_template": "https://myanimelist.net/anime/{idMal}"
+        }))
+        .expect("mapping");
+        let item = map_item(
+            &json!({
+                "id": 7,
+                "idMal": 9,
+                "title": { "english": null, "romaji": "Example" }
+            }),
+            &mapping,
+            "https://graphql.anilist.co",
+        )
+        .expect("item");
+        assert_eq!(item.external_id, "anilist:7");
+        assert_eq!(item.title, "Example");
+        assert_eq!(
+            item.dedupe_url.as_deref(),
+            Some("https://myanimelist.net/anime/9")
+        );
     }
 }
