@@ -89,7 +89,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 ## Protocols and source families
 
 > [!NOTE]
-> The source confiugration is very generalized, and meant to be complex for a human, but easy for an AI to figure out. 
+> The source confiugration is very generalized, and meant to be complex for a human, but easy for an AI to figure out. Skills and MCP servers are provided. Ask your agent to represent a particular stream of information from a particular source in your feed. Please be aware of/respect te TOS of that source and design your stream to fetch politely.
 
 | Family | What Feed can read |
 | --- | --- |
