@@ -1234,7 +1234,8 @@ fn build_youtube(params: &Value) -> Result<Pipeline, PipelineError> {
                     from: "config.params.channel".to_string(),
                     fetch: page_url,
                     extract: Extract::Regex {
-                        pattern: "\"channelId\":\"(UC[A-Za-z0-9_-]{22})\"".to_string(),
+                        pattern: "\"(?:channelId|externalId)\":\"(UC[A-Za-z0-9_-]{22})\""
+                            .to_string(),
                         group: Some(1),
                     },
                     auth: None,
@@ -1691,7 +1692,7 @@ fn build_mastodon(params: &Value) -> Result<Pipeline, PipelineError> {
                 first: true,
             }));
             (
-                format!("{instance}/api/v1/accounts/{{steps.account.value}}/statuses"),
+                format!("{instance}/api/v1/accounts/{{steps.account}}/statuses"),
                 json!({ "limit": 40, "exclude_replies": true, "exclude_reblogs": true }),
             )
         }
@@ -2686,6 +2687,48 @@ mod tests {
     fn steam_and_civitai_templates_build() {
         build_steam(&json!({"app_id": 440, "language": "en"})).expect("steam");
         build_civitai(&json!({"site": "civitai.com", "limit": 10})).expect("civitai");
+    }
+
+    #[test]
+    fn mastodon_author_uses_the_resolved_account_id() {
+        let pipeline = build_mastodon(&json!({
+            "instance": "https://mastodon.social",
+            "mode": "author",
+            "author": "louistrations"
+        }))
+        .expect("mastodon author");
+        let http = pipeline
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Http(http) if http.id == "statuses_raw" => Some(http),
+                _ => None,
+            })
+            .expect("statuses request");
+        assert!(http.url.contains("{steps.account}"));
+        assert!(!http.url.contains(".value"));
+    }
+
+    #[test]
+    fn youtube_dynamic_channel_accepts_both_page_keys() {
+        let pipeline = build_youtube(&json!({ "channel": "https://www.youtube.com/@example" }))
+            .expect("youtube");
+        let Step::Fallback(fallback) = &pipeline.steps[0] else {
+            panic!("youtube fallback");
+        };
+        let resolve = fallback.branches[0]
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Resolve(resolve) if resolve.id == "channel" => Some(resolve),
+                _ => None,
+            })
+            .expect("channel resolve");
+        let Extract::Regex { pattern, .. } = &resolve.extract else {
+            panic!("channel regex");
+        };
+        assert!(pattern.contains("channelId"));
+        assert!(pattern.contains("externalId"));
     }
 
     #[test]

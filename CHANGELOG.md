@@ -28,6 +28,8 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 - Add `GET /api/v1/pipeline/editor-schema`; validation now returns structured
   errors. `/api/v1/meta` and the MCP catalog expose `pipeline_examples` instead
   of source kinds, presets, or examples.
+- Fix Mastodon author pipelines to use the resolved account id and accept
+  either `channelId` or `externalId` when resolving a YouTube handle.
 
 ## 0.30.0
 
