@@ -93,19 +93,6 @@ pub async fn list_sources(pool: &SqlitePool) -> sqlx::Result<Vec<SourceRow>> {
         .await
 }
 
-pub async fn oldest_item_external_id(
-    pool: &SqlitePool,
-    source_id: &str,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT external_id FROM items WHERE source_id = ?
-         ORDER BY COALESCE(published_at, fetched_at) ASC, id ASC LIMIT 1",
-    )
-    .bind(source_id)
-    .fetch_optional(pool)
-    .await
-}
-
 pub async fn get_source(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<SourceRow>> {
     let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources WHERE id = ?");
     sqlx::query_as::<_, SourceRow>(sqlx::AssertSqlSafe(sql))
@@ -1461,7 +1448,7 @@ pub async fn related_candidates(
 
 pub async fn item_summary_by_id(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemSummary>> {
     let sql = format!(
-        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+        "SELECT i.id, i.source_id, COALESCE(s.template, s.kind) AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
@@ -1571,7 +1558,7 @@ pub async fn list_items(
         .and_then(|bytes| serde_json::from_slice::<CursorData>(&bytes).ok());
 
     let sql = format!(
-        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+        "SELECT i.id, i.source_id, COALESCE(s.template, s.kind) AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
@@ -1656,7 +1643,7 @@ pub async fn candidate_rows(
     limit: i64,
 ) -> sqlx::Result<Vec<CandidateRow>> {
     let sql = format!(
-        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+        "SELECT i.id, i.source_id, COALESCE(s.template, s.kind) AS source_kind, s.name AS source_name, i.title,
                 i.url, i.canonical_url, i.author, i.published_at, i.fetched_at, i.language,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,
@@ -2302,7 +2289,7 @@ struct ItemDetailRow {
 
 pub async fn get_item(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<ItemDetail>> {
     let row = sqlx::query_as::<_, ItemDetailRow>(
-        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+        "SELECT i.id, i.source_id, COALESCE(s.template, s.kind) AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json, i.score,
                 i.comments_count, st.read_at, st.saved_at, st.hidden_at,
@@ -2624,7 +2611,7 @@ pub async fn store_cached_media(
 
 pub async fn list_hidden_items(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ItemSummary>> {
     let sql = format!(
-        "SELECT i.id, i.source_id, s.kind AS source_kind, s.name AS source_name, i.title,
+        "SELECT i.id, i.source_id, COALESCE(s.template, s.kind) AS source_kind, s.name AS source_name, i.title,
                 i.url, i.author, i.published_at, i.fetched_at,
                 substr(COALESCE(i.content_text, ''), 1, 320) AS snippet, i.tags_json,
                 i.media_json, i.score, i.comments_count, i.content_warning, i.sensitive_media,

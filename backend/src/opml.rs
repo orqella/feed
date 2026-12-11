@@ -1,4 +1,7 @@
-use crate::model::SourceRow;
+use crate::{
+    model::SourceRow,
+    pipeline::{schema::Step, templates},
+};
 
 #[derive(Debug, Clone)]
 pub struct ImportedFeed {
@@ -79,18 +82,17 @@ pub fn import(content: &str) -> Result<Vec<ImportedFeed>, String> {
 pub fn export(sources: &[SourceRow]) -> String {
     let mut body = String::new();
     for source in sources {
-        if source.kind != "rss" {
+        if source.template.as_deref() != Some("rss") && source.kind != "rss" {
             continue;
         }
-        let config = source.config();
-        let Some(url) = config.get("url").and_then(serde_json::Value::as_str) else {
+        let Some(url) = feed_url(source) else {
             continue;
         };
         body.push_str(&format!(
             "    <outline type=\"rss\" text=\"{}\" title=\"{}\" xmlUrl=\"{}\" />\n",
             escape(&source.name),
             escape(&source.name),
-            escape(url)
+            escape(&url)
         ));
     }
 
@@ -103,6 +105,15 @@ pub fn export(sources: &[SourceRow]) -> String {
            <body>\n{body}  </body>\n\
          </opml>\n"
     )
+}
+
+fn feed_url(source: &SourceRow) -> Option<String> {
+    let pipeline = templates::pipeline_from_config(&source.config())?;
+    pipeline.steps.iter().find_map(|step| match step {
+        Step::Feed(step) => Some(step.url.clone()),
+        Step::Http(step) if !step.url.contains('{') => Some(step.url.clone()),
+        _ => None,
+    })
 }
 
 fn escape(value: &str) -> String {

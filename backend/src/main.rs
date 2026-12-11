@@ -14,7 +14,6 @@ mod opml;
 mod pipeline;
 mod rank;
 mod readability;
-mod recipes;
 mod repo;
 mod semantic;
 

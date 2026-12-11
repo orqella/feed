@@ -343,6 +343,7 @@ pub fn templates() -> Vec<PipelineTemplate> {
             min_interval_seconds: 900,
             supports_backfill: false,
             fields: vec![
+                credential_field("credential_id", "Twitch connection"),
                 text_field("channel", "Channel", true, "some_channel"),
                 select_field(
                     "content",
@@ -507,6 +508,25 @@ pub fn templates() -> Vec<PipelineTemplate> {
 
 pub fn template(id: &str) -> Option<PipelineTemplate> {
     templates().into_iter().find(|template| template.id == id)
+}
+
+/// Build a pipeline from a source config that either contains a pipeline
+/// document or a template id plus params.
+pub fn pipeline_from_config(config: &Value) -> Option<Pipeline> {
+    if let Some(raw) = config.get("pipeline") {
+        let value = if let Some(text) = raw.as_str() {
+            serde_json::from_str::<Value>(text).ok()?
+        } else {
+            raw.clone()
+        };
+        if let Ok(pipeline) = serde_json::from_value::<Pipeline>(value) {
+            return Some(pipeline);
+        }
+    }
+    let id = config.get("template")?.as_str()?;
+    let template = template(id)?;
+    let params = config.get("params").unwrap_or(&Value::Null);
+    (template.build)(params).ok()
 }
 
 fn build_json(params: &Value) -> Result<Pipeline, PipelineError> {
@@ -2461,6 +2481,19 @@ fn required_text(params: &Value, key: &str) -> Result<String, PipelineError> {
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .ok_or_else(|| PipelineError::Invalid(format!("template parameter `{key}` is required")))
+}
+
+fn credential_field(key: &'static str, label: &'static str) -> SourceField {
+    SourceField {
+        key,
+        label,
+        field_type: "credential",
+        required: true,
+        default: None,
+        options: Vec::new(),
+        placeholder: None,
+        help: Some("Add or manage provider credentials in Sources → Connections."),
+    }
 }
 
 fn text_field(

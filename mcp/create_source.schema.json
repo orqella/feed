@@ -3,19 +3,21 @@
   "properties": {
     "kind": {
       "type": "string",
-      "description": "Source adapter kind from the catalog tool, such as rss, hackernews, github, or json."
+      "description": "Pipeline template id from the catalog tool, such as rss, json, hackernews, github, bluesky, or wander, or \"pipeline\" with a full config."
     },
     "config": {
       "type": "object",
-      "description": "Adapter configuration. Call the catalog tool first to see each kind's fields and example presets."
+      "description": "Template params for a built-in template, or a full pipeline config with a pipeline document. Call the catalog tool first."
     },
     "name": {
       "type": "string",
-      "description": "Optional display name. Adapters usually derive a useful name when omitted."
+      "description": "Optional display name. The template usually derives a useful name when omitted."
     },
     "labels": {
       "type": "array",
-      "items": { "type": "string" },
+      "items": {
+        "type": "string"
+      },
       "description": "Optional labels used by channel label filters."
     },
     "enabled": {
@@ -33,7 +35,7 @@
     "interval_seconds": {
       "type": "integer",
       "minimum": 60,
-      "description": "Refresh interval in seconds. The adapter and module clamp invalid values."
+      "description": "Refresh interval in seconds. The template and module clamp invalid values."
     },
     "retention_days": {
       "type": "integer",
@@ -42,6 +44,9 @@
       "description": "Optional per-source retention override in days. Omit or set null to use the module default."
     }
   },
-  "required": ["kind", "config"],
+  "required": [
+    "kind",
+    "config"
+  ],
   "additionalProperties": false
 }

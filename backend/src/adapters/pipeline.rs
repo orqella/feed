@@ -118,7 +118,29 @@ pub fn auth_provider(pipeline: &Pipeline) -> Result<Option<&'static str>, Adapte
             ))),
         };
     }
+    if pipeline.steps.iter().any(nested_twitch_auth) {
+        return Ok(Some("twitch"));
+    }
     Ok(None)
+}
+
+fn nested_twitch_auth(step: &Step) -> bool {
+    match step {
+        Step::Http(step) => step
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.provider == "twitch"),
+        Step::Resolve(step) => step
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.provider == "twitch"),
+        Step::Fallback(step) => step
+            .branches
+            .iter()
+            .flat_map(|branch| branch.steps.iter())
+            .any(nested_twitch_auth),
+        _ => false,
+    }
 }
 
 fn step_auth(step: &Step) -> Option<&crate::pipeline::schema::Auth> {

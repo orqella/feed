@@ -1293,7 +1293,7 @@
     button.type = "button";
     button.className = "feed-source-row";
     button.dataset.source = source.id;
-    button.dataset.kind = source.kind;
+    button.dataset.kind = (source.template || source.kind);
     button.dataset.error = String(Boolean(source.last_error));
     button.dataset.attention = String(Boolean(source.needs_attention));
     button.dataset.hidden = String(Boolean(source.hidden));
@@ -2641,26 +2641,20 @@
   const populateConnectorSelect = (currentKind = "json") => {
     const select = $("feed-source-kind");
     if (!select || !state.meta) return;
-    const kinds = (state.meta.source_kinds || []).filter((kind) => kind.available);
-    const byConnector = new Map();
-    for (const kind of kinds) {
-      if (kind.kind !== preferredKindForConnector(kind)) continue;
-      if (!byConnector.has(kind.connector)) byConnector.set(kind.connector, kind);
-    }
-    const entries = [...byConnector.values()];
+    const kinds = (state.meta.pipeline_templates || state.meta.source_kinds || [])
+      .filter((kind) => kind.available !== false)
+      .map((kind) => ({
+        ...kind,
+        kind: kind.id || kind.kind,
+        connector: kind.connector || "pipeline",
+        available: true,
+      }));
+    const entries = [...kinds];
     const selectedMeta = kindMeta(currentKind);
     if (selectedMeta && !entries.some((kind) => kind.kind === selectedMeta.kind)) {
       entries.unshift(selectedMeta);
     }
-    const generic = new Map([
-      ["feed", 0],
-      ["http", 1],
-    ]);
-    entries.sort((left, right) => {
-      const leftRank = generic.get(left.connector) ?? 2;
-      const rightRank = generic.get(right.connector) ?? 2;
-      return leftRank - rightRank || left.label.localeCompare(right.label);
-    });
+    entries.sort((left, right) => left.label.localeCompare(right.label));
     const previous = currentKind || select.value;
     select.replaceChildren(
       ...entries.map((kind) => {
@@ -2707,17 +2701,27 @@
       ?.focus();
   };
 
-  const kindMeta = (kind) => (state.meta?.source_kinds || []).find((entry) => entry.kind === kind);
+  const kindMeta = (kind) => {
+    const templates = (state.meta?.pipeline_templates || []).map((entry) => ({
+      ...entry,
+      kind: entry.id,
+      connector: "pipeline",
+      available: true,
+    }));
+    const entries = templates.length ? templates : state.meta?.source_kinds || [];
+    return entries.find((entry) => entry.kind === kind);
+  };
 
   const sourceSupportsOlder = (source) => {
-    const kind = kindMeta(source.kind);
+    const template = source.template || source.kind;
+    const kind = kindMeta(template);
     if (
-      source.kind === "youtube" &&
+      template === "youtube" &&
       !state.credentials.some((credential) => credential.provider === "youtube")
     ) {
       return false;
     }
-    if (source.kind === "huggingface" && source.config?.mode !== "daily_papers") {
+    if (template === "huggingface" && source.config?.params?.mode !== "daily_papers") {
       return false;
     }
     if (typeof source.supports_backfill === "boolean") {
@@ -2725,7 +2729,7 @@
     }
     return Boolean(
       kind?.supports_backfill &&
-        !(source.kind === "huggingface" && source.config?.mode !== "daily_papers")
+        !(template === "huggingface" && source.config?.params?.mode !== "daily_papers")
     );
   };
 
@@ -3165,7 +3169,7 @@
   const openSourceModal = (source = null, { duplicate = false } = {}) => {
     rememberModalFocus();
     state.editSourceId = duplicate ? null : source?.id || null;
-    state.currentKind = source?.kind || null;
+    state.currentKind = source?.template || source?.kind || null;
     const modal = $("feed-source-modal");
     if (!modal) return;
     setText(
@@ -3180,19 +3184,20 @@
     if (examplesField) examplesField.hidden = Boolean(source);
     const select = $("feed-source-kind");
     if (select) {
-      populateConnectorSelect(source?.kind || "json");
+      populateConnectorSelect(source?.template || source?.kind || "json");
       select.disabled = Boolean(source);
       if (source) {
-        if (![...select.options].some((option) => option.value === source.kind)) {
+        const sourceKind = source.template || source.kind;
+        if (![...select.options].some((option) => option.value === sourceKind)) {
           const option = document.createElement("option");
-          option.value = source.kind;
-          option.textContent = source.kind;
+          option.value = sourceKind;
+          option.textContent = sourceKind;
           select.append(option);
         }
-        select.value = source.kind;
+        select.value = sourceKind;
       }
       state.currentKind = select.value;
-      buildSourceFields(state.currentKind, source?.config || {});
+      buildSourceFields(state.currentKind, source?.config?.params || source?.config || {});
       const name = $("feed-source-name");
       if (name) {
         name.value = source
@@ -3260,7 +3265,8 @@
   const saveSource = async (event) => {
     event.preventDefault();
     const kind = state.editSourceId
-      ? state.sources.find((source) => source.id === state.editSourceId)?.kind
+      ? (state.sources.find((source) => source.id === state.editSourceId)?.template ||
+        state.sources.find((source) => source.id === state.editSourceId)?.kind)
       : $("feed-source-kind")?.value;
     if (!kind) return;
     const status = $("feed-source-status");
@@ -3334,7 +3340,8 @@
 
   const testSource = async () => {
     const kind = state.editSourceId
-      ? state.sources.find((source) => source.id === state.editSourceId)?.kind
+      ? (state.sources.find((source) => source.id === state.editSourceId)?.template ||
+        state.sources.find((source) => source.id === state.editSourceId)?.kind)
       : $("feed-source-kind")?.value;
     if (!kind) return;
     const status = $("feed-source-status");
@@ -3408,7 +3415,7 @@
       name.className = "feed-manage-source-name";
       const dot = document.createElement("span");
       dot.className = "feed-source-dot";
-      dot.dataset.kind = source.kind;
+      dot.dataset.kind = (source.template || source.kind);
       const label = document.createElement("span");
       label.textContent = source.name;
       name.append(dot, label);
@@ -3419,7 +3426,7 @@
       meta.className = "feed-manage-source-meta";
       const intervalMinutes = Math.max(1, Math.round(source.interval_seconds / 60));
       const pieces = [
-        source.kind,
+        (source.template || source.kind),
         `${intervalMinutes}m`,
         `${fmtNumber(source.item_count)} items`,
       ];
@@ -4424,7 +4431,7 @@
   };
 
   const configSourceNote = (source) => {
-    const pieces = [source.kind, `${fmtNumber(source.item_count)} items`];
+    const pieces = [(source.template || source.kind), `${fmtNumber(source.item_count)} items`];
     const path = folderPath(source.folder_id);
     if (path) pieces.push(path);
     if (source.hidden) pieces.push("hidden");
@@ -4625,14 +4632,14 @@
         const text = document.createElement("span");
         const name = document.createElement("span");
         name.className = "feed-config-name";
-        name.textContent = source.name || source.kind;
+        name.textContent = source.name || (source.template || source.kind);
         const note = document.createElement("span");
         note.className = "feed-config-note";
         note.dataset.tone = source.error ? "bad" : "";
         note.textContent = source.error
           ? source.error
           : [
-              source.kind,
+              (source.template || source.kind),
               source.duplicate ? "already present" : "new",
               source.folder?.length ? source.folder.join(" / ") : null,
               source.hidden ? "hidden" : null,

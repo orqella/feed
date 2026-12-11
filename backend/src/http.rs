@@ -268,7 +268,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         node_scope: "hub",
         source_kinds: catalog::source_kinds(),
         source_presets: catalog::presets(),
-        source_examples: crate::recipes::examples(),
+        source_examples: catalog::examples(),
         pipeline_templates: crate::pipeline::templates::template_meta(),
         builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
@@ -670,27 +670,100 @@ struct CreateSourceRequest {
     retention_days: Option<u64>,
 }
 
+fn source_feed_url(config: &Value) -> Option<String> {
+    let pipeline = crate::pipeline::templates::pipeline_from_config(config)?;
+    pipeline.steps.iter().find_map(|step| match step {
+        crate::pipeline::schema::Step::Feed(step) => Some(step.url.clone()),
+        _ => None,
+    })
+}
+
+fn normalize_source_config(kind: &str, config: Value) -> Result<(Value, Option<String>), ApiError> {
+    if kind == "pipeline" {
+        if config.get("pipeline").is_some() {
+            let template = config
+                .get("template")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            return Ok((config, template));
+        }
+        if let Some(template_id) = config.get("template").and_then(Value::as_str) {
+            return normalize_template_source(
+                template_id,
+                config.get("params").cloned().unwrap_or(Value::Null),
+            );
+        }
+        return Err(ApiError::bad_request(
+            "invalid_config",
+            "A pipeline source needs a pipeline document or a template.",
+        ));
+    }
+    normalize_template_source(kind, config)
+}
+
+fn normalize_template_source(
+    template_id: &str,
+    params: Value,
+) -> Result<(Value, Option<String>), ApiError> {
+    let template = crate::pipeline::templates::template(template_id)
+        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind or template."))?;
+    let pipeline = (template.build)(&params).map_err(|error| {
+        ApiError::bad_request("invalid_config", format!("invalid pipeline: {error}"))
+    })?;
+    let credential_id = params
+        .get("credential_id")
+        .cloned()
+        .or_else(|| params.get("credential").cloned());
+    Ok((
+        json!({
+            "pipeline": pipeline,
+            "template": template_id,
+            "params": params,
+            "credential_id": credential_id,
+        }),
+        Some(template_id.to_string()),
+    ))
+}
+
 async fn insert_source(
     state: &AppState,
     body: CreateSourceRequest,
 ) -> Result<SourceView, ApiError> {
+    let (config, template_id) = normalize_source_config(&body.kind, body.config)?;
     let adapter = state
         .registry
-        .get(&body.kind)
-        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
-    let validated = adapter
-        .validate(&body.config)
-        .map_err(api_error_from_adapter)?;
+        .get("pipeline")
+        .ok_or_else(|| ApiError::internal("unknown_kind", "Pipeline adapter missing."))?;
+    let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
     validate_source_credential(state, adapter.as_ref(), &validated.config).await?;
+    let template_meta = template_id
+        .as_deref()
+        .and_then(crate::pipeline::templates::template);
     let name = body
         .name
         .and_then(clean_source_name)
         .or(validated.name)
-        .unwrap_or_else(|| fallback_name(&body.kind, &validated.config));
+        .unwrap_or_else(|| {
+            template_meta
+                .as_ref()
+                .map(|template| template.label.to_string())
+                .unwrap_or_else(|| fallback_name(&body.kind, &validated.config))
+        });
     let interval = body
         .interval_seconds
-        .unwrap_or_else(|| adapter.default_interval_seconds())
-        .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+        .unwrap_or_else(|| {
+            template_meta
+                .as_ref()
+                .map(|template| template.default_interval_seconds)
+                .unwrap_or_else(|| adapter.default_interval_seconds())
+        })
+        .clamp(
+            template_meta
+                .as_ref()
+                .map(|template| template.min_interval_seconds)
+                .unwrap_or_else(|| adapter.min_interval_seconds()),
+            7 * 24 * 60 * 60,
+        );
     let labels = body.labels.unwrap_or(validated.labels);
     let folder_id = validate_source_folder(state, body.folder_id).await?;
     let retention_days = validate_source_retention(body.retention_days)?;
@@ -698,7 +771,7 @@ async fn insert_source(
     let source = repo::create_source(
         &state.pool,
         repo::NewSource {
-            kind: body.kind,
+            kind: "pipeline".to_string(),
             name,
             config: validated.config,
             labels,
@@ -785,11 +858,21 @@ async fn update_source(
         .ok_or_else(|| ApiError::not_found("source_not_found", "That source does not exist."))?;
     let adapter = state
         .registry
-        .get(&existing.kind)
-        .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
+        .get("pipeline")
+        .ok_or_else(|| ApiError::internal("unknown_kind", "Pipeline adapter missing."))?;
 
     let provided_config = body.config.is_some();
-    let config = body.config.clone().unwrap_or_else(|| existing.config());
+    let config = match body.config.clone() {
+        Some(config) if config.get("pipeline").is_some() => config,
+        Some(config) => {
+            let edit_kind = existing
+                .template
+                .clone()
+                .unwrap_or_else(|| existing.kind.clone());
+            normalize_source_config(&edit_kind, config)?.0
+        }
+        None => existing.config(),
+    };
     let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
     validate_source_credential(&state, adapter.as_ref(), &validated.config).await?;
     let reset_fetch_state = provided_config && validated.config != existing.config();
@@ -928,9 +1011,10 @@ async fn test_source(
     State(state): State<AppState>,
     Json(body): Json<TestSourceRequest>,
 ) -> Result<Json<TestOutcome>, ApiError> {
+    let (config, _) = normalize_source_config(&body.kind, body.config)?;
     state
         .ingestor
-        .test_source(&body.kind, &body.config)
+        .test_source("pipeline", &config)
         .await
         .map(Json)
         .map_err(|error| match error {
@@ -3110,7 +3194,7 @@ async fn mcp_catalog(
     Ok(Json(json!({
         "source_kinds": catalog::source_kinds(),
         "source_presets": catalog::presets(),
-        "source_examples": crate::recipes::examples(),
+        "source_examples": catalog::examples(),
         "pipeline_templates": crate::pipeline::templates::template_meta(),
         "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
@@ -3330,14 +3414,8 @@ async fn import(
                 .await
                 .map_err(|error| ApiError::internal("import_failed", error))?
                 .into_iter()
-                .filter(|source| source.kind == "rss")
-                .filter_map(|source| {
-                    source
-                        .config()
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
+                .filter(|source| source.template.as_deref() == Some("rss"))
+                .filter_map(|source| source_feed_url(&source.config()))
                 .collect();
             let mut pending = Vec::new();
             for feed in feeds {
@@ -3346,11 +3424,10 @@ async fn import(
                     continue;
                 }
                 existing.insert(feed.url.clone());
-                let config = json!({ "url": feed.url });
-                let adapter = state
-                    .registry
-                    .get("rss")
-                    .ok_or_else(|| ApiError::internal("import_failed", "RSS adapter missing"))?;
+                let (config, _) = normalize_template_source("rss", json!({ "url": feed.url }))?;
+                let adapter = state.registry.get("pipeline").ok_or_else(|| {
+                    ApiError::internal("import_failed", "Pipeline adapter missing")
+                })?;
                 let validated = match adapter.validate(&config) {
                     Ok(validated) => validated,
                     Err(error) => {
@@ -3358,17 +3435,16 @@ async fn import(
                         continue;
                     }
                 };
-                let name = clean_source_name(feed.name)
-                    .unwrap_or_else(|| fallback_name("rss", &validated.config));
+                let name = clean_source_name(feed.name).unwrap_or_else(|| "RSS feed".to_string());
                 pending.push(repo::NewSource {
-                    kind: "rss".to_string(),
+                    kind: "pipeline".to_string(),
                     name,
                     config: validated.config,
                     labels: feed.labels,
                     enabled: true,
                     hidden: false,
                     folder_id: None,
-                    interval_seconds: adapter.default_interval_seconds() as i64,
+                    interval_seconds: 1800,
                     retention_days: None,
                 });
             }
@@ -3378,6 +3454,7 @@ async fn import(
                     .map_err(|error| ApiError::internal("import_failed", error))?;
             }
         }
+
         "json" => {
             let value: Value = serde_json::from_str(&body.content)
                 .map_err(|error| ApiError::bad_request("json_invalid", error.to_string()))?;
@@ -3421,10 +3498,17 @@ async fn import(
                     errors.push(format!("entry {index}: missing config"));
                     continue;
                 };
-                let adapter = match state.registry.get(kind) {
+                let (config, template_id) = match normalize_source_config(kind, config) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        errors.push(format!("entry {index}: {}", error.message));
+                        continue;
+                    }
+                };
+                let adapter = match state.registry.get("pipeline") {
                     Some(adapter) => adapter,
                     None => {
-                        errors.push(format!("entry {index}: unknown kind `{kind}`"));
+                        errors.push(format!("entry {index}: pipeline adapter missing"));
                         continue;
                     }
                 };
@@ -3436,8 +3520,7 @@ async fn import(
                     }
                 };
                 let config_key = format!(
-                    "{}:{}",
-                    kind,
+                    "pipeline:{}",
                     serde_json::to_string(&validated.config).unwrap_or_default()
                 );
                 if existing.contains(&config_key) {
@@ -3471,11 +3554,25 @@ async fn import(
                     .get("hidden")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let template_meta = template_id
+                    .as_deref()
+                    .and_then(crate::pipeline::templates::template);
                 let interval = entry
                     .get("interval_seconds")
                     .and_then(Value::as_u64)
-                    .unwrap_or_else(|| adapter.default_interval_seconds())
-                    .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+                    .unwrap_or_else(|| {
+                        template_meta
+                            .as_ref()
+                            .map(|template| template.default_interval_seconds)
+                            .unwrap_or_else(|| adapter.default_interval_seconds())
+                    })
+                    .clamp(
+                        template_meta
+                            .as_ref()
+                            .map(|template| template.min_interval_seconds)
+                            .unwrap_or_else(|| adapter.min_interval_seconds()),
+                        7 * 24 * 60 * 60,
+                    );
                 let retention_days = entry.get("retention_days").and_then(Value::as_u64);
                 let retention_days = match retention_days {
                     None => None,
@@ -3491,7 +3588,7 @@ async fn import(
                     }
                 };
                 pending.push(repo::NewSource {
-                    kind: kind.to_string(),
+                    kind: "pipeline".to_string(),
                     name,
                     config: validated.config,
                     labels,
@@ -4134,7 +4231,8 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["sources"].as_array().unwrap().len(), 1);
-        assert_eq!(json["sources"][0]["kind"], "rss");
+        assert_eq!(json["sources"][0]["kind"], "pipeline");
+        assert_eq!(json["sources"][0]["template"], "rss");
     }
     #[tokio::test]
     async fn source_retention_override_round_trips_and_validates() {

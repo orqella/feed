@@ -29,11 +29,11 @@ person, and never asks for an account or sends behavioral data anywhere.
   items from indie blogs, Wikipedia, Hacker News, and Wiby's old-web index.
   The sites are not added to the rail as sources, and each deck can drive a
   channel view.
-- **Adds sources without a rebuild.** Sources are recipes over a small set of
-  connectors. The add-source dialog starts from clickable examples or a
-  connector of your choice; the generic Custom JSON API recipe maps documented
-  JSON endpoints into Feed's item model. An RSS feed remains the universal
-  fallback.
+- **Adds sources without a rebuild.** Every source runs through one declarative
+  pipeline engine. The add-source dialog starts from pipeline templates such as
+  RSS, JSON, Hacker News, Steam, YouTube, Bluesky, Lemmy, or Wander; the custom
+  JSON template maps documented endpoints into Feed's item model. Existing
+  sources were converted to pipelines in a one-time local migration.
 - **Keeps one portable store.** `data/feed.db` contains sources, items,
   channels, reading state, and learned weights. SQLite WAL and FTS5 are bundled
   into the sidecar; there is no database service. A configurable database size
@@ -50,8 +50,8 @@ person, and never asks for an account or sends behavioral data anywhere.
 - **Keeps loading.** **Load more** pages through local items first. When the
   local cursor is exhausted it fetches another page from the sources behind the
   current channel, appends the new items below the previous bottom, and
-  reveals them without jumping back to the top. Backfill-capable recipes fetch
-  older pages; other recipes refresh their current window. The button appears
+  reveals them without jumping back to the top. Backfill-capable pipelines fetch
+  older pages; other pipelines refresh their current window. The button appears
   when the list is near its bottom.
 - **Separates views from organization.** Channels combine source membership
   with labels, source folders and their subfolders, tags, keywords, authors,
@@ -101,7 +101,7 @@ person, and never asks for an account or sends behavioral data anywhere.
 | Discovery samplers | Random draws from indie blog feeds, encyclopedia summaries, link lists, and an old-web index |
 | Image and model galleries | Public gallery APIs with content-aware thumbnails |
 
-The built-in connectors are anonymous-first. A source can be tested before it is
+The built-in pipeline templates are anonymous-first. A source can be tested before it is
 saved, paused without deleting its items, hidden as a whole, placed in a nested
 folder, moved between folders, duplicated into a new prefilled source, or
 refreshed individually from its context menu. The same menu can pause or resume
@@ -172,7 +172,7 @@ single binary; no runtime toolchain is required.
 ## First run
 
 1. Open **Sources + → New source** (or **Import config…**).
-2. Click an example, choose a connector, or paste a feed/API URL.
+2. Choose a pipeline template, fill its fields, or paste a feed/API URL.
 3. Use **Test** to fetch one page without saving, then save.
 4. Optional: use **New folder** in the same menu to group sources in the
    rail. The source editor also chooses a folder.
@@ -210,9 +210,8 @@ Feed contributes six tools to Orqella's MCP gateway, so a coding agent can set
 up feeds and channels without driving the UI:
 
 - `module.feed.state` — sources, channels, and folders without source secrets.
-- `module.feed.catalog` — source recipes, connectors, config fields, presets, and channel
-  filter shape.
-- `module.feed.create_source` — create a source from a kind and config.
+- `module.feed.catalog` — pipeline templates, fields, and channel filter shape.
+- `module.feed.create_source` — create a source from a template or pipeline config.
 - `module.feed.create_channel` — create a saved channel view.
 - `module.feed.add_sources_to_channel` — add existing sources to an explicit
   channel.

@@ -431,28 +431,71 @@ fn unique_channel_name(name: &str, existing: &mut HashSet<String>) -> String {
     base
 }
 
+fn normalize_config(kind: &str, config: &Value) -> Result<Value, String> {
+    if kind != "pipeline" {
+        return Err(format!(
+            "unknown source kind `{kind}`; import a pipeline config instead"
+        ));
+    }
+    if config.get("pipeline").is_some() {
+        return Ok(config.clone());
+    }
+    let template_id = config
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "pipeline config needs a pipeline or template".to_string())?;
+    let template = crate::pipeline::templates::template(template_id)
+        .ok_or_else(|| format!("unknown pipeline template `{template_id}`"))?;
+    let params = config.get("params").cloned().unwrap_or(Value::Null);
+    let pipeline =
+        (template.build)(&params).map_err(|error| format!("invalid pipeline template: {error}"))?;
+    Ok(serde_json::json!({
+        "pipeline": pipeline,
+        "template": template_id,
+        "params": params,
+        "credential_id": config.get("credential_id").cloned(),
+    }))
+}
+
 fn validate_source(
     registry: &AdapterRegistry,
     source: &ConfigSource,
 ) -> Result<(String, Value, u64, Option<i64>), String> {
+    let config = normalize_config(&source.kind, &source.config)?;
     let adapter = registry
-        .get(&source.kind)
-        .ok_or_else(|| format!("unknown source kind `{}`", source.kind))?;
+        .get("pipeline")
+        .ok_or_else(|| "pipeline adapter missing".to_string())?;
     let validated = adapter
-        .validate(&source.config)
+        .validate(&config)
         .map_err(|error| format!("{}: {error}", source.name))?;
     let name = if source.name.trim().is_empty() {
         validated
             .name
             .clone()
-            .unwrap_or_else(|| source.kind.clone())
+            .unwrap_or_else(|| "Pipeline source".to_string())
     } else {
         trim_name(&source.name, 120)
     };
+    let template_id = validated
+        .config
+        .get("template")
+        .and_then(Value::as_str)
+        .and_then(crate::pipeline::templates::template);
     let interval = source
         .interval_seconds
-        .unwrap_or_else(|| adapter.default_interval_seconds())
-        .clamp(adapter.min_interval_seconds(), 7 * 24 * 60 * 60);
+        .unwrap_or_else(|| {
+            template_id
+                .as_ref()
+                .map(|template| template.default_interval_seconds)
+                .unwrap_or_else(|| adapter.default_interval_seconds())
+        })
+        .clamp(
+            template_id
+                .as_ref()
+                .map(|template| template.min_interval_seconds)
+                .unwrap_or_else(|| adapter.min_interval_seconds()),
+            7 * 24 * 60 * 60,
+        );
     let retention_days = match source.retention_days {
         None => None,
         Some(days) if (1..=repo::SOURCE_RETENTION_MAX_DAYS as u64).contains(&days) => {
@@ -520,8 +563,7 @@ pub async fn inspect(
     for source in &file.sources {
         let preview = match validate_source(registry, source) {
             Ok((name, config, _, _)) => {
-                let credential_error =
-                    credential_error(pool, registry, &source.kind, &config).await;
+                let credential_error = credential_error(pool, registry, "pipeline", &config).await;
                 if let Some(message) = &credential_error {
                     errors.push(message.clone());
                 }
@@ -648,11 +690,11 @@ pub async fn import(
             }
         };
         let (name, config, interval, retention_days) = validated;
-        if let Some(error) = credential_error(pool, registry, &source.kind, &config).await {
+        if let Some(error) = credential_error(pool, registry, "pipeline", &config).await {
             errors.push(error);
             continue;
         }
-        let key = source_duplicate_key(&source.kind, &config);
+        let key = source_duplicate_key("pipeline", &config);
         if existing.contains(&key) {
             if selected_sources.contains(source.key.as_str()) {
                 skipped_sources += 1;
@@ -662,7 +704,7 @@ pub async fn import(
             let all = repo::list_sources(pool).await?;
             if let Some(found) = all
                 .into_iter()
-                .find(|row| row.kind == source.kind && row.config() == config)
+                .find(|row| row.kind == "pipeline" && row.config() == config)
             {
                 resolved.insert(source.key.clone(), found.id);
             }
@@ -685,7 +727,7 @@ pub async fn import(
         let created = repo::create_source(
             pool,
             repo::NewSource {
-                kind: source.kind.clone(),
+                kind: "pipeline".to_string(),
                 name,
                 config,
                 labels: source.labels.clone(),
@@ -854,6 +896,16 @@ mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
 
+    fn rss_config(url: &str) -> Value {
+        let template = crate::pipeline::templates::template("rss").expect("rss template");
+        let pipeline = (template.build)(&serde_json::json!({ "url": url })).expect("pipeline");
+        serde_json::json!({
+            "pipeline": pipeline,
+            "template": "rss",
+            "params": { "url": url }
+        })
+    }
+
     async fn test_pool() -> sqlx::SqlitePool {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -878,9 +930,9 @@ mod tests {
             &pool,
             repo::NewSource {
                 retention_days: Some(14),
-                kind: "rss".to_string(),
+                kind: "pipeline".to_string(),
                 name: "Exported feed".to_string(),
-                config: serde_json::json!({"url": "https://example.com/feed"}),
+                config: rss_config("https://example.com/feed"),
                 labels: vec!["news".to_string()],
                 enabled: true,
                 hidden: false,
@@ -1051,8 +1103,11 @@ mod tests {
             "sources": [{
                 "key": "source-1",
                 "name": "Retained feed",
-                "kind": "rss",
-                "config": { "url": "https://example.com/retained" },
+                "kind": "pipeline",
+                "config": {
+                    "template": "rss",
+                    "params": { "url": "https://example.com/retained" }
+                },
                 "retention_days": 21
             }],
             "channels": []

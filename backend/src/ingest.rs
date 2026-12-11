@@ -213,11 +213,6 @@ impl Ingestor {
         }
         let cursor = source.cursor();
         let backfill_cursor = source.backfill_cursor();
-        let oldest_external_id = if backfill && backfill_cursor.is_none() {
-            repo::oldest_item_external_id(&self.pool, &source.id).await?
-        } else {
-            None
-        };
         let ctx = FetchContext {
             client: &self.client,
             auth: &self.auth,
@@ -225,7 +220,6 @@ impl Ingestor {
             config: &validated.config,
             cursor: cursor.as_ref(),
             backfill: backfill_cursor.as_ref(),
-            oldest_external_id: oldest_external_id.as_deref(),
             mode: if backfill {
                 FetchMode::Backfill
             } else {
@@ -408,7 +402,6 @@ impl Ingestor {
             config,
             cursor: None,
             backfill: None,
-            oldest_external_id: None,
             mode: FetchMode::Scheduled,
             etag: None,
             last_modified: None,
@@ -458,7 +451,6 @@ impl Ingestor {
             config: &validated.config,
             cursor: None,
             backfill: None,
-            oldest_external_id: None,
             mode: crate::adapters::FetchMode::Scheduled,
             etag: None,
             last_modified: None,

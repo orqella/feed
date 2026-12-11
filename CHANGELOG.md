@@ -2,6 +2,25 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## Unreleased
+
+- Replace the connector/recipe system with one declarative **pipeline**
+  source engine. Templates such as RSS, JSON, Hacker News, Steam, YouTube,
+  Bluesky, Lemmy, and Wander now build the same fixed-step pipeline document.
+- Add pipeline steps for HTTP/feed reads, bounded hydration, resolution,
+  transforms, filters, mapping, fallbacks, and deterministic sampling.
+- Run a one-time local database migration: every source becomes `kind =
+  pipeline`, its old config is replaced by a validated pipeline document, and
+  stale cursor, validator, and error state is reset. Back up `feed.db` first;
+  there is no down-migration.
+- Remove the per-site adapters, recipes, and the hand-maintained source-kind
+  catalog. The pipeline adapter and RSS feed parser are the only ingestion
+  engines.
+- Source exports/imports now use pipeline configs. Old per-kind exports are
+  rejected.
+- The add-source dialog is generated from `pipeline_templates` and edits the
+  template params or the pipeline JSON.
+
 ## 0.30.0
 
 - Introduce **connectors and recipes**. A source is now a recipe over a

@@ -19,7 +19,7 @@ in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
 4. [Architecture](#4-architecture)
 5. [Storage](#5-storage)
 6. [Ingestion](#6-ingestion)
-7. [Connectors and recipes](#7-connectors-and-recipes)
+7. [Pipeline templates](#7-pipeline-templates)
 8. [Ranking](#8-ranking)
 9. [HTTP API](#9-http-api)
 10. [UI](#10-ui)
@@ -50,9 +50,8 @@ The product has three layers:
    hide or mute signals and reset the model.
 
 The first usable version covered public link feeds, RSS/Atom, and a gallery
-connector. The federated, research, and gaming connectors followed once
-storage, scheduling, and the reader were stable; the recipe catalog is now
-implemented on top of those connectors. Channels, a deterministic ranker, and a local online learning layer are in
+engine. The federated, research, and gaming templates followed once
+storage, scheduling, and the reader were stable; the pipeline template catalog is now implemented on top of that engine. Channels, a deterministic ranker, and a local online learning layer are in
 place; release packaging and polish are the remaining major phase.
 
 ## 2. Goals and non-goals
@@ -82,12 +81,12 @@ place; release packaging and polish are the remaining major phase.
 
 ### 3.1 Sources
 
-A source is one configured ingestion endpoint. The user adds it from a
-recipe-specific form generated from the source catalog.
+A source is one configured ingestion endpoint. The user adds it from a form
+generated from pipeline-template metadata.
 
 Examples:
 
-| Kind | One source is... |
+| Template | One source is... |
 | --- | --- |
 | `hackernews` | a list: top, new, best, ask, show, jobs, or a search query |
 | `lobsters` | hottest, newest, or a tag |
@@ -123,7 +122,7 @@ An item is a normalized row from one source. It keeps:
 - display data: title, author, published time, summary, sanitized content,
   language, tags, media, score/comments if the source exposes them;
 - local state: read, saved, hidden, seen count, last shown, dwell;
-- provenance: the original URL, source recipe, and a raw payload for debugging.
+- provenance: the original URL, source template, and a raw payload for debugging.
 
 Cross-posted links (the same article submitted to HN and Lobsters) are grouped
 by canonical URL for display. Grouping must never discard local state.
@@ -190,7 +189,7 @@ items from All or other channels.
 
 ### 3.4 Wander decks
 
-**Wander** is a source recipe for drawing random items from pools that are not
+**Wander** is a source template for drawing random items from pools that are not
 represented as individual sources. One `wander` source has a `decks` array, a
 `samples` count per deck, and an optional Wikipedia language. Supported decks:
 
@@ -248,7 +247,7 @@ saves.
 │       ├── reader/query service ── SQLite (data/feed.db, WAL, FTS5) │
 │       ├── channel service ────────┘                                │
 │       ├── ranker ──────────────── interest_weights, interactions   │
-│       └── scheduler ── recipe/connector registry ── safe HTTP      │
+│       └── scheduler ── pipeline runner ── safe HTTP      │
 │                              │                                     │
 │                              ▼                                     │
 │                     free public APIs / feeds                       │
@@ -504,67 +503,43 @@ A daily maintenance task prunes, runs `PRAGMA optimize`, and checkpoints WAL.
 
 ## 6. Ingestion
 
-### 6.1 Adapter contract
+### 6.1 Pipeline engine
 
-```rust
-#[async_trait]
-pub trait Adapter: Send + Sync {
-    fn kind(&self) -> &'static str;
-    fn meta(&self) -> SourceKindMeta;
-    fn validate(&self, config: &serde_json::Value) -> Result<ValidatedConfig, AdapterError>;
-
-    async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<FetchResult, AdapterError>;
-}
-
-pub struct FetchResult {
-    pub items: Vec<NormalizedItem>,
-    pub next_cursor: Option<serde_json::Value>,
-    pub etag: Option<String>,
-    pub last_modified: Option<String>,
-    pub not_modified: bool,
-    pub warnings: Vec<String>,
-}
-```
-
-`FetchContext` supplies the safe HTTP client, the source row and validated
-config, the stored cursor/ETag/Last-Modified, the clock, and a per-host limiter.
-Adapters never construct their own client and never write to the database.
-
-`SourceKindMeta` is the catalog entry the UI uses to render the add/edit form:
+Every source runs through one declarative pipeline runner. A pipeline is a
+versioned JSON document containing a fixed sequence of steps:
 
 ```json
 {
-  "kind": "lemmy",
-  "label": "Lemmy",
-  "description": "A Lemmy community or instance listing.",
-  "auth": "none",
-  "fields": [
-    { "key": "instance", "type": "text", "label": "Instance", "required": true,
-      "placeholder": "lemmy.world" },
-    { "key": "community", "type": "text", "label": "Community", "required": true,
-      "placeholder": "technology" },
-    { "key": "sort", "type": "select", "label": "Sort", "default": "Hot",
-      "options": ["Hot", "New", "TopDay", "TopWeek", "Active"] }
+  "version": 1,
+  "steps": [
+    { "type": "http", "id": "page", "url": "https://example.com/api" },
+    { "type": "map", "id": "items", "from": "page", "mapping": { "id": "id", "title": "title" } }
   ],
-  "default_interval_seconds": 900,
-  "min_interval_seconds": 300,
-  "docs": "https://join-lemmy.org/api/main"
+  "pagination": { "type": "none" },
+  "backfill": { "type": "none" }
 }
 ```
 
-The field schema is UI metadata only. The connector validates its own typed
-config with serde; the backend never trusts client JSON without that step.
+Supported steps are `http`, `feed`, `expand`, `resolve`, `transform`, `filter`,
+`map`, `fallback`, and `sample`. There is no scripting or expression language.
+Templates in `backend/src/pipeline/templates.rs` build a pipeline document from
+user fields; the pipeline itself is authoritative once saved.
 
-`AdapterError` has explicit classes because the scheduler reacts differently:
+The runner supplies the safe HTTP client, shared per-host limiter, request and
+byte budgets, cursor state, ETag/Last-Modified only on the first scheduled
+request, and the final normalized item collection. Steps never write to the
+database.
+
+`AdapterError` classes remain because the scheduler reacts differently:
 
 | Class | Example | Behavior |
 | --- | --- | --- |
 | `Transient` | timeout, connection reset, 5xx | Backoff with jitter; retry |
 | `RateLimited` | 429, `Retry-After` | Wait at least the advertised delay |
-| `Auth` | 401/403 on an auth-required mode | Mark `needs_attention`; do not retry fast |
-| `InvalidConfig` | bad instance/URL/query | Disable scheduling until edited |
-| `Parse` | unexpected shape/version | Backoff; surface a warning with the source |
-| `Permanent` | 404 for a removed community | Backoff long; UI offers edit/remove |
+| `Auth` | 401/403 on an auth-required provider | Mark `needs_attention`; do not retry fast |
+| `InvalidConfig` | bad pipeline/schema/URL | Disable scheduling until edited |
+| `Parse` | unexpected JSON/feed shape | Backoff; surface a warning with the source |
+| `Permanent` | 404 for a removed endpoint | Backoff long; UI offers edit/remove |
 
 ### 6.2 Safe HTTP client
 
@@ -576,7 +551,7 @@ All egress uses one `SafeClient` wrapper around reqwest:
   address for the request to prevent DNS rebinding.
 - Manual redirects (max 5), re-checking every hop with the same rules.
 - Connect timeout 10s, total timeout 30s, response cap 10 MB (2 MB for JSON
-  APIs and media, configurable per connector), `Content-Encoding` support. Reader
+  APIs and media, configurable per pipeline), `Content-Encoding` support. Reader
   mode reads the first 2 MB and marks the article truncated rather than failing.
   Image bytes are cached in SQLite (256 MB / 5,000 rows, 90-day idle prune) and
   served to the page through the module-scoped media capability, never by
@@ -615,8 +590,8 @@ machine's metadata endpoint, and the user's LAN.
 
 1. Acquire the source lock (skip if a run is already in flight).
 2. Send a conditional request (`If-None-Match`, `If-Modified-Since`) when the
-   connector supports it. A 304 updates `last_fetch_at` and finishes.
-3. Parse the response into `NormalizedItem`s. Stop at the connector's item cap
+   pipeline step supports it. A 304 updates `last_fetch_at` and finishes.
+3. Parse the response into `NormalizedItem`s. Stop at the pipeline item cap
    (default 100 per run) or when a cursor is exhausted.
 4. In one transaction:
    - upsert by `(source_id, external_id)`, updating mutable fields (score,
@@ -627,7 +602,7 @@ machine's metadata endpoint, and the user's LAN.
    - update cursor, ETag, last-modified, and source health.
 5. Commit, then update the scheduler's next-fetch time.
 
-If a page yields no new items and the connector is cursor-based, the connector may
+If a page yields no new items and the pipeline is cursor-based, the pipeline may
 stop after the first page; if it is a "top N" list, it refreshes scores for the
 known items and stops.
 
@@ -639,7 +614,7 @@ known items and stops.
 - Summary: sanitized HTML (limited tags) plus a plain-text version for search
   and ranking.
 - Content: only what the source provides. No article fetch in v1.
-- Tags: source tags plus connector-derived labels (e.g., arXiv category, Steam
+- Tags: source tags plus template-derived labels (e.g., arXiv category, Steam
   feed name, GitHub repo).
 - Media: image/video URLs and alt text; no bytes are stored.
 - Dedupe:
@@ -683,37 +658,34 @@ rather than a burst. A 429 from any source also cools down the whole host for
 the `Retry-After` window (60 s floor, 1 h cap), so sibling sources do not keep
 retrying into the limit.
 
-## 7. Connectors and recipes
+## 7. Pipeline templates
 
-A source is a **recipe** over a **connector**:
+A source is a **pipeline** plus optional template metadata:
 
-- The connector is the engine: feed parsing, HTTP/JSON, AT Protocol,
-  ActivityPub, video/auth, or discovery.
-- The recipe is the user-facing source definition: fields, defaults, request
-  and field mapping, labels, limits, and presentation metadata.
+- The pipeline is the engine-facing document: fixed steps, pagination,
+  backfill, and limits.
+- The template is editor metadata and a builder: fields, defaults, labels,
+  content mode, and the starting pipeline document.
 
-The add-source dialog shows clickable examples, then a connector selector and
-the connector's generated fields. Examples are prefilled source configs, not a
-separate source kind. The recipe carries a connector id; a recipe that needs a
-different request shape still produces a connector config, so source rows
-continue to store only the recipe's user fields.
+The add-source dialog lists templates and generates fields from their metadata.
+Saving a template source stores the expanded pipeline, the template id, and the
+params. Editing the fields rebuilds the pipeline; editing the JSON directly
+makes the source custom. The pipeline is always authoritative.
 
-Connectors currently cover:
+Built-in templates cover:
 
-1. `feed` — RSS, Atom, JSON Feed, and feed-shaped APIs
-2. `http` — public JSON APIs with declarative request/mapping/pagination
-3. `atproto`, `mastodon`, `lemmy`, `piefed` — federated social protocols
-4. `twitch`, `youtube` — authenticated or channel-resolution video sources
-5. `wander` — local discovery sampling
-6. Specialized connectors for APIs that need hydration, language detection,
-   date paging, media filtering, or high-water pagination
+1. `rss` and `json` — feeds and public JSON APIs
+2. `lobsters`, `github`, `arxiv` — documented list/search feeds
+3. `hackernews`, `huggingface`, `anilist` — hydrated or paginated catalogs
+4. `steam`, `civitai` — app news and gallery listings
+5. `bluesky`, `mastodon`, `lemmy`, `piefed` — federated social protocols
+6. `youtube`, `twitch` — channel and video sources
+7. `wander` — local discovery sampling
 
-A recipe can be added without changing the source table. Add a connector only
-when the source needs a protocol, auth flow, pagination, or normalization that
-the existing connectors cannot express. The setup workflow and mapping format
-are documented in [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The planned
-generalization of these connectors into one declarative pipeline is documented
-in [`PIPELINE_PLAN.md`](PIPELINE_PLAN.md).
+Templates live in `backend/src/pipeline/templates.rs`. Add a template only when
+a documented public read path needs a step combination the existing templates
+cannot express. The setup workflow and mapping format are documented in
+[`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md).
 
 ## 8. Ranking
 
@@ -880,7 +852,7 @@ Responses are JSON; errors use:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness + version; 503 if the DB is unavailable |
-| GET | `/api/v1/meta` | Version, features, recipe catalog, presets |
+| GET | `/api/v1/meta` | Version, features, pipeline templates |
 | GET | `/api/v1/status` | Counts, DB/WAL size, source health, scheduler state |
 | GET | `/api/v1/items` | Paginated items; filters and sort |
 | POST | `/api/v1/items/fetch-more` | Refresh or backfill sources behind the current channel when local items run out |
@@ -895,9 +867,9 @@ Responses are JSON; errors use:
 | GET | `/media?url=...` | SSRF-safe, cached image bytes for the module media capability |
 | GET | `/api/v1/search` | FTS search with the same filters |
 | GET | `/api/v1/sources` | List sources with health |
-| POST | `/api/v1/sources` | Create a source from kind + config |
+| POST | `/api/v1/sources` | Create a source from a pipeline or template + params |
 | GET | `/api/v1/sources/:id` | One source |
-| PATCH | `/api/v1/sources/:id` | Edit name/config/labels/interval/enabled |
+| PATCH | `/api/v1/sources/:id` | Edit name/pipeline/labels/interval/enabled |
 | DELETE | `/api/v1/sources/:id` | Delete source and its items |
 | POST | `/api/v1/sources/:id/refresh` | Request an immediate run |
 | POST | `/api/v1/sources/:id/backfill` | Fetch one older upstream page |
@@ -929,7 +901,7 @@ Responses are JSON; errors use:
 | POST | `/api/v1/config/inspect` | Load and validate a config from content or URL |
 | POST | `/api/v1/config/import` | Add selected feeds and channels |
 | POST | `/api/mcp/state` | MCP snapshot: sources without configs, channels, folders |
-| POST | `/api/mcp/catalog` | MCP recipe/preset catalog and filter shape |
+| POST | `/api/mcp/catalog` | MCP pipeline-template catalog and filter shape |
 | POST | `/api/mcp/create-source` | MCP source creation |
 | POST | `/api/mcp/create-channel` | MCP channel creation |
 | POST | `/api/mcp/add-sources` | MCP add existing sources to a channel |
@@ -1003,7 +975,7 @@ When the cursor is exhausted, **Load more** calls
 `POST /api/v1/items/fetch-more`. The endpoint resolves the visible channel or
 source view to its source scope, picks up to three enabled sources that are
 least recently fetched, and fetches one more page from each. Kinds with real
-backfill use the backfill path; recipes without it refresh their current window.
+backfill use the backfill path; pipelines without it refresh their current window.
 The source scope respects channel labels, source folders and subfolders, view
 source-label/folder constraints, explicit source membership, and the
 hidden-sources visibility flag. Saved has no fetch path. The response includes
@@ -1152,10 +1124,10 @@ items plus source, item, and saved counts.
 - Add source or folder: the Sources header **+** opens a two-item menu. Both
   actions open their modal directly; the **Sources and data** reader pane keeps
   the full folder manager.
-- Add source: a modal with clickable examples, a connector selector, presets,
+- Add source: a modal with a pipeline-template selector, generated fields,
   and the fields from `/api/v1/meta`. The form validates locally for required
   fields, then calls `sources/test` before saving. The **Custom JSON API**
-  connector exposes a JSON field-mapping editor; see
+  template exposes a JSON field-mapping editor; see
   [`CUSTOM_SOURCES.md`](CUSTOM_SOURCES.md). The user can save anyway if the
   test fails (with the error shown), because instances can be temporarily
   down.
@@ -1163,7 +1135,7 @@ items plus source, item, and saved counts.
   blank retention override uses the module default; a value from 1 to 3,650
   days applies only to that source.
 - Source health: last success, last error, next fetch, item count, a manual
-  refresh, and an "Older" action for backfill-capable recipes. The source actions
+  refresh, and an "Older" action for backfill-capable pipelines. The source actions
   menu also offers Edit, Duplicate, and Delete from both the rail and the
   manager.
 - Folders have an independent hidden flag. Hidden folders leave the rail by
@@ -1338,7 +1310,7 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
   About panel and README.
 - Do not use arXiv names/logos in a way that implies endorsement.
 - YouTube channel RSS is undocumented and subject to YouTube's terms; treat it
-  as an optional, user-enabled connector and be ready to remove it.
+  as an optional, user-enabled provider and be ready to remove it.
 - The user is responsible for the sources they add; the module does not
   redistribute content.
 
@@ -1379,12 +1351,12 @@ needed.
 - Secrets and cached tokens are plaintext in `feed.db`; use full-disk
   encryption and treat backups/exports as secrets.
 - Twitch source configs hold only `credential_id`, `channel`, and `content`
-  (`both`, `live`, or `vods`). The connector requests
+  (`both`, `live`, or `vods`). The pipeline requests
   `/helix/users`, `/helix/streams`, and `/helix/videos` (archives and
   highlights) through the SSRF-safe client. `AuthManager` refreshes and caches
   the app token.
 - YouTube source configs keep only `channel`. If a YouTube connection exists,
-  the connector uses the newest one to page the uploads playlist through the Data
+  the pipeline uses the newest one to page the uploads playlist through the Data
   API and backfills older pages. Without one it reads the public channel RSS
   feed, which is limited to the latest 15 videos.
 - Third-party video embedding is not used: the module shell CSP allows
@@ -1474,11 +1446,11 @@ boundary; do not treat unsandboxed as the long-term security goal.
   per-tool JSON Schemas under `mcp/`. Tools are namespaced by Orqella as
   `module.feed.<name>`.
 - Read tools: `state` (sources without `config`, channels, folders) and
-  `catalog` (recipes, connectors, fields, presets, built-in channels, filter shape).
+  `catalog` (pipeline templates, fields, built-in channels, filter shape).
   Source configs are deliberately omitted because custom API/RSS URLs may carry
   credentials.
 - Mutating tools: `create_source`, `create_channel`, `add_sources_to_channel`,
-  and `create_folder`. They reuse the same recipe validation and repository
+  and `create_folder`. They reuse the same pipeline validation and repository
   paths as the UI/API. Mutating tools require Orqella's `dev` MCP profile; read
   tools work in the default `read` profile. The `mcp` permission remains the
   security boundary and every call is audited by the host.
@@ -1518,7 +1490,7 @@ archive file. That is outside the v1 envelope.
 | Sidecar stopped / permission missing | Page shows a setup card; overview card says offline | Grant `backend`; retry |
 | Source 401/403 | Source health "needs attention"; cached items remain | Edit config or remove |
 | Source 429 | Backoff; "rate limited until ..." | Wait; honor Retry-After |
-| Source parse/version change | Warning with source recipe; backoff | Connector or recipe update |
+| Source parse/version change | Warning with source template; backoff | Template or pipeline update |
 | SQLite locked/corrupt | `/health` 503; UI banner | Restart; restore backup |
 | Disk full | Fetch fails; write error surfaced | Free space; prune |
 | Clock skew | Freshness scores off; timestamps still ordered | Correct system clock |

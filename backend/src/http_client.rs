@@ -5,11 +5,9 @@ use std::time::{Duration, Instant};
 use reqwest::header::{
     ACCEPT, CONTENT_TYPE, ETAG, HeaderMap, LAST_MODIFIED, LINK, LOCATION, RETRY_AFTER,
 };
-use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 use url::{Host, Url};
 
-const DEFAULT_MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
@@ -74,23 +72,6 @@ impl SafeClient {
         }
     }
 
-    pub async fn get_json<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-    ) -> Result<(T, HttpResponse), HttpError> {
-        let response = self.get(url, headers, DEFAULT_MAX_BYTES).await?;
-        if !response.is_success() {
-            return Err(HttpError::Status {
-                status: response.status,
-                retry_after: response.retry_after.clone(),
-            });
-        }
-        let value = serde_json::from_slice(&response.body)
-            .map_err(|error| HttpError::Parse(error.to_string()))?;
-        Ok((value, response))
-    }
-
     pub async fn get(
         &self,
         raw_url: &str,
@@ -134,17 +115,6 @@ impl SafeClient {
             Some("application/x-www-form-urlencoded"),
         )
         .await
-    }
-
-    /// POST a JSON document. Used by GraphQL endpoints such as AniList.
-    pub async fn post_json(
-        &self,
-        raw_url: &str,
-        body: &serde_json::Value,
-        max_bytes: usize,
-    ) -> Result<HttpResponse, HttpError> {
-        self.post_json_with_headers(raw_url, body, &[], max_bytes)
-            .await
     }
 
     /// POST JSON with caller-provided, allowlisted headers. The pipeline

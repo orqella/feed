@@ -6,9 +6,12 @@
     {
       "key": "source-1",
       "name": "Rust Blog",
-      "kind": "rss",
+      "kind": "pipeline",
       "config": {
-        "url": "https://blog.rust-lang.org/feed.xml"
+        "template": "rss",
+        "params": {
+          "url": "https://blog.rust-lang.org/feed.xml"
+        }
       },
       "labels": [
         "rust",
@@ -25,9 +28,12 @@
     {
       "key": "source-2",
       "name": "Simon Willison",
-      "kind": "rss",
+      "kind": "pipeline",
       "config": {
-        "url": "https://simonwillison.net/atom/everything/"
+        "template": "rss",
+        "params": {
+          "url": "https://simonwillison.net/atom/everything/"
+        }
       },
       "labels": [
         "ai",
@@ -44,9 +50,12 @@
     {
       "key": "source-3",
       "name": "Ars Technica",
-      "kind": "rss",
+      "kind": "pipeline",
       "config": {
-        "url": "https://feeds.arstechnica.com/arstechnica/index"
+        "template": "rss",
+        "params": {
+          "url": "https://feeds.arstechnica.com/arstechnica/index"
+        }
       },
       "labels": [
         "tech",

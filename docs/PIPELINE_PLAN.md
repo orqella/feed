@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 9 complete
+Status: Phase 10 cleanup complete; release pending request
 
 Branch: `pipeline-connector`
 
@@ -781,14 +781,14 @@ The migration tool:
 
 ### Phase 10 — cleanup and release
 
-- [ ] Delete `recipes.rs`, `RecipeAdapter`, the per-site adapters, and the old
+- [x] Delete `recipes.rs`, `RecipeAdapter`, the per-site adapters, and the old
   `source_kinds` catalog.
-- [ ] Keep only the pipeline adapter, RSS feed parser helper, auth manager, and
+- [x] Keep only the pipeline adapter, RSS feed parser helper, auth manager, and
   HTTP client.
-- [ ] Update `docs/CUSTOM_SOURCES.md`, `docs/DESIGN.md`, README, and CHANGELOG
+- [x] Update `docs/CUSTOM_SOURCES.md`, `docs/DESIGN.md`, README, and CHANGELOG
   for the pipeline model and breaking migration.
-- [ ] Run `scripts/check.sh`.
-- [ ] Do not release, tag, or update the module index until requested.
+- [x] Run `scripts/check.sh`.
+- [x] Do not release, tag, or update the module index until requested.
 
 ## 12. Testing strategy
 
@@ -1134,4 +1134,4 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Phase 7 social protocols.
 - [x] Phase 8 Wander sampler.
 - [x] Phase 9 one-time DB migration and live audit.
-- [ ] Phase 10 delete old adapters, docs, requested release.
+- [x] Phase 10 cleanup; release/tag/module index pending explicit request.

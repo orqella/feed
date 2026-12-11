@@ -1,74 +1,75 @@
 # Source setup guide
 
-Feed reads public sources through **connectors** and **recipes**. A connector
-is the engine that speaks a protocol or handles a special API (feeds, JSON,
-AT Protocol, ActivityPub, video, discovery). A recipe is the source definition
-shown in the app: its fields, defaults, request/mapping, labels, and limits.
-The add-source dialog starts with clickable examples and keeps a connector
-selector for building a source by hand, so the catalog does not expose every
-implementation detail as a separate "kind."
+Feed has exactly one source engine: a declarative **pipeline**. A source config
+contains a pipeline document, an optional template profile, and optional
+parameters. Built-in templates are starting points and editor metadata; they do
+not create a second engine.
 
-This guide is for adding a source, including when a person or their AI agent
-has to research a new site. It intentionally does not keep a list of
-recommended sources; the app catalog is authoritative for recipes, fields,
-defaults, auth requirements, interval floors, and documentation links.
-
-Use this guide with web search or the site's own developer documentation. The
-goal is to find a public, documented read path and express it as a recipe
-without adding code. Add a connector only when the source needs a protocol,
-auth flow, pagination, or normalization that the existing connectors cannot
-express.
+The add-source dialog lists templates and generates fields from the template
+metadata returned by `/api/v1/meta` under `pipeline_templates`. Selecting a
+template and filling its fields saves a pipeline source. Existing sources can
+be edited through the same fields or by replacing the pipeline JSON.
 
 ## Ground rules
 
 - **Anonymous first.** Prefer a public read path that needs no account. A
-  source that requires a login is in scope only when the app already supports a
-  local connection for that kind.
+  source that requires a login is in scope only when the app supports a local
+  provider connection.
 - **Official or documented APIs first.** RSS, Atom, and JSON Feed are the
   fallback. Do not scrape HTML, bypass a paywall, or use mirrors that exist to
   evade access controls.
 - **One source is one configured stream.** One list, one feed URL, one author,
   one community, one channel, one repository, or one search query is one
-  source. This keeps config, rate limits, health, and deletion understandable.
+  source.
 - **Stay polite.** Respect the site's terms, documented rate limits, and
-  `Retry-After`. Start with a conservative interval; the scheduler spaces
-  requests to the same host across sources, but it cannot fix an impolite
-  configuration.
-- **Keep secrets out of source configs when possible.** A source config may
-  contain an API key or user ID in the URL. It is stored in `feed.db`, appears
-  in database backups and JSON exports, and is not encrypted. Use a dedicated
-  key, rotate it if the database is shared, and never put a cookie, password,
-  or private token in a source config.
-- **No custom code in configs.** The JSON connector is declarative: it has no
-  scripting, custom HTTP method, custom headers, or secret header support.
+  `Retry-After`. Start with a conservative interval.
+- **Keep secrets out of source configs.** Credentials are referenced by id.
+  The secret value stays in the provider credential store; pipeline configs
+  never contain tokens, cookies, or passwords.
+- **No custom code in configs.** A pipeline is a fixed sequence of safe steps:
+  `http`, `feed`, `expand`, `resolve`, `transform`, `filter`, `map`,
+  `fallback`, and `sample`. There is no scripting, expression language, or
+  arbitrary header escape hatch.
 
-## Choose a source recipe
+## Choose a template
 
-Start at **Sources + → New source**. Click an example to prefill the form, or
-choose a connector to build the request by hand. The connector shows its
-required fields, optional fields, auth type, and defaults. Pick the closest
-shape:
+Start at **Sources + → New source** and pick the closest template:
 
-| If the source is... | One source is... | Typical configuration |
-| --- | --- | --- |
-| A public link list or search result | One list, tag, or query | List/feed choice and an optional query |
-| A syndicated feed | One RSS, Atom, or JSON Feed URL | The feed URL |
-| A documented public JSON API | One endpoint plus a field mapping | URL and mapping, or the minimal default field names |
-| A federated social feed | One feed URI, author, hashtag, community, or public timeline | Instance/feed URI, mode, filter |
-| A public community link aggregator | One community or topic | Instance, community/topic, sort |
-| A video or channel feed | One channel or creator | Channel URL, handle, or numeric ID; optional provider API key |
-| Repository updates | One repository and one feed type | Repository, release/tag/commit choice, optional branch |
-| App or game news | One app ID | App ID and optional language/feed filter |
-| An academic or research search | One query or category set | Query and result limit |
-| A media or model gallery query | One query, sort, or tag | Site, sort, period, type/tag, limit |
-| Discovery sampling | One set of decks | Deck selection, samples per deck, language |
-| OPML import/export | A subscriptions file | Not an ingestion source |
+| Template | One source is... |
+| --- | --- |
+| `rss` | One RSS, Atom, or JSON Feed URL |
+| `json` | One documented public JSON endpoint plus a field mapping |
+| `lobsters` | Hottest, newest, or a tagged Lobsters feed |
+| `github` | One repository release, tag, or commit feed |
+| `arxiv` | One query or category set |
+| `hackernews` | A list or an Algolia search |
+| `huggingface` | Trending models/datasets/spaces or daily papers |
+| `steam` | News for one Steam app |
+| `civitai` | A public model-gallery query |
+| `anilist` | New anime entries with backfill |
+| `youtube` | One channel's uploads |
+| `twitch` | One channel's live streams or videos |
+| `bluesky` | One custom feed or author |
+| `mastodon` | A hashtag, public timeline, trends, or account |
+| `lemmy` | An instance or community listing |
+| `piefed` | A PieFed instance, community, topic, or feed |
+| `wander` | A sampled mix of discovery decks |
+| OPML import/export | A subscriptions file, not an ingestion source |
 
-When automating source creation, read the catalog returned by the backend.
-Recipes carry a `connector` for the engine; `source_examples` returns prefilled
-configs for the clickable examples. Do not guess a recipe name or a required
-field. The recipe fields in the add-source form are the stable public
-configuration; connector details are not.
+Pipeline source config:
+
+```json
+{
+  "pipeline": { "version": 1, "steps": [] },
+  "template": "rss",
+  "params": { "url": "https://example.com/feed.xml" },
+  "credential_id": null
+}
+```
+
+`pipeline` is authoritative. `template` and `params` are retained for editing
+and display. Source config exports use this shape; the old per-kind config
+exports are rejected.
 
 ## Research checklist
 
@@ -81,17 +82,17 @@ documentation or a live request:
    if the homepage does not advertise one.
 2. **Does it require authentication?** If anonymous access returns `401`,
    `403`, or an empty body, do not work around it. Check whether the app has a
-   supported local connection for that kind, or choose a different public
+   supported local connection for that provider, or choose a different public
    source.
 3. **What is the list shape?** Identify the array of items, the stable item ID,
    the title, the canonical item URL, the publication time, the author, and any
    summary, content, tags, media, score, or comment fields.
-4. **How does pagination work?** The HTTP connector can follow a next-page URL
+4. **How does pagination work?** The `http` step can follow a next-page URL
    for the **Older** backfill action. Scheduled polling reads the first page
    only, so new items cannot be missed. A source that needs cursor headers or
-   POST pagination needs a recipe with a connector that supports it.
+   POST or cursor pagination needs a template whose pipeline declares it.
 5. **What are the limits?** Read the rate-limit and attribution requirements.
-   Choose an interval at or above the kind's minimum and adjust it to the
+   Choose an interval at or above the template's minimum and adjust it to the
    site's guidance.
 6. **What does the item link open?** If the item has readable text or
    displayable media, Feed opens the reader. Link-only items open the original
@@ -101,17 +102,19 @@ documentation or a live request:
 
 ## Generic JSON API sources
 
-Feed has a declarative Custom JSON API recipe for public JSON APIs that do not
-need OAuth or per-user credentials. Use `rss` when the site already publishes
-RSS/Atom/JSON Feed; it is more stable than a private JSON shape. Use `json` when
-the site has a documented public JSON endpoint and no feed.
+Feed has a declarative `json` pipeline template for public JSON APIs that do
+not need OAuth or per-user credentials. Use `rss` when the site already
+publishes RSS/Atom/JSON Feed; it is more stable than a private JSON shape. Use
+`json` when the site has a documented public JSON endpoint and no feed.
 
-### Config shape
+### Template params
 
 ```json
 {
-  "url": "https://api.example.com/items?limit=30",
-  "mapping": {
+  "template": "json",
+  "params": {
+    "url": "https://api.example.com/items?limit=30",
+    "mapping": {
     "items": "data",
     "id": "id",
     "title": "title",
@@ -141,7 +144,8 @@ the site has a documented public JSON endpoint and no feed.
     "content_warning": "content_warning",
     "sensitive_media": "rating",
     "sensitive_media_values": ["flagged"],
-    "next_url": "paging.next"
+      "next_url": "paging.next"
+    }
   }
 }
 ```
@@ -159,8 +163,7 @@ Paths are either:
 - dot paths: `data.items`, `user.name`, `0` for an array index; or
 - JSON Pointer paths: `/data/items`, `/user/name`.
 
-`items` must resolve to an array. Omit `items` when the response root is the
-array.
+`items` must resolve to an array, or to one object when `items` is omitted.
 
 ### Field behavior
 
@@ -192,7 +195,7 @@ array.
 - The URL and every media URL go through the same SSRF-safe client as every
   other source; private/loopback addresses and credentials are rejected.
 - There is no scripting, custom method, or secret header support. This keeps
-  the connector declarative and prevents configs from becoming code.
+  the pipeline declarative and prevents configs from becoming code.
 - Responses are capped at 10 MB; item payloads above 64 KB are not retained as
   raw debugging data.
 - A malformed mapping, non-array `items` path, or bad URL is shown as a source
@@ -207,7 +210,7 @@ array.
 
 ## Authenticated endpoints
 
-Built-in connectors are anonymous-first. Some source families support a
+Built-in templates are anonymous-first. Some source families support a
 local app connection for authenticated reads; configure those under
 **Sources → Connections**, not in the JSON mapping. The credential is kept in
 the local database and is never written into `module.toml` or the page bundle.
@@ -221,7 +224,7 @@ the database or an export is shared.
 ## Rate limits, attribution, and terms
 
 - Read the site's API terms and attribution requirements before adding it.
-- Start with the kind's default interval or the site's documented minimum,
+- Start with the template's default interval or the site's documented minimum,
   whichever is more conservative.
 - The scheduler spaces requests to the same host across sources, honors
   `Retry-After`, and backs off failing sources. Do not add many copies of the
@@ -231,35 +234,37 @@ the database or an export is shared.
 - Do not bypass hotlink protection, signed URLs, or a paywall. Media URLs that
   the sidecar cannot fetch safely are dropped.
 
-## Adding a connector or recipe
+## Adding a pipeline template
 
-Add a connector only when the source needs something the existing connectors
-cannot express:
+Add a template only when a source needs a documented public read path that the
+existing templates cannot express. A template is a builder function that
+returns the fixed pipeline steps; it is not a new runtime engine.
 
-- a non-JSON or non-HTTP format;
-- signing, OAuth, or a required custom header;
-- pagination that is not a next-page URL;
-- a POST or GraphQL request; or
-- domain-specific normalization that cannot be expressed as a field mapping.
+Use the existing step vocabulary:
 
-The HTTP connector is the preferred path for ordinary public JSON APIs. Add a
-recipe for a source definition; add a connector only for a new protocol or a
-normalization step that cannot be expressed declaratively. A new connector
-should have a catalog recipe, a recorded fixture test, and a note in this guide
-only if its behavior is non-obvious. Do not add a generic "fetch this URL"
-connector outside the feed family.
+- `http` for GET/POST JSON or text endpoints, with provider auth injection;
+- `feed` for RSS, Atom, or JSON Feed;
+- `expand` for bounded item hydration;
+- `resolve` for one-time IDs and channel lookups;
+- `transform` for fixed named transforms;
+- `filter` for raw JSON conditions;
+- `map` for the shared item mapping;
+- `fallback` for explicit trigger-based alternatives; and
+- `sample` for deterministic deck sampling.
 
-Curated examples live in `recipes::examples()` and are validated against their
-connectors in tests. The add-source dialog shows those examples above the
-connector selector.
+Templates live in `backend/src/pipeline/templates.rs`, have a recorded fixture
+test, and are validated through the same builder used by the add-source dialog
+and migration tool. Do not add arbitrary code, custom headers, or a generic
+"fetch this URL" step.
 
 ## Feed config transfers
 
-The JSON mapping described here configures one recipe on the HTTP connector.
-The **Export config / Import config** dialogs use a separate
+A pipeline config can use the `json` template with a `mapping` param. The
+**Export config / Import config** dialogs use a separate
 `orqella-feed-config` format
-that carries multiple source definitions plus channel rules, membership, and
-folder paths. See the backup and size section of [`DESIGN.md`](DESIGN.md) for
+that carries pipeline source configs plus channel rules, membership, and
+folder paths. Old per-kind exports are rejected. See the backup and size
+section of [`DESIGN.md`](DESIGN.md) for
 that format and its validation rules.
 
 ## Troubleshooting
