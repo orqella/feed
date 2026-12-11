@@ -330,7 +330,10 @@ impl Runner<'_> {
             PaginationKind::Cursor | PaginationKind::HighWater
         ) {
             let key = base.cursor_key.as_deref().unwrap_or("cursor");
-            source.get(key).cloned()
+            source
+                .get(key)
+                .filter(|value| !is_zero_value(value))
+                .cloned()
         } else {
             None
         };
@@ -341,6 +344,7 @@ impl Runner<'_> {
             source
                 .get("url")
                 .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
                 .map(ToOwned::to_owned)
         } else {
             None
@@ -1078,9 +1082,16 @@ impl Runner<'_> {
             })?,
             None => &value,
         };
-        let items = items_value.as_array().ok_or_else(|| {
-            AdapterError::Parse("mapping.items did not point at a JSON array".to_string())
-        })?;
+        let items = items_value
+            .as_array()
+            .map(Vec::as_slice)
+            .or_else(|| {
+                (step.mapping.items.is_none() && items_value.is_object())
+                    .then(|| std::slice::from_ref(&*items_value))
+            })
+            .ok_or_else(|| {
+                AdapterError::Parse("mapping.items did not point at a JSON array".to_string())
+            })?;
 
         let active = self.active_pagination().clone();
         let filtered = if active.kind == PaginationKind::HighWater
@@ -1121,7 +1132,7 @@ impl Runner<'_> {
             });
             filtered
         } else {
-            items.clone()
+            items.to_vec()
         };
 
         let (mapped, skipped) =
@@ -1400,12 +1411,24 @@ fn next_link(header: &str) -> Option<String> {
 }
 
 fn cursor_data(value: Option<&Value>) -> Value {
-    if let Some(Value::Object(map)) = value
-        && map.get("v").and_then(Value::as_u64) == Some(1)
-    {
-        return map.get("data").cloned().unwrap_or_else(|| json!({}));
+    let mut data = Map::new();
+    data.insert("cursor".to_string(), Value::String(String::new()));
+    data.insert("date".to_string(), Value::String(String::new()));
+    data.insert("url".to_string(), Value::String(String::new()));
+    data.insert("last_id".to_string(), Value::Null);
+    let value = match value {
+        Some(Value::Object(map)) if map.get("v").and_then(Value::as_u64) == Some(1) => {
+            map.get("data").cloned().unwrap_or_else(|| json!({}))
+        }
+        Some(value) => value.clone(),
+        None => Value::Null,
+    };
+    if let Value::Object(map) = value {
+        for (key, value) in map {
+            data.insert(key, value);
+        }
     }
-    value.cloned().unwrap_or_else(|| json!({}))
+    Value::Object(data)
 }
 
 fn wrap_cursor(data: Value) -> Value {
@@ -1891,8 +1914,12 @@ mod tests {
 
         let wrapped = wrap_cursor(json!({ "page": 2 }));
         assert_eq!(wrapped["v"], 1);
-        assert_eq!(cursor_data(Some(&wrapped)), json!({ "page": 2 }));
-        assert_eq!(cursor_data(None), json!({}));
+        let data = cursor_data(Some(&wrapped));
+        assert_eq!(data["page"], 2);
+        assert_eq!(data["cursor"], "");
+        let empty = cursor_data(None);
+        assert_eq!(empty["cursor"], "");
+        assert!(empty["last_id"].is_null());
     }
 
     #[tokio::test]

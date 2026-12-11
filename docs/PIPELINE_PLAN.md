@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 8 complete
+Status: Phase 9 complete
 
 Branch: `pipeline-connector`
 
@@ -671,6 +671,7 @@ The migration tool:
 - Reads old `kind`/`config_json`, chooses a pipeline template, and writes the
   expanded pipeline and metadata.
 - Supports `--dry-run`, `--db <path>`, and `--backup <path>`.
+- Run as `feed-server migrate --db <path> [--backup <path>] [--dry-run]`.
 - Makes no network requests.
 - Uses the same pipeline template builders as the UI so migration and new
   sources cannot drift.
@@ -769,14 +770,14 @@ The migration tool:
 
 ### Phase 9 — migration tool and local DB conversion
 
-- [ ] Implement the one-time migration tool.
-- [ ] Dry-run on a copy of the live database.
-- [ ] Verify all source counts, item counts, item state, channels, folders,
+- [x] Implement the one-time migration tool.
+- [x] Dry-run on a copy of the live database.
+- [x] Verify all source counts, item counts, item state, channels, folders,
   credentials, and interactions are preserved.
-- [ ] Validate every generated pipeline.
-- [ ] Fetch one source per template and refresh the ported sources on the copy.
-- [ ] Back up the live database, run the migration, and start the new build.
-- [ ] Audit all 231 sources in the UI and API.
+- [x] Validate every generated pipeline.
+- [x] Fetch one source per template and refresh the ported sources on the copy.
+- [x] Back up the live database, run the migration, and start the new build.
+- [x] Audit all 231 sources in the UI and API.
 
 ### Phase 10 — cleanup and release
 
@@ -1132,5 +1133,5 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Phase 6 auth/resolve + YouTube/Twitch.
 - [x] Phase 7 social protocols.
 - [x] Phase 8 Wander sampler.
-- [ ] Phase 9 one-time DB migration and live audit.
+- [x] Phase 9 one-time DB migration and live audit.
 - [ ] Phase 10 delete old adapters, docs, requested release.

@@ -31,6 +31,9 @@ use crate::{
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("migrate") {
+        return pipeline::migrate::run_cli(&args[2..]).await;
+    }
     if args.get(1).map(String::as_str) == Some("eval") {
         return eval::run_cli(&args[2..]).await;
     }

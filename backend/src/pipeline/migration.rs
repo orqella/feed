@@ -7,6 +7,41 @@ use super::templates;
 /// it does not run at request time.
 pub fn from_legacy(kind: &str, config: &Value) -> Option<Value> {
     let (template_id, params) = match kind {
+        "rss" => (
+            "rss",
+            json!({
+                "url": config.get("url").cloned(),
+            }),
+        ),
+        "json" => (
+            "json",
+            json!({
+                "url": config.get("url").cloned(),
+                "mapping": config.get("mapping").cloned(),
+            }),
+        ),
+        "lobsters" => (
+            "lobsters",
+            json!({
+                "feed": config.get("feed").cloned().unwrap_or_else(|| json!("hottest")),
+                "tag": config.get("tag").cloned(),
+            }),
+        ),
+        "github" => (
+            "github",
+            json!({
+                "repo": config.get("repo").cloned(),
+                "feed": config.get("feed").cloned().unwrap_or_else(|| json!("releases")),
+                "branch": config.get("branch").cloned().unwrap_or_else(|| json!("main")),
+            }),
+        ),
+        "arxiv" => (
+            "arxiv",
+            json!({
+                "query": config.get("query").cloned(),
+                "max_results": config.get("max_results").cloned().unwrap_or_else(|| json!(50)),
+            }),
+        ),
         "huggingface" => (
             "huggingface",
             json!({
@@ -156,6 +191,34 @@ mod tests {
     }
 
     #[test]
+    fn maps_feed_and_recipe_kinds() {
+        let rss = from_legacy("rss", &json!({"url": "https://example.com/feed.xml"})).expect("rss");
+        pipeline_of(&rss).validate().expect("valid rss");
+
+        let lobsters =
+            from_legacy("lobsters", &json!({"feed": "newest", "tag": "rust"})).expect("lobsters");
+        pipeline_of(&lobsters).validate().expect("valid lobsters");
+
+        let github = from_legacy(
+            "github",
+            &json!({"repo": "rust-lang/rust", "feed": "commits", "branch": "master"}),
+        )
+        .expect("github");
+        pipeline_of(&github).validate().expect("valid github");
+
+        let arxiv =
+            from_legacy("arxiv", &json!({"query": "cat:cs.CL", "max_results": 20})).expect("arxiv");
+        pipeline_of(&arxiv).validate().expect("valid arxiv");
+
+        let json = from_legacy(
+            "json",
+            &json!({"url": "https://example.com/api", "mapping": {"items": "data"}}),
+        )
+        .expect("json");
+        pipeline_of(&json).validate().expect("valid json");
+    }
+
+    #[test]
     fn maps_social_and_wander_configs() {
         let bluesky = from_legacy(
             "bluesky",
@@ -271,6 +334,6 @@ mod tests {
         assert_eq!(mapped["template"], "anilist");
         assert_eq!(mapped["params"]["country"], "JP");
         pipeline_of(&mapped).validate().expect("valid");
-        assert!(from_legacy("rss", &json!({ "url": "https://example.com/feed" })).is_none());
+        assert!(from_legacy("unknown-kind", &json!({ "url": "https://example.com" })).is_none());
     }
 }

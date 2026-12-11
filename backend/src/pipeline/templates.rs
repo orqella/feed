@@ -101,6 +101,66 @@ pub fn templates() -> Vec<PipelineTemplate> {
             build: build_rss,
         },
         PipelineTemplate {
+            id: "lobsters",
+            label: "Lobsters",
+            description: "Hottest, newest, or a tagged Lobsters feed.",
+            family: "News",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 600,
+            min_interval_seconds: 300,
+            supports_backfill: false,
+            fields: vec![
+                select_field(
+                    "feed",
+                    "Feed",
+                    "hottest",
+                    &[("hottest", "Hottest"), ("newest", "Newest")],
+                ),
+                text_field("tag", "Tag", false, "programming"),
+            ],
+            build: build_lobsters,
+        },
+        PipelineTemplate {
+            id: "github",
+            label: "GitHub",
+            description: "Releases, tags, or commits from a public repository.",
+            family: "Code",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 3600,
+            min_interval_seconds: 900,
+            supports_backfill: false,
+            fields: vec![
+                text_field("repo", "Repository", true, "rust-lang/rust"),
+                select_field(
+                    "feed",
+                    "Feed",
+                    "releases",
+                    &[
+                        ("releases", "Releases"),
+                        ("tags", "Tags"),
+                        ("commits", "Commits"),
+                    ],
+                ),
+                text_field("branch", "Branch", false, "main"),
+            ],
+            build: build_github,
+        },
+        PipelineTemplate {
+            id: "arxiv",
+            label: "arXiv",
+            description: "A category or search query from the arXiv API.",
+            family: "Research",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 86400,
+            min_interval_seconds: 3600,
+            supports_backfill: false,
+            fields: vec![
+                text_field("query", "Query", true, "cat:cs.AI OR cat:cs.LG"),
+                number_field("max_results", "Max results", 50),
+            ],
+            build: build_arxiv,
+        },
+        PipelineTemplate {
             id: "huggingface",
             label: "Hugging Face",
             description: "Trending models, datasets, spaces, or daily papers.",
@@ -502,6 +562,176 @@ fn build_rss(params: &Value) -> Result<Pipeline, PipelineError> {
             id: "items".to_string(),
             url,
             static_tags: Vec::new(),
+            default_language: None,
+            max_bytes: None,
+        })],
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_lobsters(params: &Value) -> Result<Pipeline, PipelineError> {
+    let feed = params
+        .get("feed")
+        .and_then(Value::as_str)
+        .unwrap_or("hottest");
+    if !matches!(feed, "hottest" | "newest") {
+        return Err(PipelineError::Invalid(
+            "Lobsters feed must be hottest or newest".to_string(),
+        ));
+    }
+    let tag = params
+        .get("tag")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(tag) = tag
+        && !tag
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(PipelineError::Invalid(
+            "Lobsters tag contains unsupported characters".to_string(),
+        ));
+    }
+    let url = tag
+        .map(|tag| format!("https://lobste.rs/t/{tag}.json"))
+        .unwrap_or_else(|| format!("https://lobste.rs/{feed}.json"));
+    let mapping = hf_mapping(json!({
+        "id": "short_id",
+        "title": "title",
+        "url": "url",
+        "url_fallback": "short_id_url",
+        "published": "created_at",
+        "author": "submitter_user",
+        "author_url_template": "https://lobste.rs/~{submitter_user}",
+        "summary": "description",
+        "content": "description_plain",
+        "content_format": "text",
+        "tags": "tags",
+        "default_language": "en",
+        "score": "score",
+        "comments": "comment_count"
+    }))?;
+    let pipeline = Pipeline {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "page".to_string(),
+                method: HttpMethod::Get,
+                url,
+                query: json!({}),
+                body: None,
+                auth: None,
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "page".to_string(),
+                mapping,
+            }),
+        ],
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_github(params: &Value) -> Result<Pipeline, PipelineError> {
+    let repo = params
+        .get("repo")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| PipelineError::Invalid("GitHub repo is required".to_string()))?;
+    let parts: Vec<&str> = repo.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || !part
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        })
+    {
+        return Err(PipelineError::Invalid(
+            "GitHub repository must be owner/name".to_string(),
+        ));
+    }
+    let feed = params
+        .get("feed")
+        .and_then(Value::as_str)
+        .unwrap_or("releases");
+    if !matches!(feed, "releases" | "tags" | "commits") {
+        return Err(PipelineError::Invalid("unknown GitHub feed".to_string()));
+    }
+    let branch = params
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("main");
+    if !branch
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(PipelineError::Invalid(
+            "GitHub branch contains unsupported characters".to_string(),
+        ));
+    }
+    let url = match feed {
+        "tags" => format!("https://github.com/{repo}/tags.atom"),
+        "commits" => format!("https://github.com/{repo}/commits/{branch}.atom"),
+        _ => format!("https://github.com/{repo}/releases.atom"),
+    };
+    let pipeline = Pipeline {
+        steps: vec![Step::Feed(FeedStep {
+            id: "items".to_string(),
+            url,
+            static_tags: vec![feed.to_string(), "github".to_string(), repo.to_string()],
+            default_language: None,
+            max_bytes: None,
+        })],
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_arxiv(params: &Value) -> Result<Pipeline, PipelineError> {
+    let query = params
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| PipelineError::Invalid("arXiv query is required".to_string()))?;
+    if query.chars().count() > 1000 {
+        return Err(PipelineError::Invalid(
+            "arXiv query is too long".to_string(),
+        ));
+    }
+    let max_results = params
+        .get("max_results")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let mut url = Url::parse("https://export.arxiv.org/api/query")
+        .map_err(|error| PipelineError::Invalid(error.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("search_query", query)
+        .append_pair("sortBy", "submittedDate")
+        .append_pair("sortOrder", "descending")
+        .append_pair("start", "0")
+        .append_pair("max_results", &max_results.to_string());
+    let pipeline = Pipeline {
+        steps: vec![Step::Feed(FeedStep {
+            id: "items".to_string(),
+            url: url.to_string(),
+            static_tags: vec!["arxiv".to_string()],
             default_language: None,
             max_bytes: None,
         })],
@@ -973,13 +1203,13 @@ fn build_youtube(params: &Value) -> Result<Pipeline, PipelineError> {
                 }),
                 Step::Transform(TransformStep {
                     id: "uploads".to_string(),
-                    from: "steps.channel.value".to_string(),
+                    from: "steps.channel".to_string(),
                     transform: "youtube_uploads_playlist".to_string(),
                     params: Value::Null,
                 }),
             ],
-            "{steps.uploads.value}".to_string(),
-            "https://www.youtube.com/feeds/videos.xml?channel_id={steps.channel.value}".to_string(),
+            "{steps.uploads}".to_string(),
+            "https://www.youtube.com/feeds/videos.xml?channel_id={steps.channel}".to_string(),
         )
     };
     api_steps.extend([
@@ -1160,7 +1390,7 @@ fn build_twitch(params: &Value) -> Result<Pipeline, PipelineError> {
                 id: "videos".to_string(),
                 method: HttpMethod::Get,
                 url: "https://api.twitch.tv/helix/videos".to_string(),
-                query: json!({ "user_id": "{steps.user.value}", "first": 50, "type": "archive" }),
+                query: json!({ "user_id": "{steps.user}", "first": 50, "type": "archive" }),
                 body: None,
                 auth: Some(Auth {
                     provider: "twitch".to_string(),
@@ -1208,7 +1438,7 @@ fn build_twitch(params: &Value) -> Result<Pipeline, PipelineError> {
                 id: "videos".to_string(),
                 method: HttpMethod::Get,
                 url: "https://api.twitch.tv/helix/videos".to_string(),
-                query: json!({ "user_id": "{steps.user.value}", "first": 50, "type": "archive" }),
+                query: json!({ "user_id": "{steps.user}", "first": 50, "type": "archive" }),
                 body: None,
                 auth: Some(Auth {
                     provider: "twitch".to_string(),
@@ -1518,11 +1748,11 @@ fn build_mastodon(params: &Value) -> Result<Pipeline, PipelineError> {
 }
 
 fn build_lemmy(params: &Value) -> Result<Pipeline, PipelineError> {
-    build_fediverse(params, "lemmy", "https://{instance}/api/v3/post/list")
+    build_fediverse(params, "lemmy", "{instance}/api/v3/post/list")
 }
 
 fn build_piefed(params: &Value) -> Result<Pipeline, PipelineError> {
-    build_fediverse(params, "piefed", "https://{instance}/api/alpha/post/list")
+    build_fediverse(params, "piefed", "{instance}/api/alpha/post/list")
 }
 
 fn build_fediverse(params: &Value, kind: &str, endpoint: &str) -> Result<Pipeline, PipelineError> {
@@ -2352,6 +2582,9 @@ mod tests {
                 "json" => json!({ "url": "https://example.com/api" }),
                 "rss" => json!({ "url": "https://example.com/feed.xml" }),
                 "hackernews" => json!({ "list": "top" }),
+                "lobsters" => json!({ "feed": "hottest" }),
+                "github" => json!({ "repo": "rust-lang/rust" }),
+                "arxiv" => json!({ "query": "cat:cs.CL" }),
                 "steam" => json!({ "app_id": 440 }),
                 "civitai" => json!({ "site": "civitai.com" }),
                 "youtube" => json!({ "channel": "@example" }),
@@ -2398,6 +2631,30 @@ mod tests {
     fn steam_and_civitai_templates_build() {
         build_steam(&json!({"app_id": 440, "language": "en"})).expect("steam");
         build_civitai(&json!({"site": "civitai.com", "limit": 10})).expect("civitai");
+    }
+
+    #[test]
+    fn social_templates_keep_instance_scheme() {
+        for (id, params) in [
+            ("lemmy", json!({"instance": "https://lemmy.world"})),
+            ("piefed", json!({"instance": "https://piefed.social"})),
+            (
+                "mastodon",
+                json!({"instance": "https://mastodon.social", "mode": "tag", "tag": "rust"}),
+            ),
+        ] {
+            let template = template(id).expect("template");
+            let pipeline = (template.build)(&params).expect("pipeline");
+            for step in &pipeline.steps {
+                if let Step::Http(http) = step {
+                    assert!(
+                        !http.url.contains("https://https://"),
+                        "{id} has a doubled scheme: {}",
+                        http.url
+                    );
+                }
+            }
+        }
     }
 
     #[test]
