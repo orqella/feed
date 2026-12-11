@@ -10,6 +10,8 @@ use serde_json::Value;
 pub struct SourceRow {
     pub id: String,
     pub kind: String,
+    pub template: Option<String>,
+    pub content_mode: String,
     pub name: String,
     pub config_json: String,
     pub labels_json: String,
@@ -169,6 +171,9 @@ pub struct ItemListResponse {
 pub struct SourceView {
     pub id: String,
     pub kind: String,
+    pub template: Option<String>,
+    pub content_mode: String,
+    pub supports_backfill: bool,
     pub name: String,
     pub config: Value,
     pub labels: Vec<String>,

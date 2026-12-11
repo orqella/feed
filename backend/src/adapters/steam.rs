@@ -170,6 +170,7 @@ async fn steam_rss_fallback(
     let fallback_ctx = FetchContext {
         client: ctx.client,
         auth: ctx.auth,
+        limiter: ctx.limiter,
         config: &config,
         cursor: None,
         backfill: None,

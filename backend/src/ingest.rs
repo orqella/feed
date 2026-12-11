@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use crate::{
-    adapters::{AdapterError, AdapterRegistry, FetchContext, FetchMode},
+    adapters::{Adapter, AdapterError, AdapterRegistry, FetchContext, FetchMode},
     auth::AuthManager,
     http_client::{HostLimiter, SafeClient},
     model::SourceRow,
@@ -66,6 +66,15 @@ pub struct TestOutcome {
     pub host: String,
     pub items: Vec<TestItem>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineTrace {
+    pub host: String,
+    pub steps: Vec<crate::pipeline::runner::TraceStep>,
+    pub items: Vec<TestItem>,
+    pub warnings: Vec<String>,
+    pub supports_backfill: bool,
 }
 
 pub struct Ingestor {
@@ -197,7 +206,7 @@ impl Ingestor {
 
         let run_id = repo::start_fetch_run(&self.pool, &source.id).await?;
         let started = Instant::now();
-        if backfill && !adapter.supports_backfill() {
+        if backfill && !adapter.supports_backfill_for(&validated.config) {
             return Err(IngestError::Other(
                 "this source kind does not support fetching older pages".to_string(),
             ));
@@ -212,6 +221,7 @@ impl Ingestor {
         let ctx = FetchContext {
             client: &self.client,
             auth: &self.auth,
+            limiter: Some(&self.limiter),
             config: &validated.config,
             cursor: cursor.as_ref(),
             backfill: backfill_cursor.as_ref(),
@@ -381,6 +391,52 @@ impl Ingestor {
         }
     }
 
+    pub async fn trace_pipeline(
+        &self,
+        config: &Value,
+        max_items: usize,
+    ) -> Result<PipelineTrace, IngestError> {
+        let adapter = crate::adapters::pipeline::PipelineAdapter;
+        let validated = adapter.validate(config)?;
+        self.limiter
+            .wait(&validated.host, Duration::from_secs(2))
+            .await;
+        let ctx = FetchContext {
+            client: &self.client,
+            auth: &self.auth,
+            limiter: Some(&self.limiter),
+            config,
+            cursor: None,
+            backfill: None,
+            oldest_external_id: None,
+            mode: FetchMode::Scheduled,
+            etag: None,
+            last_modified: None,
+            max_items: max_items.clamp(1, 10),
+        };
+        let trace = adapter.trace(&ctx, config).await?;
+        let items = trace
+            .result
+            .items
+            .into_iter()
+            .map(|item| TestItem {
+                title: item.title,
+                url: item.url,
+                author: item.author,
+                published_at: item
+                    .published_at
+                    .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            })
+            .collect();
+        Ok(PipelineTrace {
+            host: validated.host,
+            steps: trace.steps,
+            items,
+            warnings: trace.result.warnings,
+            supports_backfill: adapter.supports_backfill_for(config),
+        })
+    }
+
     pub async fn test_source(
         &self,
         kind: &str,
@@ -398,6 +454,7 @@ impl Ingestor {
         let ctx = FetchContext {
             client: &self.client,
             auth: &self.auth,
+            limiter: Some(&self.limiter),
             config: &validated.config,
             cursor: None,
             backfill: None,

@@ -17,10 +17,10 @@ use crate::{
     },
 };
 
-const SOURCE_COLUMNS: &str = "id, kind, name, config_json, labels_json, enabled, hidden, \
-    folder_id, interval_seconds, retention_days, next_fetch_at, etag, last_modified, cursor_json, \
-    backfill_cursor_json, last_fetch_at, last_success_at, last_error, last_error_kind, \
-    consecutive_failures, created_at";
+const SOURCE_COLUMNS: &str = "id, kind, template, content_mode, name, config_json, labels_json, \
+    enabled, hidden, folder_id, interval_seconds, retention_days, next_fetch_at, etag, \
+    last_modified, cursor_json, backfill_cursor_json, last_fetch_at, last_success_at, last_error, \
+    last_error_kind, consecutive_failures, created_at";
 
 /// Mirrors the UI rule for deciding whether an item needs a reader pane.
 /// YouTube and Twitch media is only a poster frame, so it does not count.
@@ -182,7 +182,10 @@ fn make_source_view(source: SourceRow, counts: (i64, i64)) -> SourceView {
     );
     SourceView {
         id: source.id,
-        kind: source.kind,
+        kind: source.kind.clone(),
+        template: source.template,
+        content_mode: source.content_mode,
+        supports_backfill: crate::catalog::source_supports_backfill(&source.kind, &config),
         name: source.name,
         config,
         labels,
@@ -221,16 +224,19 @@ pub struct NewSource {
 pub async fn create_source(pool: &SqlitePool, source: NewSource) -> sqlx::Result<SourceRow> {
     let now = now_rfc3339();
     let id = new_id();
+    let (template, content_mode) = crate::pipeline::source_metadata(&source.config);
     let config_json = serde_json::to_string(&source.config).unwrap_or_else(|_| "{}".to_string());
     let labels_json = serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(
         "INSERT INTO sources
-         (id, kind, name, config_json, labels_json, enabled, hidden, folder_id, interval_seconds,
-          retention_days, next_fetch_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, kind, template, content_mode, name, config_json, labels_json, enabled, hidden,
+          folder_id, interval_seconds, retention_days, next_fetch_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&source.kind)
+    .bind(template)
+    .bind(content_mode)
     .bind(&source.name)
     .bind(config_json)
     .bind(labels_json)
@@ -256,18 +262,21 @@ pub async fn create_sources(pool: &SqlitePool, sources: Vec<NewSource>) -> sqlx:
     let mut created = 0usize;
     for source in sources {
         let id = new_id();
+        let (template, content_mode) = crate::pipeline::source_metadata(&source.config);
         let config_json =
             serde_json::to_string(&source.config).unwrap_or_else(|_| "{}".to_string());
         let labels_json =
             serde_json::to_string(&source.labels).unwrap_or_else(|_| "[]".to_string());
         sqlx::query(
             "INSERT INTO sources
-             (id, kind, name, config_json, labels_json, enabled, hidden, interval_seconds,
-              retention_days, next_fetch_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, kind, template, content_mode, name, config_json, labels_json, enabled, hidden,
+              interval_seconds, retention_days, next_fetch_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&source.kind)
+        .bind(template)
+        .bind(content_mode)
         .bind(&source.name)
         .bind(config_json)
         .bind(labels_json)
@@ -307,17 +316,20 @@ pub async fn update_source(
     update: SourceUpdate,
 ) -> sqlx::Result<Option<SourceRow>> {
     let now = now_rfc3339();
+    let (template, content_mode) = crate::pipeline::source_metadata(&update.config);
     let config_json = serde_json::to_string(&update.config).unwrap_or_else(|_| "{}".to_string());
     let labels_json = serde_json::to_string(&update.labels).unwrap_or_else(|_| "[]".to_string());
     let result = if update.reset_fetch_state {
         sqlx::query(
-            "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, folder_id = ?, interval_seconds = ?, retention_days = ?, next_fetch_at = ?,
-             etag = NULL, last_modified = NULL, cursor_json = NULL, backfill_cursor_json = NULL,
-             last_error = NULL, last_error_kind = NULL, consecutive_failures = 0, updated_at = ?
-             WHERE id = ?",
+            "UPDATE sources SET name = ?, template = ?, content_mode = ?, config_json = ?,
+             labels_json = ?, enabled = ?, hidden = ?, folder_id = ?, interval_seconds = ?,
+             retention_days = ?, next_fetch_at = ?, etag = NULL, last_modified = NULL,
+             cursor_json = NULL, backfill_cursor_json = NULL, last_error = NULL,
+             last_error_kind = NULL, consecutive_failures = 0, updated_at = ? WHERE id = ?",
         )
         .bind(&update.name)
+        .bind(template)
+        .bind(content_mode)
         .bind(config_json)
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })
@@ -332,11 +344,13 @@ pub async fn update_source(
         .await?
     } else {
         sqlx::query(
-            "UPDATE sources SET name = ?, config_json = ?, labels_json = ?, enabled = ?,
-             hidden = ?, folder_id = ?, interval_seconds = ?, retention_days = ?, updated_at = ?
-             WHERE id = ?",
+            "UPDATE sources SET name = ?, template = ?, content_mode = ?, config_json = ?,
+             labels_json = ?, enabled = ?, hidden = ?, folder_id = ?, interval_seconds = ?,
+             retention_days = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&update.name)
+        .bind(template)
+        .bind(content_mode)
         .bind(config_json)
         .bind(labels_json)
         .bind(if update.enabled { 1i64 } else { 0i64 })

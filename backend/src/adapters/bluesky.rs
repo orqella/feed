@@ -205,6 +205,7 @@ impl Adapter for BlueskyAdapter {
                 let second_ctx = FetchContext {
                     client: ctx.client,
                     auth: ctx.auth,
+                    limiter: ctx.limiter,
                     config: ctx.config,
                     cursor: None,
                     backfill: None,

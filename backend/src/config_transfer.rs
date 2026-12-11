@@ -476,7 +476,7 @@ async fn credential_error(
     config: &Value,
 ) -> Option<String> {
     let adapter = registry.get(kind)?;
-    let provider = adapter.credential_provider()?;
+    let provider = adapter.credential_provider_for(config)?;
     let credential_id = config
         .get("credential_id")
         .and_then(Value::as_str)

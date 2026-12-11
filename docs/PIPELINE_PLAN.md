@@ -1,8 +1,11 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 1 complete  
-Branch: `pipeline-connector`  
-Base: `b74849f` (`Make source examples compact and connector-first`)  
+Status: Phase 2 complete
+
+Branch: `pipeline-connector`
+
+Base: `b74849f` (`Make source examples compact and connector-first`)
+
 Target: next unpublished Feed release (breaking; version decided at release time)
 
 ## 1. Goal
@@ -697,18 +700,20 @@ The migration tool:
 - [x] Add `pipeline_templates` metadata and builder interface.
 - [x] Unit tests for all primitives.
 
-### Phase 2 — single-request pipeline
+### Phase 2 — single-request pipeline (complete)
 
-- [ ] `http` step with GET/POST, JSON/text/HTML parsing.
-- [ ] `feed` step that reuses the RSS/Atom/JSON Feed parser.
-- [ ] `map` step and final-item collection.
-- [ ] `pagination: none` and `next_url`.
-- [ ] `PipelineAdapter` registered as the only source engine.
-- [ ] Config-dependent `credential_provider` / `supports_backfill` trait
-  changes and computed `SourceView` capability.
-- [ ] Template-driven source metadata (`template`, `content_mode`, family).
-- [ ] Validation endpoint and trace endpoint skeleton.
-- [ ] Fixture tests for generic JSON and feed-shaped payloads.
+- [x] `http` step with GET/POST, JSON/text/HTML parsing.
+- [x] `feed` step that reuses the RSS/Atom/JSON Feed parser.
+- [x] `map` step and final-item collection.
+- [x] `pagination: none` and `next_url` backfill cursors.
+- [x] `PipelineAdapter` registered for the `pipeline` kind. Legacy adapters
+  remain until the migration phases remove them.
+- [x] Config-dependent `credential_provider` / `supports_backfill` trait
+  methods and computed `SourceView` capability.
+- [x] Template-driven source metadata (`template`, `content_mode`, and
+  `pipeline_templates` family metadata).
+- [x] Validation endpoint and trace endpoint.
+- [x] Unit/schema tests plus live JSON and RSS smoke tests.
 
 ### Phase 3 — cursors and backfill
 
@@ -1118,8 +1123,8 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Create branch `pipeline-connector`.
 - [x] Write implementation plan.
 - [x] Commit plan revision.
-- [ ] Phase 1 primitives + schema columns + templates.
-- [ ] Phase 2 single-request pipeline + one engine.
+- [x] Phase 1 primitives + schema columns + templates.
+- [x] Phase 2 single-request pipeline + one engine.
 - [ ] Phase 3 cursors/backfill + HF/AniList.
 - [ ] Phase 4 hydration + HN.
 - [ ] Phase 5 filters/transforms/fallback + Steam/Civitai.

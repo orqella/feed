@@ -128,6 +128,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/impressions", post(record_impressions))
         .route("/api/v1/sources", get(list_sources).post(create_source))
         .route("/api/v1/sources/test", post(test_source))
+        .route("/api/v1/sources/pipeline/validate", post(validate_pipeline))
+        .route("/api/v1/sources/pipeline/trace", post(trace_pipeline))
         .route(
             "/api/v1/sources/{id}",
             get(get_source).patch(update_source).delete(delete_source),
@@ -253,6 +255,7 @@ struct MetaResponse {
     source_kinds: Vec<catalog::SourceKindMeta>,
     source_presets: Vec<catalog::SourcePresetGroup>,
     source_examples: Vec<catalog::SourceExample>,
+    pipeline_templates: Vec<crate::pipeline::templates::PipelineTemplateMeta>,
     builtin_channels: Vec<&'static str>,
     features: Features,
 }
@@ -266,6 +269,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         source_kinds: catalog::source_kinds(),
         source_presets: catalog::presets(),
         source_examples: crate::recipes::examples(),
+        pipeline_templates: crate::pipeline::templates::template_meta(),
         builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
             ingestion: true,
@@ -459,7 +463,7 @@ async fn validate_source_credential(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match adapter.credential_provider() {
+    match adapter.credential_provider_for(config) {
         Some(provider) => {
             let credential_id = credential_id.ok_or_else(|| {
                 ApiError::bad_request(
@@ -901,10 +905,10 @@ async fn backfill_source(
         .registry
         .get(&source.kind)
         .ok_or_else(|| ApiError::bad_request("unknown_kind", "Unknown source kind."))?;
-    if !adapter.supports_backfill() {
+    if !adapter.supports_backfill_for(&source.config()) {
         return Err(ApiError::bad_request(
             "backfill_unsupported",
-            "This source kind does not fetch older pages.",
+            "This source does not fetch older pages.",
         ));
     }
     let ingestor = state.ingestor.clone();
@@ -932,6 +936,69 @@ async fn test_source(
         .map_err(|error| match error {
             crate::ingest::IngestError::Adapter(error) => api_error_from_adapter(error),
             other => ApiError::internal("source_test_failed", other),
+        })
+}
+
+#[derive(Debug, Deserialize)]
+struct PipelineRequest {
+    pipeline: Value,
+    #[serde(default)]
+    params: Value,
+    #[serde(default)]
+    credential_id: Option<String>,
+    #[serde(default)]
+    template: Option<String>,
+    #[serde(default)]
+    content_mode: Option<String>,
+    #[serde(default)]
+    max_items: Option<usize>,
+}
+
+impl PipelineRequest {
+    fn config(&self) -> Value {
+        json!({
+            "pipeline": self.pipeline,
+            "params": self.params,
+            "credential_id": self.credential_id,
+            "template": self.template,
+            "content_mode": self.content_mode,
+        })
+    }
+}
+
+async fn validate_pipeline(Json(body): Json<PipelineRequest>) -> Result<Json<Value>, ApiError> {
+    let config = body.config();
+    let adapter = crate::adapters::pipeline::PipelineAdapter;
+    let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+    let pipeline =
+        crate::adapters::pipeline::parse_source_config(&config).map_err(api_error_from_adapter)?;
+    let content_mode = match crate::adapters::pipeline::source_content_mode(&config, &pipeline) {
+        crate::pipeline::schema::ContentMode::Media => "media",
+        crate::pipeline::schema::ContentMode::Article => "article",
+    };
+    Ok(Json(json!({
+        "valid": true,
+        "host": validated.host,
+        "template": crate::adapters::pipeline::source_template(&config),
+        "content_mode": content_mode,
+        "supports_backfill": adapter.supports_backfill_for(&config),
+        "credential_provider": adapter.credential_provider_for(&config),
+    })))
+}
+
+async fn trace_pipeline(
+    State(state): State<AppState>,
+    Json(body): Json<PipelineRequest>,
+) -> Result<Json<crate::ingest::PipelineTrace>, ApiError> {
+    let config = body.config();
+    state
+        .ingestor
+        .trace_pipeline(&config, body.max_items.unwrap_or(3))
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            crate::ingest::IngestError::Adapter(error) => api_error_from_adapter(error),
+            other => ApiError::internal("pipeline_trace_failed", other),
         })
 }
 
@@ -2114,12 +2181,13 @@ async fn fetch_more_items(
             });
             continue;
         };
-        let mode = if adapter.supports_backfill() {
+        let supports_backfill = adapter.supports_backfill_for(&source.config());
+        let mode = if supports_backfill {
             "backfill"
         } else {
             "refresh"
         };
-        let outcome = if adapter.supports_backfill() {
+        let outcome = if supports_backfill {
             state.ingestor.backfill_source(&source.id).await
         } else {
             state.ingestor.refresh_source(&source.id, true).await
@@ -3043,6 +3111,7 @@ async fn mcp_catalog(
         "source_kinds": catalog::source_kinds(),
         "source_presets": catalog::presets(),
         "source_examples": crate::recipes::examples(),
+        "pipeline_templates": crate::pipeline::templates::template_meta(),
         "builtin_channels": ["for-you", "today", "saved"],
         "channel_filter": {
             "labels": ["Match source labels"],
@@ -3859,6 +3928,8 @@ mod tests {
             retention_days: None,
             id: id.to_string(),
             kind: "rss".to_string(),
+            template: None,
+            content_mode: "article".to_string(),
             name: name.to_string(),
             config_json: "{}".to_string(),
             labels_json: serde_json::to_string(labels).unwrap(),
@@ -4290,6 +4361,119 @@ mod tests {
                 .include_keywords
                 .contains(&"clip".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn validates_and_creates_pipeline_sources() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let pipeline = serde_json::json!({
+            "version": 1,
+            "steps": [
+                { "type": "http", "id": "page", "url": "https://example.com/api" },
+                {
+                    "type": "map",
+                    "id": "items",
+                    "from": "page",
+                    "mapping": { "id": "id", "title": "title", "url": "url" }
+                }
+            ],
+            "backfill": { "type": "next_url", "from": "page", "path": "next" }
+        });
+        let validation = serde_json::json!({
+            "pipeline": pipeline,
+            "template": "example",
+            "content_mode": "media"
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources/pipeline/validate")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(validation.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let validated: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(validated["valid"], true);
+        assert_eq!(validated["template"], "example");
+        assert_eq!(validated["content_mode"], "media");
+        assert_eq!(validated["supports_backfill"], true);
+
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "kind": "pipeline",
+            "name": "Pipeline example",
+            "config": validation,
+            "interval_seconds": 600
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(created["kind"], "pipeline");
+        assert_eq!(created["template"], "example");
+        assert_eq!(created["content_mode"], "media");
+        assert_eq!(created["supports_backfill"], true);
+
+        let id = created["id"].as_str().expect("source id");
+        let patch_pipeline = serde_json::json!({
+            "version": 1,
+            "steps": [
+                { "type": "http", "id": "page", "url": "https://example.org/api" },
+                {
+                    "type": "map",
+                    "id": "items",
+                    "from": "page",
+                    "mapping": { "id": "id", "title": "title", "url": "url" }
+                }
+            ],
+            "backfill": { "type": "next_url", "from": "page", "path": "next" }
+        });
+        let (name, value) = token_header();
+        let patch = serde_json::json!({
+            "config": {
+                "pipeline": patch_pipeline,
+                "template": "example2",
+                "content_mode": "article"
+            }
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/sources/{id}"))
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(patch.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let updated: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(updated["template"], "example2");
+        assert_eq!(updated["content_mode"], "article");
+        assert_eq!(updated["supports_backfill"], true);
     }
 
     #[tokio::test]

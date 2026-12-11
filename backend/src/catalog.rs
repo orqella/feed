@@ -689,6 +689,31 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             ],
         },
         SourceKindMeta {
+            kind: "pipeline",
+            family: "Web APIs",
+            connector: "pipeline",
+            label: "Pipeline",
+            description: "A declarative HTTP/feed pipeline with request, map, fallback, and pagination steps.",
+            auth: "optional",
+            available: true,
+            supports_backfill: true,
+            phase: 4,
+            default_interval_seconds: 1800,
+            min_interval_seconds: 600,
+            docs: "https://github.com/orqella/feed/blob/main/docs/PIPELINE_PLAN.md",
+            fields: vec![
+                with_help(
+                    json_field(
+                        "pipeline",
+                        "Pipeline JSON",
+                        "The pipeline document. The backend validates steps, limits, pagination, and mapping before saving.",
+                    ),
+                    "Advanced surface. Use a template or example to start from a known pipeline.",
+                ),
+                with_placeholder(text("credential_id", "Credential ID", false), "optional"),
+            ],
+        },
+        SourceKindMeta {
             kind: "wander",
             family: "Discovery",
             connector: "wander",
@@ -727,6 +752,34 @@ pub fn source_kinds() -> Vec<SourceKindMeta> {
             ],
         },
     ]
+}
+
+/// Whether the legacy source kind can fetch older pages. Pipeline sources use
+/// their own declaration instead of this static catalog value.
+pub fn kind_supports_backfill(kind: &str) -> bool {
+    source_kinds()
+        .into_iter()
+        .find(|meta| meta.kind == kind)
+        .map(|meta| meta.supports_backfill)
+        .unwrap_or(false)
+}
+
+pub fn source_supports_backfill(kind: &str, config: &Value) -> bool {
+    if kind != "pipeline" {
+        return kind_supports_backfill(kind);
+    }
+    config
+        .get("pipeline")
+        .and_then(|value| {
+            if let Some(text) = value.as_str() {
+                serde_json::from_str::<Value>(text).ok()
+            } else {
+                Some(value.clone())
+            }
+        })
+        .and_then(|value| serde_json::from_value::<crate::pipeline::schema::Pipeline>(value).ok())
+        .map(|pipeline| pipeline.supports_backfill())
+        .unwrap_or(false)
 }
 
 /// Small, editable starting points shown above the generic source form.

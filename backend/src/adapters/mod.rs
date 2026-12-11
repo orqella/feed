@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     auth::AuthManager,
-    http_client::{HttpError, HttpResponse, SafeClient},
+    http_client::{HostLimiter, HttpError, HttpResponse, SafeClient},
     model::NormalizedItem,
     recipes::{Recipe, RecipeBuild},
 };
@@ -21,6 +21,7 @@ pub mod json_api;
 pub mod lemmy;
 pub mod mastodon;
 pub mod piefed;
+pub mod pipeline;
 pub mod rss;
 pub mod steam;
 pub mod twitch;
@@ -100,6 +101,7 @@ pub enum FetchMode {
 pub struct FetchContext<'a> {
     pub client: &'a SafeClient,
     pub auth: &'a AuthManager,
+    pub limiter: Option<&'a HostLimiter>,
     pub config: &'a Value,
     pub cursor: Option<&'a Value>,
     pub backfill: Option<&'a Value>,
@@ -136,9 +138,21 @@ pub trait Adapter: Send + Sync {
         None
     }
 
+    /// Config-aware provider lookup. Legacy adapters fall back to the static
+    /// method; pipeline sources derive the provider from their auth step.
+    fn credential_provider_for(&self, _config: &Value) -> Option<&'static str> {
+        self.credential_provider()
+    }
+
     /// Whether `POST /sources/{id}/backfill` can request older upstream pages.
     fn supports_backfill(&self) -> bool {
         false
+    }
+
+    /// Config-aware backfill lookup. Legacy adapters fall back to the static
+    /// method; pipeline sources derive it from their backfill declaration.
+    fn supports_backfill_for(&self, _config: &Value) -> bool {
+        self.supports_backfill()
     }
 }
 
@@ -185,6 +199,7 @@ impl Adapter for RecipeAdapter {
         let connector_ctx = FetchContext {
             client: ctx.client,
             auth: ctx.auth,
+            limiter: ctx.limiter,
             config: &built.config,
             cursor: ctx.cursor,
             backfill: ctx.backfill,
@@ -220,8 +235,24 @@ impl Adapter for RecipeAdapter {
         self.connector.credential_provider()
     }
 
+    fn credential_provider_for(&self, config: &Value) -> Option<&'static str> {
+        if self.recipe.build.is_none() {
+            self.connector.credential_provider_for(config)
+        } else {
+            self.connector.credential_provider()
+        }
+    }
+
     fn supports_backfill(&self) -> bool {
         self.recipe.meta.supports_backfill
+    }
+
+    fn supports_backfill_for(&self, config: &Value) -> bool {
+        if self.recipe.build.is_none() {
+            self.connector.supports_backfill_for(config)
+        } else {
+            self.recipe.meta.supports_backfill
+        }
     }
 }
 
@@ -279,29 +310,37 @@ impl AdapterRegistry {
                 "wander",
                 Arc::new(wander::WanderAdapter) as Arc<dyn Adapter>,
             ),
+            (
+                "pipeline",
+                Arc::new(pipeline::PipelineAdapter) as Arc<dyn Adapter>,
+            ),
         ]
         .into_iter()
         .collect();
-        Self {
-            adapters: crate::recipes::recipes()
-                .into_iter()
-                .map(|recipe| {
-                    let connector = connectors
-                        .get(recipe.meta.connector)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "recipe `{}` references missing connector `{}`",
-                                recipe.meta.kind, recipe.meta.connector
-                            )
-                        });
-                    (
-                        recipe.meta.kind,
-                        Arc::new(RecipeAdapter { recipe, connector }) as Arc<dyn Adapter>,
-                    )
-                })
-                .collect(),
-        }
+        let mut adapters: HashMap<&'static str, Arc<dyn Adapter>> = crate::recipes::recipes()
+            .into_iter()
+            .filter(|recipe| recipe.meta.kind != "pipeline")
+            .map(|recipe| {
+                let connector = connectors
+                    .get(recipe.meta.connector)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "recipe `{}` references missing connector `{}`",
+                            recipe.meta.kind, recipe.meta.connector
+                        )
+                    });
+                (
+                    recipe.meta.kind,
+                    Arc::new(RecipeAdapter { recipe, connector }) as Arc<dyn Adapter>,
+                )
+            })
+            .collect();
+        adapters.insert(
+            "pipeline",
+            Arc::new(pipeline::PipelineAdapter) as Arc<dyn Adapter>,
+        );
+        Self { adapters }
     }
 
     pub fn get(&self, kind: &str) -> Option<Arc<dyn Adapter>> {

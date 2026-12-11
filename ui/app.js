@@ -2717,6 +2717,12 @@
     ) {
       return false;
     }
+    if (source.kind === "huggingface" && source.config?.mode !== "daily_papers") {
+      return false;
+    }
+    if (typeof source.supports_backfill === "boolean") {
+      return source.supports_backfill;
+    }
     return Boolean(
       kind?.supports_backfill &&
         !(source.kind === "huggingface" && source.config?.mode !== "daily_papers")

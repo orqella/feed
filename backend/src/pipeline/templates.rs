@@ -1,3 +1,4 @@
+use serde::Serialize;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -27,6 +28,36 @@ pub struct PipelineTemplate {
     pub supports_backfill: bool,
     pub fields: Vec<SourceField>,
     pub build: fn(&Value) -> Result<Pipeline, PipelineError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineTemplateMeta {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub family: &'static str,
+    pub content_mode: ContentMode,
+    pub default_interval_seconds: u64,
+    pub min_interval_seconds: u64,
+    pub supports_backfill: bool,
+    pub fields: Vec<SourceField>,
+}
+
+pub fn template_meta() -> Vec<PipelineTemplateMeta> {
+    templates()
+        .into_iter()
+        .map(|template| PipelineTemplateMeta {
+            id: template.id,
+            label: template.label,
+            description: template.description,
+            family: template.family,
+            content_mode: template.content_mode,
+            default_interval_seconds: template.default_interval_seconds,
+            min_interval_seconds: template.min_interval_seconds,
+            supports_backfill: template.supports_backfill,
+            fields: template.fields,
+        })
+        .collect()
 }
 
 pub fn templates() -> Vec<PipelineTemplate> {

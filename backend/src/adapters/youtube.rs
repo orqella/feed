@@ -137,6 +137,7 @@ async fn fetch_rss(
     let rss_ctx = FetchContext {
         client: ctx.client,
         auth: ctx.auth,
+        limiter: ctx.limiter,
         config: &rss_config,
         cursor: None,
         backfill: None,
