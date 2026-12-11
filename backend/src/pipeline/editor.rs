@@ -22,6 +22,7 @@ pub struct EditorSchema {
     pub conditions: ConditionEditor,
     pub transforms: Vec<TransformEditor>,
     pub auth: AuthEditor,
+    pub credential_kinds: Vec<OptionItem>,
     pub triggers: Vec<OptionItem>,
     pub content_modes: Vec<OptionItem>,
     pub extract_parts: Vec<OptionItem>,
@@ -115,7 +116,6 @@ pub struct TransformEditor {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthEditor {
-    pub providers: Vec<OptionItem>,
     pub injects: Vec<OptionItem>,
     pub fields: Vec<Field>,
 }
@@ -173,6 +173,7 @@ pub fn schema() -> EditorSchema {
             "mapping",
             "media_filter",
             "language_detect",
+            "credential",
             "auth",
             "branch_list",
             "extract",
@@ -204,6 +205,7 @@ pub fn schema() -> EditorSchema {
         conditions: condition_editor(),
         transforms: transform_editors(),
         auth: auth_editor(),
+        credential_kinds: credential_kinds(),
         triggers: vec![
             option("http_error", "HTTP error"),
             option("parse_error", "Parse error"),
@@ -1062,34 +1064,42 @@ fn transform_params(name: &str) -> Vec<Field> {
     }
 }
 
+pub fn credential_kinds() -> Vec<OptionItem> {
+    vec![
+        option("token", "Bearer token"),
+        option("api_key", "API key"),
+        option("basic", "Basic auth"),
+        option("twitch", "Twitch app token"),
+        option("youtube", "YouTube API key"),
+    ]
+}
+
 fn auth_editor() -> AuthEditor {
     AuthEditor {
-        providers: vec![option("twitch", "Twitch"), option("youtube", "YouTube")],
         injects: vec![
             option("bearer", "Bearer token"),
             option("header", "Custom header"),
             option("query", "Query parameter"),
         ],
         fields: vec![
-            required(options(
-                field("provider", "Provider", "select"),
-                &[("twitch", "Twitch"), ("youtube", "YouTube")],
-            )),
             help(
-                field("credential", "Credential id", "text"),
-                "Optional saved credential id. Empty uses any matching provider credential.",
+                field("credential", "Connection", "credential"),
+                "Optional connection id. Empty uses the source-level connection.",
             ),
-            options(
-                default(field("inject", "Inject as", "select"), json!("bearer")),
-                &[
-                    ("bearer", "Bearer token"),
-                    ("header", "Custom header"),
-                    ("query", "Query parameter"),
-                ],
+            help(
+                options(
+                    field("inject", "Override injection", "select"),
+                    &[
+                        ("bearer", "Bearer token"),
+                        ("header", "Custom header"),
+                        ("query", "Query parameter"),
+                    ],
+                ),
+                "Empty uses the connection's saved injection rule.",
             ),
             help(
                 field("name", "Header or parameter name", "text"),
-                "Required when injecting as a custom header or query parameter.",
+                "Optional override for header or query injection.",
             ),
         ],
     }
@@ -1229,10 +1239,10 @@ mod tests {
                 query: json!({}),
                 body: Some(json!({})),
                 auth: Some(Auth {
-                    provider: "twitch".into(),
-                    credential: None,
-                    inject: AuthInject::Bearer,
+                    credential: Some("connection-id".into()),
+                    inject: Some(AuthInject::Bearer),
                     name: None,
+                    provider: None,
                 }),
                 parse: ParseMode::Json,
                 max_bytes: Some(1024),
@@ -1524,18 +1534,17 @@ mod tests {
     #[test]
     fn auth_and_trigger_metadata_cover_the_schema() {
         let auth = auth_editor();
-        let mut keys: BTreeSet<String> = auth.fields.into_iter().map(|field| field.key).collect();
+        let keys: BTreeSet<String> = auth.fields.into_iter().map(|field| field.key).collect();
         let serialized = object_keys(
             serde_json::to_value(Auth {
-                provider: "twitch".into(),
-                credential: None,
-                inject: AuthInject::Bearer,
-                name: None,
+                credential: Some("connection-id".into()),
+                inject: Some(AuthInject::Bearer),
+                name: Some("Authorization".into()),
+                provider: None,
             })
             .unwrap(),
         );
         assert_eq!(keys, serialized);
-        keys.clear();
         let triggers: BTreeSet<String> = schema()
             .triggers
             .into_iter()

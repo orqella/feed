@@ -514,25 +514,49 @@ fn validate_source(
 
 async fn credential_error(
     pool: &sqlx::SqlitePool,
-    registry: &AdapterRegistry,
+    _registry: &AdapterRegistry,
     kind: &str,
     config: &Value,
 ) -> Option<String> {
-    let adapter = registry.get(kind)?;
-    let provider = adapter.credential_provider_for(config)?;
-    let credential_id = config
+    if kind != "pipeline" {
+        return None;
+    }
+    let pipeline = crate::adapters::pipeline::parse_source_config(config).ok()?;
+    let credentials = crate::adapters::pipeline::auth_credentials(&pipeline);
+    if credentials.is_empty() {
+        return None;
+    }
+    let source_credential = config
         .get("credential_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    match crate::auth::get_credential(pool, credential_id).await {
-        Ok(Some(credential)) if credential.provider == provider => None,
-        Ok(Some(_)) => Some("the selected connection belongs to a different provider".to_string()),
-        Ok(None) => Some(format!(
-            "connection `{credential_id}` is not configured on this install"
-        )),
-        Err(error) => Some(error.to_string()),
+        .filter(|value| !value.is_empty());
+    for credential in credentials {
+        let id = credential
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or(source_credential);
+        let Some(id) = id else {
+            return Some(
+                "this pipeline needs a connection; choose one or name it on the auth step"
+                    .to_string(),
+            );
+        };
+        if id.contains('{') {
+            continue;
+        }
+        match crate::auth::get_credential(pool, id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Some(format!(
+                    "connection `{id}` is not configured on this install"
+                ));
+            }
+            Err(error) => return Some(error.to_string()),
+        }
     }
+    None
 }
 
 fn channel_filter(channel: &ConfigChannel) -> Result<(ChannelFilter, bool), String> {

@@ -4,6 +4,11 @@ Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
 ## Unreleased
 
+- Replace the hardcoded Twitch/YouTube credential providers with reusable
+  connections: bearer token, API key, Basic auth, Twitch app token, or YouTube
+  API key. Pipeline auth steps reference a connection id and may override the
+  header/query injection. Existing Twitch and YouTube connections migrate in
+  place.
 - Replace the connector/recipe system with one declarative **pipeline**
   source engine. Templates such as RSS, JSON, Hacker News, Steam, YouTube,
   Bluesky, Lemmy, and Wander now build the same fixed-step pipeline document.

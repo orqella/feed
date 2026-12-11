@@ -524,7 +524,7 @@
     }
     if (run) run.disabled = true;
     if (status) status.textContent = "Starting the configured agent…";
-    const instruction = `You are updating the Feed module in Orqella. Work in this Feed data directory. Do not edit files or feed.db directly.\n\nUser request:\n${prompt}\n\n${feedAiContext()}\n\nUse these Orqella Feed MCP tools:\n- module_feed_state: read current sources, channels, folders, and credentials. Call this first.\n- module_feed_catalog: read the pipeline editor schema, complete example pipelines, the pipeline contract, and channel filter/view schemas. Call this before creating anything.\n- module_feed_create_source, module_feed_create_channel, module_feed_add_sources_to_channel, module_feed_create_folder: make the requested changes.\n- Start from the closest catalog example pipeline and change only the URL, query, extraction, and mapping paths. Send kind "pipeline" with config {pipeline, template, params}. A template id plus params also works for built-in examples.\n- If create_source returns invalid_config, fix the named field and retry. Do not invent a connector or put secrets in the config.\n\nRules:\n- Preserve existing sources, channels, and folders unless the request asks to remove them.\n- Do not put secrets in source configs. Use an existing credential id or tell the user to add a provider connection in Sources and data.\n- Mutating Feed MCP tools require Orqella's MCP dev profile. If they are unavailable, tell the user what to enable instead of editing files or the database.\n- Make only the requested changes, then summarize exactly what changed.`;
+    const instruction = `You are updating the Feed module in Orqella. Work in this Feed data directory. Do not edit files or feed.db directly.\n\nUser request:\n${prompt}\n\n${feedAiContext()}\n\nUse these Orqella Feed MCP tools:\n- module_feed_state: read current sources, channels, folders, and credentials. Call this first.\n- module_feed_catalog: read the pipeline editor schema, complete example pipelines, the pipeline contract, and channel filter/view schemas. Call this before creating anything.\n- module_feed_create_source, module_feed_create_channel, module_feed_add_sources_to_channel, module_feed_create_folder: make the requested changes.\n- Start from the closest catalog example pipeline and change only the URL, query, extraction, and mapping paths. Send kind "pipeline" with config {pipeline, template, params}. A template id plus params also works for built-in examples.\n- If create_source returns invalid_config, fix the named field and retry. Do not invent a connector or put secrets in the config.\n\nRules:\n- Preserve existing sources, channels, and folders unless the request asks to remove them.\n- Do not put secrets in source configs. Reference an existing credential id from an auth step or the source-level credential_id, or tell the user to add a connection in Sources and data.\n- Mutating Feed MCP tools require Orqella's MCP dev profile. If they are unavailable, tell the user what to enable instead of editing files or the database.\n- Make only the requested changes, then summarize exactly what changed.`;
     try {
       const job = await window.orqella.hooks.run("agent.prompt", {
         prompt: instruction,
@@ -3701,6 +3701,11 @@
     }
   };
 
+  const credentialKindLabel = (kind) =>
+    (state.meta?.credential_kinds || []).find((entry) => entry.value === kind)?.label ||
+    kind ||
+    "Connection";
+
   const renderManageCredentials = () => {
     const container = $("feed-manage-credentials");
     if (!container) return;
@@ -3711,7 +3716,7 @@
     if (!state.credentials.length) {
       const empty = document.createElement("p");
       empty.className = "small muted";
-      empty.textContent = "No provider connections yet.";
+      empty.textContent = "No connections yet. Add a token, API key, Basic auth, or provider login.";
       container.replaceChildren(empty);
       return;
     }
@@ -3725,20 +3730,17 @@
         name.textContent = credential.name;
         const meta = document.createElement("p");
         meta.className = "feed-manage-credential-meta";
-        const providerLabel =
-          credential.provider === "youtube" ? "YouTube" : credential.provider;
-        const authLabel =
-          credential.provider === "youtube"
-            ? "API key stored"
-            : credential.has_token
-              ? "token cached"
-              : "not tested";
+        const injection =
+          credential.inject === "header" || credential.inject === "query"
+            ? `${credential.inject} ${credential.header_name || ""}`.trim()
+            : credential.inject || "bearer";
         const pieces = [
-          providerLabel,
+          credentialKindLabel(credential.kind),
           `${fmtNumber(credential.source_count)} source${
             credential.source_count === 1 ? "" : "s"
           }`,
-          authLabel,
+          injection,
+          credential.has_token ? "token cached" : "stored",
         ];
         meta.textContent = pieces.join(" · ");
         info.append(name, meta);
@@ -3769,12 +3771,9 @@
         remove.className = "button ghost";
         remove.textContent = "Delete";
         remove.addEventListener("click", async () => {
-          const youtube = credential.provider === "youtube";
           const confirmed = await showConfirm({
             title: "Delete connection?",
-            message: youtube
-              ? `Delete “${credential.name}”? YouTube sources will fall back to the public feed and its 15-video limit.`
-              : `Delete “${credential.name}”? Its cached token is removed. This is blocked while sources still use it.`,
+            message: `Delete “${credential.name}”? This is blocked while any source still references it.`,
             confirmLabel: "Delete connection",
             danger: true,
           });
@@ -3797,30 +3796,53 @@
     );
   };
 
-  const updateCredentialProviderFields = () => {
-    const provider = $("feed-credential-provider")?.value || "twitch";
-    const youtube = provider === "youtube";
-    const clientIdField = $("feed-credential-client-id-field");
-    const clientSecretField = $("feed-credential-client-secret-field");
-    const apiKeyField = $("feed-credential-api-key-field");
-    if (clientIdField) clientIdField.hidden = youtube;
-    if (clientSecretField) clientSecretField.hidden = youtube;
-    if (apiKeyField) apiKeyField.hidden = !youtube;
-    const clientId = $("feed-credential-client-id");
-    const clientSecret = $("feed-credential-client-secret");
-    const apiKey = $("feed-credential-api-key");
-    if (clientId) clientId.required = !youtube;
-    if (clientSecret) clientSecret.required = !youtube;
-    if (apiKey) apiKey.required = youtube;
+  const updateCredentialKindFields = () => {
+    const kind = $("feed-credential-kind")?.value || "token";
+    const show = (id, visible, required = false) => {
+      const field = $(id);
+      if (field) field.hidden = !visible;
+      const control = field?.querySelector("input, select, textarea");
+      if (control) control.required = Boolean(required && visible);
+    };
+    show("feed-credential-token-field", kind === "token", true);
+    show("feed-credential-api-key-field", kind === "api_key" || kind === "youtube", true);
+    show("feed-credential-username-field", kind === "basic", true);
+    show("feed-credential-password-field", kind === "basic", true);
+    show("feed-credential-client-id-field", kind === "twitch", true);
+    show("feed-credential-client-secret-field", kind === "twitch", true);
+    const genericInject = kind === "token" || kind === "api_key";
+    show("feed-credential-inject-field", genericInject, false);
+    const inject = $("feed-credential-inject")?.value || "bearer";
+    show(
+      "feed-credential-header-name-field",
+      genericInject && (inject === "header" || inject === "query"),
+      false
+    );
     const name = $("feed-credential-name");
     if (name) {
-      name.placeholder = youtube ? "My YouTube API key" : "My Twitch app";
+      name.placeholder =
+        kind === "twitch"
+          ? "My Twitch app"
+          : kind === "youtube"
+            ? "My YouTube API key"
+            : kind === "api_key"
+              ? "My API key"
+              : kind === "basic"
+                ? "My Basic login"
+                : "My bearer token";
     }
     const help = $("feed-credential-help");
     if (help) {
-      help.textContent = youtube
-        ? "Create an API key in Google Cloud Console with the YouTube Data API v3 enabled. YouTube sources use it automatically and fetch upload history instead of only the latest 15 videos."
-        : "Create a Twitch application at dev.twitch.tv/console/apps. The app only needs a client-credentials token; no redirect URL is required for Feed.";
+      help.textContent =
+        kind === "twitch"
+          ? "Create a Twitch application at dev.twitch.tv/console/apps. The app only needs a client-credentials token; no redirect URL is required for Feed."
+          : kind === "youtube"
+            ? "Create an API key in Google Cloud Console with the YouTube Data API v3 enabled. YouTube sources use it automatically and fetch upload history instead of only the latest 15 videos."
+            : kind === "basic"
+              ? "Stored locally in feed.db. Feed sends it as HTTP Basic authorization."
+              : kind === "api_key"
+                ? "Stored locally in feed.db. Choose whether the key is sent as a header or a query parameter."
+                : "Stored locally in feed.db. Use it as the source connection or from an auth step.";
     }
   };
 
@@ -3828,9 +3850,31 @@
     rememberModalFocus();
     const form = $("feed-credential-form");
     form?.reset();
-    const provider = $("feed-credential-provider");
-    if (provider) provider.value = "twitch";
-    updateCredentialProviderFields();
+    const kind = $("feed-credential-kind");
+    if (kind) {
+      const kinds =
+        state.meta?.credential_kinds?.length
+          ? state.meta.credential_kinds
+          : [
+              { value: "token", label: "Bearer token" },
+              { value: "api_key", label: "API key" },
+              { value: "basic", label: "Basic auth" },
+              { value: "twitch", label: "Twitch app token" },
+              { value: "youtube", label: "YouTube API key" },
+            ];
+      kind.replaceChildren(
+        ...kinds.map((entry) => {
+          const item = document.createElement("option");
+          item.value = entry.value;
+          item.textContent = entry.label;
+          return item;
+        })
+      );
+      kind.value = kinds[0]?.value || "token";
+    }
+    const inject = $("feed-credential-inject");
+    if (inject) inject.value = "bearer";
+    updateCredentialKindFields();
     const status = $("feed-credential-status");
     if (status) {
       status.textContent = "";
@@ -3844,33 +3888,47 @@
   const saveCredential = async (event) => {
     event.preventDefault();
     const status = $("feed-credential-status");
-    const provider = $("feed-credential-provider")?.value || "twitch";
+    const kind = $("feed-credential-kind")?.value || "token";
     const name = String($("feed-credential-name")?.value || "").trim();
+    const token = String($("feed-credential-token")?.value || "").trim();
+    const apiKey = String($("feed-credential-api-key")?.value || "").trim();
+    const username = String($("feed-credential-username")?.value || "").trim();
+    const password = String($("feed-credential-password")?.value || "");
     const clientId = String($("feed-credential-client-id")?.value || "").trim();
     const clientSecret = String(
       $("feed-credential-client-secret")?.value || ""
     ).trim();
-    const apiKey = String($("feed-credential-api-key")?.value || "").trim();
+    const inject = $("feed-credential-inject")?.value || "bearer";
+    const headerName = String(
+      $("feed-credential-header-name")?.value || ""
+    ).trim();
+    const fail = (message) => {
+      if (status) {
+        status.textContent = message;
+        status.dataset.tone = "bad";
+      }
+    };
     if (!name) {
-      if (status) {
-        status.textContent = "A connection name is required.";
-        status.dataset.tone = "bad";
-      }
+      fail("A connection name is required.");
       return;
     }
-    if (provider === "youtube" && !apiKey) {
-      if (status) {
-        status.textContent = "The YouTube API key is required.";
-        status.dataset.tone = "bad";
+    let secret;
+    if (kind === "token") {
+      if (!token) return fail("The token is required.");
+      secret = { token };
+    } else if (kind === "api_key" || kind === "youtube") {
+      if (!apiKey) return fail("The API key is required.");
+      secret = { api_key: apiKey };
+    } else if (kind === "basic") {
+      if (!username || !password) return fail("Username and password are required.");
+      secret = { username, password };
+    } else if (kind === "twitch") {
+      if (!clientId || !clientSecret) {
+        return fail("Client ID and Client Secret are required.");
       }
-      return;
-    }
-    if (provider !== "youtube" && (!clientId || !clientSecret)) {
-      if (status) {
-        status.textContent = "Name, Client ID, and Client Secret are required.";
-        status.dataset.tone = "bad";
-      }
-      return;
+      secret = { client_id: clientId, client_secret: clientSecret };
+    } else {
+      return fail("Choose a connection kind.");
     }
     try {
       if (status) {
@@ -3878,12 +3936,11 @@
         status.dataset.tone = "";
       }
       await api("POST", "/api/v1/credentials", {
-        provider,
+        kind,
         name,
-        secret:
-          provider === "youtube"
-            ? { api_key: apiKey }
-            : { client_id: clientId, client_secret: clientSecret },
+        inject,
+        header_name: headerName || null,
+        secret,
       });
       closeModal("feed-credential-modal");
       await loadSources();
@@ -4820,9 +4877,13 @@
       openCredentialModal();
     });
     $("feed-credential-form")?.addEventListener("submit", saveCredential);
-    $("feed-credential-provider")?.addEventListener(
+    $("feed-credential-kind")?.addEventListener(
       "change",
-      updateCredentialProviderFields
+      updateCredentialKindFields
+    );
+    $("feed-credential-inject")?.addEventListener(
+      "change",
+      updateCredentialKindFields
     );
     $("feed-manage-add-folder")?.addEventListener("click", () => {
       openFolderModal();

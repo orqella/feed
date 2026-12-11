@@ -388,8 +388,10 @@ CREATE TABLE channels (
 
 CREATE TABLE provider_credentials (
   id          TEXT PRIMARY KEY,
-  provider    TEXT NOT NULL,
+  kind        TEXT NOT NULL,
   name        TEXT NOT NULL,
+  inject      TEXT NOT NULL DEFAULT 'bearer',
+  header_name TEXT,
   secret_json TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
@@ -890,11 +892,11 @@ Responses are JSON; errors use:
 | POST | `/api/v1/channels/preview` | Preview counts for unsaved filters |
 | GET | `/api/v1/rank/status` | Learned-event count, blend, and weight count |
 | POST | `/api/v1/rank/reset` | Clear learned weights and interactions |
-| GET | `/api/v1/credentials` | Provider connection metadata (never secrets) |
-| POST | `/api/v1/credentials` | Add a local provider connection |
-| PATCH | `/api/v1/credentials/:id` | Rename or replace connection credentials |
+| GET | `/api/v1/credentials` | Connection metadata (never secrets) |
+| POST | `/api/v1/credentials` | Add a local connection |
+| PATCH | `/api/v1/credentials/:id` | Rename, retarget, or replace a connection |
 | DELETE | `/api/v1/credentials/:id` | Delete an unused connection |
-| POST | `/api/v1/credentials/:id/test` | Refresh/test the provider token |
+| POST | `/api/v1/credentials/:id/test` | Validate a connection secret |
 | POST | `/api/v1/scheduler/auto` | Pause or resume scheduled source refresh |
 | POST | `/api/v1/maintenance/prune` | Run retention and size pruning now |
 | POST | `/api/v1/maintenance/backup` | Create a `VACUUM INTO` backup |
@@ -1362,31 +1364,46 @@ hard-coded palette. Respect `context.theme` for any canvas/chart surface.
   signature and must be updated whenever a binary changes.
 - The module index pins a commit and the tree digest; the daemon verifies it.
 
-### 12.2 Authenticated providers
+### 12.2 Connections and auth steps
 
-Anonymous sources remain the default. A new `provider_credentials` table stores
-optional provider app credentials selected by sources via `config.credential_id`.
-`provider_tokens` caches short-lived access tokens. Twitch uses the app
-client-credentials flow. YouTube optionally stores a Data API key and uses it
-automatically for all YouTube sources; no per-source credential field is
-needed.
+Anonymous sources remain the default. `provider_credentials` stores reusable
+local connections. An auth step names a connection id, or falls back to the
+source-level `config.credential_id`. `provider_tokens` caches short-lived
+tokens for connection kinds that need them.
 
-- The API never returns `secret_json`; connection views expose only provider,
-  name, source count, and whether a token is cached.
-- Deleting a Twitch connection is blocked while any source references it.
-  Deleting the YouTube connection is allowed; YouTube sources fall back to the
-  public 15-video feed.
+Connection kinds:
+
+| Kind | Secret | Injection |
+| --- | --- | --- |
+| `token` | Bearer token | Bearer by default, or a chosen header/query name |
+| `api_key` | API key | `X-API-Key` by default, or a chosen header/query name |
+| `basic` | Username + password | `Authorization: Basic ...` |
+| `twitch` | Client ID + Client Secret | Refreshed app token plus `Client-Id` |
+| `youtube` | Data API key | `key` query parameter |
+
+A pipeline auth step can override the connection's injection mode and name:
+
+```json
+{ "credential": "connection-id", "inject": "query", "name": "api_key" }
+```
+
+Empty `credential` uses the source-level connection. Empty `inject` or `name`
+uses the connection's saved defaults. The pipeline format has no provider enum;
+adding a new static connection kind does not require a new pipeline field.
+
+- The API never returns `secret_json`; views expose kind, name, injection,
+  source count, and whether a token is cached.
+- Deleting a connection is blocked while any source references it.
 - Secrets and cached tokens are plaintext in `feed.db`; use full-disk
   encryption and treat backups/exports as secrets.
-- Twitch source configs hold only `credential_id`, `channel`, and `content`
-  (`both`, `live`, or `vods`). The pipeline requests
-  `/helix/users`, `/helix/streams`, and `/helix/videos` (archives and
-  highlights) through the SSRF-safe client. `AuthManager` refreshes and caches
-  the app token.
-- YouTube source configs keep only `channel`. If a YouTube connection exists,
-  the pipeline uses the newest one to page the uploads playlist through the Data
-  API and backfills older pages. Without one it reads the public channel RSS
-  feed, which is limited to the latest 15 videos.
+- Twitch source configs hold a `credential_id`, `channel`, and `content`
+  (`both`, `live`, or `vods`). The pipeline requests `/helix/users`,
+  `/helix/streams`, and `/helix/videos` (archives and highlights) through the
+  SSRF-safe client. `AuthManager` refreshes and caches the app token.
+- YouTube source configs keep only `channel`. With a YouTube connection the
+  pipeline pages the uploads playlist through the Data API and backfills older
+  pages. Without one it reads the public channel RSS feed, limited to the
+  latest 15 videos.
 - Third-party video embedding is not used: the module shell CSP allows
   `frame-src 'self'`, so YouTube/Twitch iframes are blocked. Items open the
   provider page instead.

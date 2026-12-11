@@ -534,22 +534,29 @@ impl SampleStep {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Auth {
-    pub provider: String,
+    /// Credential id, or a template that resolves to one. Empty uses the
+    /// source-level `credential_id`.
     #[serde(default)]
     pub credential: Option<String>,
+    /// Optional override. Empty uses the connection's saved injection rule.
     #[serde(default)]
-    pub inject: AuthInject,
+    pub inject: Option<AuthInject>,
+    /// Optional header or query name override.
     #[serde(default)]
     pub name: Option<String>,
+    /// Legacy provider hint from the pre-generic pipeline format. New
+    /// pipelines leave this unset and reference a credential id instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 impl Auth {
     fn validate(&self) -> Result<(), PipelineError> {
-        require_text("auth.provider", &self.provider)?;
-        if self.inject == AuthInject::Header && self.name.as_deref().is_none_or(str::is_empty) {
-            return Err(PipelineError::Invalid(
-                "auth.name is required for header injection".to_string(),
-            ));
+        if let Some(credential) = self.credential.as_deref() {
+            require_text("auth.credential", credential)?;
+        }
+        if let Some(name) = self.name.as_deref() {
+            require_text("auth.name", name)?;
         }
         Ok(())
     }

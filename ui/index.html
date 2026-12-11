@@ -195,7 +195,7 @@
             <span class="feed-manage-disclosure-chevron" aria-hidden="true">›</span>
           </summary>
           <div class="feed-manage-disclosure-body">
-            <p class="small muted">Local app credentials for authenticated sources. Twitch uses an app Client ID and Client Secret; secrets stay in this device's SQLite database.</p>
+            <p class="small muted">Local connections for authenticated sources: bearer token, API key, Basic auth, Twitch app, or YouTube API key. Secrets stay in this device's SQLite database.</p>
             <div class="row feed-manage-disclosure-actions">
               <button class="button ghost" type="button" id="feed-manage-add-credential">Add connection</button>
             </div>
@@ -397,36 +397,57 @@
       <header class="row spread feed-modal-head">
         <div>
           <p class="eyebrow">Connection</p>
-          <h2 id="feed-credential-title">Add provider credentials</h2>
+          <h2 id="feed-credential-title">Add connection</h2>
         </div>
         <button class="icon-button" type="button" data-close="feed-credential-modal" aria-label="Close">×</button>
       </header>
       <form id="feed-credential-form" class="feed-form">
         <div class="feed-form-body">
           <label class="field">
-            <span>Provider</span>
-            <select id="feed-credential-provider">
-              <option value="twitch">Twitch</option>
-              <option value="youtube">YouTube</option>
-            </select>
+            <span>Kind</span>
+            <select id="feed-credential-kind"></select>
           </label>
           <label class="field">
             <span>Name *</span>
-            <input type="text" id="feed-credential-name" maxlength="80" required placeholder="My Twitch app">
+            <input type="text" id="feed-credential-name" maxlength="80" required placeholder="My API connection">
           </label>
-          <label class="field" id="feed-credential-client-id-field">
-            <span>Client ID *</span>
-            <input type="text" id="feed-credential-client-id" autocomplete="off" spellcheck="false" required>
-          </label>
-          <label class="field" id="feed-credential-client-secret-field">
-            <span>Client Secret *</span>
-            <input type="password" id="feed-credential-client-secret" autocomplete="new-password" required>
+          <label class="field" id="feed-credential-token-field" hidden>
+            <span>Token *</span>
+            <input type="password" id="feed-credential-token" autocomplete="new-password" spellcheck="false">
           </label>
           <label class="field" id="feed-credential-api-key-field" hidden>
-            <span>YouTube API key *</span>
+            <span>API key *</span>
             <input type="password" id="feed-credential-api-key" autocomplete="new-password" spellcheck="false">
           </label>
-          <p class="small muted" id="feed-credential-help">Create a Twitch application at <span class="mono">dev.twitch.tv/console/apps</span>. The app only needs a client-credentials token; no redirect URL is required for Feed.</p>
+          <label class="field" id="feed-credential-username-field" hidden>
+            <span>Username *</span>
+            <input type="text" id="feed-credential-username" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field" id="feed-credential-password-field" hidden>
+            <span>Password *</span>
+            <input type="password" id="feed-credential-password" autocomplete="new-password">
+          </label>
+          <label class="field" id="feed-credential-client-id-field" hidden>
+            <span>Client ID *</span>
+            <input type="text" id="feed-credential-client-id" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field" id="feed-credential-client-secret-field" hidden>
+            <span>Client Secret *</span>
+            <input type="password" id="feed-credential-client-secret" autocomplete="new-password">
+          </label>
+          <label class="field" id="feed-credential-inject-field" hidden>
+            <span>Inject as</span>
+            <select id="feed-credential-inject">
+              <option value="bearer">Bearer token</option>
+              <option value="header">Custom header</option>
+              <option value="query">Query parameter</option>
+            </select>
+          </label>
+          <label class="field" id="feed-credential-header-name-field" hidden>
+            <span>Header or parameter name</span>
+            <input type="text" id="feed-credential-header-name" maxlength="100" spellcheck="false">
+          </label>
+          <p class="small muted" id="feed-credential-help"></p>
           <p class="small feed-form-status" id="feed-credential-status" role="status"></p>
         </div>
         <div class="row spread feed-modal-actions">

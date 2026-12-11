@@ -171,7 +171,7 @@ the registry and ingest layer do not depend on pipeline internals.
 
 ### 4.5 Interfaces that must change
 
-- `Adapter::credential_provider` and `Adapter::supports_backfill` become
+- `Adapter::supports_backfill` becomes
   config-aware because both depend on the pipeline definition.
 - `FetchContext` gains the shared request limiter.
 - `HttpResponse` exposes an allowlisted `Link` value for pagination.
@@ -222,7 +222,7 @@ leaves them raw in a JSON body unless an explicit `encode` transform is used.
 Variable sources:
 
 - `config.params.*` — optional retained template parameters.
-- `config.credential_id` — provider credential id, never a secret value.
+- `config.credential_id` — saved connection id, never a secret value.
 - `cursor.*` — scheduled cursor state.
 - `backfill.*` — backfill cursor state.
 - `steps.<id>.*` — output of an earlier step.
@@ -251,7 +251,7 @@ Rules:
   "url": "https://graphql.anilist.co",
   "query": {},
   "body": { "query": "...", "variables": { "page": "{page}" } },
-  "auth": { "provider": "twitch", "inject": "bearer" },
+  "auth": { "credential": "connection-id" },
   "parse": "json",
   "max_bytes": 1048576
 }
@@ -485,23 +485,26 @@ Type rules:
 
 ## 8. Auth and credentials
 
-Pipeline auth references a provider, never a secret:
+Pipeline auth references a saved connection id, never a secret:
 
 ```json
 "auth": {
-  "provider": "twitch",
-  "credential": "{config.credential_id}",
-  "inject": "bearer"
+  "credential": "connection-id",
+  "inject": "query",
+  "name": "api_key"
 }
 ```
 
-Supported providers remain `twitch` and `youtube`.
-
-- `twitch`: bearer token from the app credential.
-- `youtube`: API key returned by the provider, injected as a query parameter.
-- A missing or deleted credential is a validation error, not a 401 loop.
-- Trace output redacts tokens, keys, authorization values, and credential ids.
+- Empty `credential` uses the source-level `config.credential_id`.
+- Empty `inject` or `name` uses the connection's saved defaults.
+- Connection kinds are `token`, `api_key`, `basic`, `twitch`, and `youtube`.
+- `twitch` refreshes and caches an app token and adds `Client-Id`.
+- `youtube` returns the stored API key.
+- A missing or deleted connection is a validation error, not a 401 loop.
+- Trace output contains step output only; it never includes request headers,
+  authorization values, connection secrets, or credential ids.
 - A pipeline cannot read the secret JSON directly.
+- Different auth steps may use different connections.
 
 Twitch and YouTube become pipelines with `resolve` steps:
 
@@ -513,11 +516,11 @@ Twitch and YouTube become pipelines with `resolve` steps:
 - `PipelineAdapter::validate` parses and validates the schema, resolves static
   config values, validates every URL with the same SSRF rules, and returns the
   primary host for the ingest limiter.
-- At most one auth provider is allowed per pipeline in v1. The provider must
-  match the source's top-level `credential_id` when one is present.
-- `Adapter::credential_provider` and `Adapter::supports_backfill` are currently
-  config-independent. Make both accept the source config; there is no recipe
-  layer left to declare them separately. Update `validate_source_credential`
+- Auth steps reference connection ids and may mix connections. Validation
+  checks that every literal connection exists; runtime injection uses the
+  connection's kind and saved injection.
+- `Adapter::supports_backfill` accepts the source config; there is no recipe
+  layer left to declare it separately. Update `validate_source_credential`
   and the ingest backfill gate accordingly.
 - `SourceView` should expose a computed `supports_backfill` so the UI can show
   "Older" only for pipeline sources that actually declare backfill.
@@ -628,7 +631,7 @@ Inputs and outputs:
 - Preserve source IDs, names, labels, folders, intervals, retention,
   enabled/hidden state, and creation timestamps.
 - Preserve `items` and `item_state` (read, saved, hidden, dwell, seen),
-  channels, channel sources, folders, provider credentials/tokens, interactions,
+  channels, channel sources, folders, connections/tokens, interactions,
   impressions, rank history, media cache, FTS data, and semantic data.
 - Add `sources.template` and `sources.content_mode`; set `sources.kind =
   'pipeline'`. `content_mode` is `media` for the old YouTube and Twitch
@@ -709,7 +712,7 @@ The migration tool:
 - [x] `pagination: none` and `next_url` backfill cursors.
 - [x] `PipelineAdapter` registered for the `pipeline` kind. Legacy adapters
   remain until the migration phases remove them.
-- [x] Config-dependent `credential_provider` / `supports_backfill` trait
+- [x] Config-dependent `supports_backfill` trait
   methods and computed `SourceView` capability.
 - [x] Template-driven source metadata (`template`, `content_mode`, and
   `pipeline_templates` family metadata).

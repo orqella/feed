@@ -34,7 +34,6 @@ impl Adapter for PipelineAdapter {
     fn validate(&self, config: &Value) -> Result<ValidatedConfig, AdapterError> {
         let pipeline = parse_source_config(config)?;
         let host = primary_host(&pipeline)?;
-        let _ = auth_provider(&pipeline)?;
         validate_static_urls(&pipeline)?;
         Ok(ValidatedConfig {
             config: config.clone(),
@@ -55,12 +54,6 @@ impl Adapter for PipelineAdapter {
 
     fn min_interval_seconds(&self) -> u64 {
         600
-    }
-
-    fn credential_provider_for(&self, config: &Value) -> Option<&'static str> {
-        parse_source_config(config)
-            .ok()
-            .and_then(|pipeline| auth_provider(&pipeline).ok().flatten())
     }
 
     fn supports_backfill_for(&self, config: &Value) -> bool {
@@ -106,42 +99,30 @@ pub fn source_content_mode(config: &Value, pipeline: &Pipeline) -> ContentMode {
     }
 }
 
-pub fn auth_provider(pipeline: &Pipeline) -> Result<Option<&'static str>, AdapterError> {
+/// Credential references found on auth steps, including fallback branches.
+/// `None` means the step uses the source-level `credential_id`.
+pub fn auth_credentials(pipeline: &Pipeline) -> Vec<Option<String>> {
+    fn collect(step: &Step, out: &mut Vec<Option<String>>) {
+        if let Some(auth) = step_auth(step) {
+            out.push(auth.credential.clone());
+        }
+        if let Step::Fallback(fallback) = step {
+            for branch in &fallback.branches {
+                for branch_step in &branch.steps {
+                    collect(branch_step, out);
+                }
+            }
+        }
+    }
+    let mut credentials = Vec::new();
     for step in &pipeline.steps {
-        let Some(auth) = step_auth(step) else {
-            continue;
-        };
-        return match auth.provider.as_str() {
-            "twitch" => Ok(Some("twitch")),
-            "youtube" => Ok(Some("youtube")),
-            other => Err(AdapterError::InvalidConfig(format!(
-                "unsupported pipeline auth provider `{other}`"
-            ))),
-        };
+        collect(step, &mut credentials);
     }
-    if pipeline.steps.iter().any(nested_twitch_auth) {
-        return Ok(Some("twitch"));
-    }
-    Ok(None)
+    credentials
 }
 
-fn nested_twitch_auth(step: &Step) -> bool {
-    match step {
-        Step::Http(step) => step
-            .auth
-            .as_ref()
-            .is_some_and(|auth| auth.provider == "twitch"),
-        Step::Resolve(step) => step
-            .auth
-            .as_ref()
-            .is_some_and(|auth| auth.provider == "twitch"),
-        Step::Fallback(step) => step
-            .branches
-            .iter()
-            .flat_map(|branch| branch.steps.iter())
-            .any(nested_twitch_auth),
-        _ => false,
-    }
+pub fn auth_requires_credential(pipeline: &Pipeline) -> bool {
+    !auth_credentials(pipeline).is_empty()
 }
 
 fn step_auth(step: &Step) -> Option<&crate::pipeline::schema::Auth> {
@@ -246,26 +227,22 @@ mod tests {
     }
 
     #[test]
-    fn finds_auth_provider_from_an_http_step() {
+    fn finds_auth_credentials_from_http_steps() {
         let mut pipeline = minimal_pipeline();
         pipeline["steps"][0]["auth"] = json!({
-            "provider": "twitch",
+            "credential": "connection-id",
             "inject": "bearer"
         });
         let parsed = parse_source_config(&config(pipeline)).expect("pipeline");
-        assert_eq!(auth_provider(&parsed).expect("provider"), Some("twitch"));
+        assert_eq!(
+            auth_credentials(&parsed),
+            vec![Some("connection-id".to_string())]
+        );
+        assert!(auth_requires_credential(&parsed));
     }
 
     #[test]
-    fn rejects_unknown_auth_providers_and_missing_hosts() {
-        let mut unknown = minimal_pipeline();
-        unknown["steps"][0]["auth"] = json!({
-            "provider": "example",
-            "inject": "bearer"
-        });
-        let parsed = parse_source_config(&config(unknown)).expect("schema");
-        assert!(auth_provider(&parsed).is_err());
-
+    fn rejects_pipelines_without_a_host() {
         let no_url = json!({
             "version": 1,
             "steps": [

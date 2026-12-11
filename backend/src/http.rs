@@ -257,6 +257,7 @@ struct MetaResponse {
     api_version: &'static str,
     node_scope: &'static str,
     pipeline_examples: Vec<crate::pipeline::editor::ExampleMeta>,
+    credential_kinds: Vec<crate::pipeline::editor::OptionItem>,
     builtin_channels: Vec<&'static str>,
     features: Features,
 }
@@ -268,6 +269,7 @@ async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
         api_version: API_VERSION,
         node_scope: "hub",
         pipeline_examples: crate::pipeline::editor::schema().examples,
+        credential_kinds: crate::pipeline::editor::credential_kinds(),
         builtin_channels: vec!["for-you", "today", "saved"],
         features: Features {
             ingestion: true,
@@ -451,48 +453,46 @@ async fn delete_folder(
     }
 }
 
-async fn validate_source_credential(
-    state: &AppState,
-    adapter: &dyn Adapter,
-    config: &Value,
-) -> Result<(), ApiError> {
-    let credential_id = config
+async fn validate_source_credential(state: &AppState, config: &Value) -> Result<(), ApiError> {
+    let pipeline =
+        crate::adapters::pipeline::parse_source_config(config).map_err(api_error_from_adapter)?;
+    let credentials = crate::adapters::pipeline::auth_credentials(&pipeline);
+    if credentials.is_empty() {
+        return Ok(());
+    }
+    let source_credential = config
         .get("credential_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match adapter.credential_provider_for(config) {
-        Some(provider) => {
-            let credential_id = credential_id.ok_or_else(|| {
+    if credentials.iter().any(Option::is_none) && source_credential.is_none() {
+        return Err(ApiError::bad_request(
+            "credential_required",
+            "Choose a connection for this source, or name one on every auth step.",
+        ));
+    }
+    let mut checked = std::collections::HashSet::new();
+    for credential in credentials {
+        let Some(id) = credential
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or(source_credential)
+        else {
+            continue;
+        };
+        if id.contains('{') || !checked.insert(id.to_string()) {
+            continue;
+        }
+        crate::auth::get_credential(&state.pool, id)
+            .await
+            .map_err(|error| ApiError::internal("credentials_unavailable", error))?
+            .ok_or_else(|| {
                 ApiError::bad_request(
-                    "credential_required",
-                    "Choose a provider connection for this source.",
+                    "unknown_credential",
+                    format!("Connection `{id}` does not exist."),
                 )
             })?;
-            let credential = crate::auth::get_credential(&state.pool, credential_id)
-                .await
-                .map_err(|error| ApiError::internal("credentials_unavailable", error))?
-                .ok_or_else(|| {
-                    ApiError::bad_request(
-                        "unknown_credential",
-                        "That provider connection does not exist.",
-                    )
-                })?;
-            if credential.provider != provider {
-                return Err(ApiError::bad_request(
-                    "credential_provider_mismatch",
-                    "The selected connection belongs to a different provider.",
-                ));
-            }
-        }
-        None => {
-            if credential_id.is_some() {
-                return Err(ApiError::bad_request(
-                    "credential_not_supported",
-                    "This source kind does not use a provider connection.",
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -733,7 +733,7 @@ async fn insert_source(
         .get("pipeline")
         .ok_or_else(|| ApiError::internal("unknown_kind", "Pipeline adapter missing."))?;
     let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
-    validate_source_credential(state, adapter.as_ref(), &validated.config).await?;
+    validate_source_credential(state, &validated.config).await?;
     let template_meta = template_id
         .as_deref()
         .and_then(crate::pipeline::templates::template);
@@ -872,7 +872,7 @@ async fn update_source(
         None => existing.config(),
     };
     let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
-    validate_source_credential(&state, adapter.as_ref(), &validated.config).await?;
+    validate_source_credential(&state, &validated.config).await?;
     let reset_fetch_state = provided_config && validated.config != existing.config();
     let name = body
         .name
@@ -1121,7 +1121,7 @@ fn pipeline_validation(config: &Value) -> Result<Value, ApiError> {
         "template": crate::adapters::pipeline::source_template(config),
         "content_mode": content_mode,
         "supports_backfill": adapter.supports_backfill_for(config),
-        "credential_provider": adapter.credential_provider_for(config),
+        "credential_required": crate::adapters::pipeline::auth_requires_credential(&pipeline),
     }))
 }
 
@@ -3300,6 +3300,7 @@ async fn mcp_catalog(
             "Call module_feed_catalog before creating or editing a source.",
             "Start from the closest pipeline_examples[].pipeline, then change the URL, query, extract, and mapping paths for the target site.",
             "Send kind \"pipeline\" with config {pipeline, template, params} to module_feed_create_source. A built-in template id plus params is also accepted.",
+            "If the source needs auth, reuse an existing connection id from module_feed_state. If none fits, ask the user to add one in Sources → Connections; never put a secret in the config.",
             "Call module_feed_state to confirm the created source, then use module_feed_add_sources_to_channel or module_feed_create_channel."
         ],
         "pipeline_contract": {
@@ -3307,7 +3308,12 @@ async fn mcp_catalog(
                 "pipeline": "Required JSON document with version=1 and a steps array.",
                 "template": "Optional example id used only as a label.",
                 "params": "Optional template parameters retained for display and migration.",
-                "credential_id": "Optional saved provider credential id; never put a secret in the config."
+                "credential_id": "Optional saved connection id used by auth steps that do not name their own connection. Never put a secret in the config."
+            },
+            "credentials": {
+                "kinds": "token, api_key, basic, twitch, youtube",
+                "shape": "Auth steps use {credential: <connection-id>, inject?: bearer|header|query, name?: <header-or-query-name>}. Empty credential uses config.credential_id. Empty inject or name uses the connection defaults.",
+                "secrets": "Connections are created in the Feed UI or API. A pipeline config never contains a token, API key, password, or cookie."
             },
             "steps": {
                 "http": "Fetch a URL, optionally POST JSON and inject auth.",
@@ -3327,7 +3333,7 @@ async fn mcp_catalog(
                 "Step references in from fields use <step-id>, <step-id>.<path>, or config.params.KEY.",
                 "There is no scripting or expression language; use the fixed conditions and transforms.",
                 "Only public http/https URLs are allowed; private, loopback, and link-local hosts are rejected.",
-                "Auth providers are twitch and youtube and require an existing credential id."
+                "Auth steps reference a saved connection id or the source-level credential_id; secrets never appear in the pipeline."
             ],
             "create_example": {
                 "kind": "pipeline",
@@ -3835,8 +3841,13 @@ async fn backup(State(state): State<AppState>) -> Result<Json<BackupResponse>, A
 
 #[derive(Debug, Deserialize)]
 struct CreateCredentialRequest {
-    provider: String,
+    #[serde(default, alias = "provider")]
+    kind: String,
     name: String,
+    #[serde(default)]
+    inject: Option<String>,
+    #[serde(default)]
+    header_name: Option<String>,
     secret: Value,
 }
 
@@ -3844,6 +3855,10 @@ struct CreateCredentialRequest {
 struct PatchCredentialRequest {
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    inject: Option<String>,
+    #[serde(default)]
+    header_name: Option<String>,
     #[serde(default)]
     secret: Option<Value>,
 }
@@ -3870,17 +3885,36 @@ async fn create_credential(
     State(state): State<AppState>,
     Json(body): Json<CreateCredentialRequest>,
 ) -> Result<Response, ApiError> {
-    crate::auth::validate_provider(&body.provider)
-        .map_err(|message| ApiError::bad_request("invalid_provider", message))?;
-    let secret = crate::auth::validate_secret(&body.provider, &body.secret)
+    crate::auth::validate_kind(&body.kind)
+        .map_err(|message| ApiError::bad_request("invalid_kind", message))?;
+    let (inject, header_name) = crate::auth::normalize_injection(
+        &body.kind,
+        body.inject.as_deref(),
+        body.header_name.as_deref(),
+    )
+    .map_err(|message| ApiError::bad_request("invalid_credential", message))?;
+    let secret = crate::auth::validate_secret(&body.kind, &body.secret)
         .map_err(|message| ApiError::bad_request("invalid_credential", message))?;
     let name = credential_name(&body.name)?;
-    let row = crate::auth::create_credential(&state.pool, &body.provider, &name, secret)
-        .await
-        .map_err(|error| ApiError::internal("credential_create_failed", error))?;
+    let row = crate::auth::create_credential(
+        &state.pool,
+        &body.kind,
+        &name,
+        &inject,
+        header_name.as_deref(),
+        secret,
+    )
+    .await
+    .map_err(|error| ApiError::internal("credential_create_failed", error))?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": row.id, "provider": row.provider, "name": row.name })),
+        Json(json!({
+            "id": row.id,
+            "kind": row.kind,
+            "name": row.name,
+            "inject": row.inject,
+            "header_name": row.header_name,
+        })),
     )
         .into_response())
 }
@@ -3900,22 +3934,41 @@ async fn update_credential(
         Some(name) => credential_name(name)?,
         None => existing.name,
     };
+    let inject = body.inject.as_deref().unwrap_or(&existing.inject);
+    let header_name = body
+        .header_name
+        .as_deref()
+        .or(existing.header_name.as_deref());
+    let (inject, header_name) =
+        crate::auth::normalize_injection(&existing.kind, Some(inject), header_name)
+            .map_err(|message| ApiError::bad_request("invalid_credential", message))?;
     let secret = match body.secret {
         Some(secret) => Some(
-            crate::auth::validate_secret(&existing.provider, &secret)
+            crate::auth::validate_secret(&existing.kind, &secret)
                 .map_err(|message| ApiError::bad_request("invalid_credential", message))?,
         ),
         None => None,
     };
-    let row = crate::auth::update_credential(&state.pool, &id, &name, secret)
-        .await
-        .map_err(|error| ApiError::internal("credential_update_failed", error))?
-        .ok_or_else(|| {
-            ApiError::not_found("credential_not_found", "That connection does not exist.")
-        })?;
-    Ok(Json(
-        json!({ "id": row.id, "provider": row.provider, "name": row.name }),
-    ))
+    let row = crate::auth::update_credential(
+        &state.pool,
+        &id,
+        &name,
+        &inject,
+        header_name.as_deref(),
+        secret,
+    )
+    .await
+    .map_err(|error| ApiError::internal("credential_update_failed", error))?
+    .ok_or_else(|| {
+        ApiError::not_found("credential_not_found", "That connection does not exist.")
+    })?;
+    Ok(Json(json!({
+        "id": row.id,
+        "kind": row.kind,
+        "name": row.name,
+        "inject": row.inject,
+        "header_name": row.header_name,
+    })))
 }
 
 async fn delete_credential(
@@ -4807,6 +4860,168 @@ mod tests {
                 .unwrap()
                 .contains("at least one step")
         );
+    }
+
+    #[tokio::test]
+    async fn generic_connections_validate_pipeline_auth_steps() {
+        let app = router(test_state().await);
+        let (name, value) = token_header();
+        let payload = serde_json::json!({
+            "kind": "token",
+            "name": "API token",
+            "inject": "header",
+            "header_name": "X-Auth",
+            "secret": { "token": "secret-token" }
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/credentials")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let credential: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(credential["kind"], "token");
+        assert_eq!(credential["inject"], "header");
+        assert_eq!(credential["header_name"], "X-Auth");
+        let credential_id = credential["id"].as_str().unwrap().to_string();
+
+        let pipeline = |credential: Option<&str>| {
+            let mut auth = serde_json::json!({});
+            if let Some(id) = credential {
+                auth["credential"] = serde_json::json!(id);
+            }
+            serde_json::json!({
+                "version": 1,
+                "steps": [
+                    {
+                        "type": "http",
+                        "id": "page",
+                        "url": "https://example.com/api",
+                        "auth": auth
+                    },
+                    {
+                        "type": "map",
+                        "id": "items",
+                        "from": "page",
+                        "mapping": { "id": "id", "title": "title", "url": "url" }
+                    }
+                ]
+            })
+        };
+        let create = |pipeline: serde_json::Value| {
+            serde_json::json!({
+                "kind": "pipeline",
+                "name": "Authenticated pipeline",
+                "config": { "pipeline": pipeline, "template": null, "params": {} },
+                "interval_seconds": 600
+            })
+        };
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(create(pipeline(None)).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(create(pipeline(Some("missing"))).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sources")
+                    .header(name, value)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        create(pipeline(Some(&credential_id))).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let source: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let source_id = source["id"].as_str().unwrap().to_string();
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/credentials/{credential_id}/test"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/credentials/{credential_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let (name, value) = token_header();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/sources/{source_id}"))
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]

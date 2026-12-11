@@ -24,7 +24,7 @@
         },
         "credential_id": {
           "type": "string",
-          "description": "Optional saved provider credential id. Never put a token, cookie, or password in the config."
+          "description": "Optional saved connection id used by auth steps that do not name their own connection. Never put a token, cookie, or password in the config."
         }
       },
       "additionalProperties": true

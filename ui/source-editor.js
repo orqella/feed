@@ -72,6 +72,7 @@
       this.pipeline = null;
       this.template = null;
       this.params = {};
+      this.credentialId = "";
       this.meta = this.emptyMeta();
       this.selection = { kind: "basics" };
       this.errors = [];
@@ -202,6 +203,7 @@
         pipeline: this.pipeline,
         template: this.template,
         params: this.params,
+        credentialId: this.credentialId,
         meta: this.meta,
       };
     }
@@ -228,8 +230,9 @@
         );
       }
       this.pipeline = this.normalizePipeline(pipeline || this.defaultPipeline());
-      this.template = duplicate ? source?.template || null : source?.template || null;
+      this.template = source?.template || null;
       this.params = core.deepClone(source?.config?.params || {});
+      this.credentialId = source?.config?.credential_id || "";
       const example = this.example(this.template);
       const intervalSeconds =
         source?.interval_seconds ||
@@ -385,6 +388,7 @@
       this.pipeline = this.normalizePipeline(draft.pipeline);
       this.template = draft.template || null;
       this.params = core.deepClone(draft.params || {});
+      this.credentialId = draft.credentialId || "";
       this.meta = { ...this.emptyMeta(), ...(draft.meta || {}) };
       this.backfillLinked =
         this.pipeline.pagination.type !== "none" &&
@@ -414,6 +418,7 @@
         pipeline: this.pipeline,
         template: this.template || null,
         params: this.params || {},
+        credential_id: this.credentialId || null,
         content_mode: mode,
       };
     }
@@ -657,6 +662,28 @@
       folder.append(select);
       grid.append(folder);
 
+      const connection = node("label", "field");
+      connection.append(node("span", "", "Connection"));
+      const connectionSelect = document.createElement("select");
+      connectionSelect.append(option("", "None"));
+      for (const credential of this.credentialOptions()) {
+        connectionSelect.append(option(credential.id, this.credentialLabel(credential)));
+      }
+      connectionSelect.value = this.credentialId || "";
+      connectionSelect.addEventListener("change", () => {
+        this.credentialId = connectionSelect.value;
+        this.markDirty({ outline: false });
+      });
+      connection.append(connectionSelect);
+      connection.append(
+        node(
+          "small",
+          "muted",
+          "Used by auth steps that do not name their own connection. Secrets stay in the local database."
+        )
+      );
+      grid.append(connection);
+
       const checks = node("div", "feed-editor-checks");
       checks.append(
         this.basicCheck("Refresh automatically", this.meta.enabled, (checked) => {
@@ -697,6 +724,47 @@
       const row = node("div", "feed-editor-summary-row");
       row.append(node("span", "muted", label), node("strong", "", value));
       return row;
+    }
+
+    credentialOptions() {
+      const context = this.options.getContext?.() || {};
+      return Array.isArray(context.credentials) ? context.credentials : [];
+    }
+
+    credentialLabel(credential) {
+      const kind =
+        (this.schema?.credential_kinds || []).find((entry) => entry.value === credential.kind)?.label ||
+        credential.kind ||
+        "Connection";
+      return `${credential.name} · ${kind}`;
+    }
+
+    credentialControl(value, onChange) {
+      const element = document.createElement("select");
+      element.append(option("", "Use source connection"));
+      const credentials = this.credentialOptions();
+      for (const credential of credentials) {
+        element.append(option(credential.id, this.credentialLabel(credential)));
+      }
+      element.value = value || "";
+      if (![...element.options].some((entry) => entry.value === element.value)) {
+        element.prepend(option(element.value, element.value));
+      }
+      element.addEventListener("change", () => {
+        onChange(element.value || undefined);
+      });
+      const wrap = node("div", "feed-editor-credential");
+      wrap.append(element);
+      if (!credentials.length) {
+        wrap.append(
+          node(
+            "p",
+            "small muted",
+            "No connections saved yet. Add one in Sources and data → Connections."
+          )
+        );
+      }
+      return wrap;
     }
 
     basicField(labelText, type, value, onChange, { placeholder = "", min, max } = {}) {
@@ -1013,6 +1081,11 @@
           break;
         case "date":
           body.append(this.textControl(field, value, "date", (next) => control(value, next)));
+          break;
+        case "credential":
+          body.append(
+            this.credentialControl(value, (next) => control(value, next))
+          );
           break;
         case "step_reference":
           body.append(
@@ -1840,7 +1913,7 @@
       if (!value || typeof value !== "object") {
         const add = button("Add authentication");
         add.addEventListener("click", () => {
-          onChange({ provider: "twitch", inject: "bearer" });
+          onChange({ credential: null, inject: null, name: null });
           this.renderInspector();
         });
         wrap.append(node("p", "small muted", "No authentication for this step."), add);
@@ -1849,44 +1922,53 @@
       const auth = { ...value };
       const grid = node("div", "feed-editor-grid");
       grid.append(
-        this.localSelect(
-          "Provider",
-          auth.provider || "twitch",
-          this.schema.auth.providers.map((entry) => [entry.value, entry.label]),
+        this.renderField(
+          {
+            key: "credential",
+            label: "Connection",
+            kind: "credential",
+            options: [],
+            help: "Empty uses the source-level connection.",
+          },
+          auth.credential,
           (next) => {
-            auth.provider = next;
+            if (next) auth.credential = next;
+            else delete auth.credential;
             onChange({ ...auth });
-          }
+          },
+          {}
         )
       );
       grid.append(
-        this.localText("Credential id", auth.credential || "", (next) => {
-          if (next) auth.credential = next;
-          else delete auth.credential;
-          onChange({ ...auth });
-        }, "Optional saved credential id")
-      );
-      grid.append(
         this.localSelect(
-          "Inject as",
-          auth.inject || "bearer",
-          this.schema.auth.injects.map((entry) => [entry.value, entry.label]),
+          "Injection override",
+          auth.inject || "",
+          [
+            ["", "Use connection default"],
+            ["bearer", "Bearer token"],
+            ["header", "Custom header"],
+            ["query", "Query parameter"],
+          ],
           (next) => {
-            auth.inject = next;
+            if (next) auth.inject = next;
+            else delete auth.inject;
             onChange({ ...auth });
             this.renderInspector();
           }
         )
       );
-      if (auth.inject === "header" || auth.inject === "query") {
-        grid.append(
-          this.localText("Name", auth.name || "", (next) => {
+      grid.append(
+        this.localText(
+          "Header or parameter name",
+          auth.name || "",
+          (next) => {
             if (next) auth.name = next;
             else delete auth.name;
             onChange({ ...auth });
-          }, auth.inject === "header" ? "X-API-Key" : "api_key")
-        );
-      }
+          },
+          "Optional override"
+        )
+      );
       wrap.append(grid);
       const remove = button("Remove authentication", "button ghost small is-danger");
       remove.addEventListener("click", () => {

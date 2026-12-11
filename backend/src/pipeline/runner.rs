@@ -1263,58 +1263,63 @@ impl Runner<'_> {
                 .unwrap_or_default()
                 .to_string(),
         };
-        if credential.trim().is_empty() {
+        if credential.trim().is_empty()
+            && let Some(provider) = auth.provider.as_deref()
+        {
             credential = self
                 .ctx
                 .auth
-                .first_credential_id(&auth.provider)
+                .first_credential_id(provider)
                 .await
                 .map_err(|error| AdapterError::Auth(error.to_string()))?
-                .ok_or_else(|| {
-                    AdapterError::Auth(format!(
-                        "no credential is configured for `{}`",
-                        auth.provider
-                    ))
-                })?;
+                .unwrap_or_default();
         }
-        let token = self
+        if credential.trim().is_empty() {
+            return Err(AdapterError::Auth(
+                "authentication requires a saved connection".to_string(),
+            ));
+        }
+        let material = self
             .ctx
             .auth
-            .token(&auth.provider, credential.trim())
+            .credential_auth(credential.trim())
             .await
             .map_err(|error| AdapterError::Auth(error.to_string()))?;
-        match auth.inject {
+        let inject = auth.inject.unwrap_or(match material.inject.as_str() {
+            "header" => AuthInject::Header,
+            "query" => AuthInject::Query,
+            _ => AuthInject::Bearer,
+        });
+        let name = auth.name.clone().or(material.name.clone());
+        let mut headers = material.extra_headers;
+        match inject {
             AuthInject::Bearer => {
-                let mut headers = vec![(
+                headers.push((
                     "Authorization".to_string(),
-                    format!("Bearer {}", token.access_token),
-                )];
-                if auth.provider == crate::auth::TWITCH_PROVIDER {
-                    headers.push(("Client-Id".to_string(), token.client_id.clone()));
-                }
+                    format!("Bearer {}", material.value),
+                ));
                 Ok(AuthInjection {
                     headers,
                     query: None,
                 })
             }
             AuthInject::Header => {
-                let name = auth.name.clone().ok_or_else(|| {
+                let name = name.ok_or_else(|| {
                     AdapterError::InvalidConfig(
                         "auth.name is required for header injection".to_string(),
                     )
                 })?;
+                headers.push((name, material.value));
                 Ok(AuthInjection {
-                    headers: vec![(name, token.access_token)],
+                    headers,
                     query: None,
                 })
             }
             AuthInject::Query => Ok(AuthInjection {
-                headers: Vec::new(),
+                headers,
                 query: Some((
-                    auth.name
-                        .clone()
-                        .unwrap_or_else(|| "access_token".to_string()),
-                    token.access_token,
+                    name.unwrap_or_else(|| "access_token".to_string()),
+                    material.value,
                 )),
             }),
         }

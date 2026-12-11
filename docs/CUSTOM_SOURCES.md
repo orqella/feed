@@ -15,7 +15,7 @@ Raw JSON is available only for import, export, and read-only inspection.
 
 - **Anonymous first.** Prefer a public read path that needs no account. A
   source that requires a login is in scope only when the app supports a local
-  provider connection.
+  connection.
 - **Official or documented APIs first.** RSS, Atom, and JSON Feed are the
   fallback. Do not scrape HTML, bypass a paywall, or use mirrors that exist to
   evade access controls.
@@ -25,7 +25,7 @@ Raw JSON is available only for import, export, and read-only inspection.
 - **Stay polite.** Respect the site's terms, documented rate limits, and
   `Retry-After`. Start with a conservative interval.
 - **Keep secrets out of source configs.** Credentials are referenced by id.
-  The secret value stays in the provider credential store; pipeline configs
+  The secret value stays in the local connection store; pipeline configs
   never contain tokens, cookies, or passwords.
 - **No custom code in configs.** A pipeline is a fixed sequence of safe steps:
   `http`, `feed`, `expand`, `resolve`, `transform`, `filter`, `map`,
@@ -85,7 +85,7 @@ documentation or a live request:
    if the homepage does not advertise one.
 2. **Does it require authentication?** If anonymous access returns `401`,
    `403`, or an empty body, do not work around it. Check whether the app has a
-   supported local connection for that provider, or choose a different public
+   supported local connection for that service, or choose a different public
    source.
 3. **What is the list shape?** Identify the array of items, the stable item ID,
    the title, the canonical item URL, the publication time, the author, and any
@@ -213,16 +213,44 @@ Paths are either:
 
 ## Authenticated endpoints
 
-Built-in templates are anonymous-first. Some source families support a
-local app connection for authenticated reads; configure those under
-**Sources → Connections**, not in the JSON mapping. The credential is kept in
-the local database and is never written into `module.toml` or the page bundle.
+Built-in templates are anonymous-first. Authenticated reads use a local
+**connection** created under **Sources → Connections**, not a secret in the
+pipeline. Connection kinds are:
 
-For generic JSON sources, an API key or user ID may be included in the URL when
-the service requires one. That value is stored in the source config in
-`feed.db` and will appear in database backups and JSON exports; there is no
-encrypted secret store for source configs. Use a dedicated key and rotate it if
-the database or an export is shared.
+| Kind | What it stores | Default injection |
+| --- | --- | --- |
+| `token` | Bearer token | `Authorization: Bearer ...` |
+| `api_key` | API key | `X-API-Key` header |
+| `basic` | Username + password | `Authorization: Basic ...` |
+| `twitch` | Twitch app Client ID/Secret | refreshed app token + `Client-Id` |
+| `youtube` | YouTube Data API key | `key` query parameter |
+
+Reference a connection from an auth step:
+
+```json
+{
+  "type": "http",
+  "id": "page",
+  "url": "https://example.com/api",
+  "auth": { "credential": "connection-id" }
+}
+```
+
+An auth step may override the injection:
+
+```json
+"auth": { "credential": "connection-id", "inject": "query", "name": "api_key" }
+```
+
+Leave `credential` empty to use the source-level `credential_id`. Leave
+`inject` or `name` empty to use the connection's saved defaults. The pipeline
+format has no provider enum, so one connection can be reused by any source.
+
+Connections are stored in the local database and are never written into
+`module.toml`, source configs, or the page bundle. For sources where the service
+requires a key in the URL itself, prefer a connection plus a query injection.
+If you must embed a value in a URL, it will appear in database backups and JSON
+exports; use a dedicated key and rotate it if either is shared.
 
 ## Rate limits, attribution, and terms
 
@@ -245,7 +273,7 @@ returns the fixed pipeline steps; it is not a new runtime engine.
 
 Use the existing step vocabulary:
 
-- `http` for GET/POST JSON or text endpoints, with provider auth injection;
+- `http` for GET/POST JSON or text endpoints, with connection auth injection;
 - `feed` for RSS, Atom, or JSON Feed;
 - `expand` for bounded item hydration;
 - `resolve` for one-time IDs and channel lookups;
@@ -286,8 +314,7 @@ The catalog is the source of truth. It includes the rules an agent needs:
 steps run in order, references must point to earlier step ids,
 `{path}` is a template token, the final step must be `map`, `feed`,
 `fallback`, or `sample`, nested `expand` is not supported, and configs must
-never contain secrets. Auth is limited to configured Twitch and YouTube
-credentials.
+never contain secrets. Auth uses saved connection ids; credentials never go in the pipeline.
 
 A minimal source call looks like:
 

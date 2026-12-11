@@ -116,17 +116,6 @@ pub trait Adapter: Send + Sync {
     fn default_interval_seconds(&self) -> u64;
     fn min_interval_seconds(&self) -> u64;
 
-    /// Provider credential kind required by this adapter, if any.
-    fn credential_provider(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Config-aware provider lookup. Legacy adapters fall back to the static
-    /// method; pipeline sources derive the provider from their auth step.
-    fn credential_provider_for(&self, _config: &Value) -> Option<&'static str> {
-        self.credential_provider()
-    }
-
     /// Whether `POST /sources/{id}/backfill` can request older upstream pages.
     fn supports_backfill(&self) -> bool {
         false
