@@ -108,9 +108,6 @@ folder, moved between folders, duplicated into a new prefilled source, or
 refreshed individually from its context menu. The same menu can pause or resume
 scheduled refresh for that source only. Requests to the same site are spaced automatically across
 sources, so adding many channels from one service does not create a burst.
-Hidden sources, hidden custom channels, and hidden-source content can be
-revealed temporarily with **Show hidden sources, folders, channels, and their items**;
-individually hidden items stay hidden.
 
 For the generic source-setup workflow, research checklist, JSON mapping
 format, auth rules, and rate-limit guidance, see
