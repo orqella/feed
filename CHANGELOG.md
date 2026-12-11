@@ -2,7 +2,7 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
-## Unreleased
+## 0.31.0 — 2026-12-11
 
 - Replace the hardcoded Twitch/YouTube credential providers with reusable
   connections: bearer token, API key, Basic auth, Twitch app token, or YouTube
