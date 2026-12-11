@@ -365,3 +365,75 @@ mod tests {
         assert_eq!(item.score, Some(12.0));
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pipeline_mapping_matches_lemmy_post() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "post": {
+                "id": 1,
+                "name": "A post",
+                "url": "https://example.com/story",
+                "body": "**hello**",
+                "published": "2026-12-07T12:00:00Z",
+                "nsfw": false,
+                "deleted": false,
+                "removed": false,
+                "thumbnail_url": "https://example.com/a.jpg",
+                "alt_text": "alt"
+            },
+            "creator": {
+                "name": "alice",
+                "actor_id": "https://lemmy.world/u/alice"
+            },
+            "community": { "name": "technology" },
+            "counts": { "score": 12, "comments": 4 }
+        });
+        let old = map_post(
+            serde_json::from_value(value.clone()).expect("post"),
+            "https://lemmy.world",
+        )
+        .expect("old maps");
+        let template = crate::pipeline::templates::template("lemmy").expect("template");
+        let pipeline = (template.build)(&json!({
+            "instance": "https://lemmy.world",
+            "sort": "Hot"
+        }))
+        .expect("pipeline");
+        let Step::Filter(filter) = &pipeline.steps[1] else {
+            panic!("lemmy filter");
+        };
+        let Step::Map(map) = &pipeline.steps[2] else {
+            panic!("lemmy map");
+        };
+        let filtered = crate::pipeline::filter::filter(&[value], &filter.conditions, filter.mode);
+        let new = crate::pipeline::mapping::map_item(
+            filtered.first().expect("filtered"),
+            &map.mapping,
+            "https://lemmy.world",
+        )
+        .expect("new maps");
+        assert!(old.external_id.ends_with("@https://lemmy.world"));
+        assert_eq!(new.external_id, "1@lemmy.world");
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.author_url, old.author_url);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.content_text, old.content_text);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+        for tag in &old.tags {
+            assert!(new.tags.contains(tag));
+        }
+    }
+}

@@ -471,3 +471,60 @@ mod tests {
         assert!(mapped.tags.contains(&"youtube".to_string()));
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_mapping_matches_youtube_video() {
+        use crate::pipeline::schema::Step;
+
+        let value = serde_json::json!({
+            "snippet": {
+                "title": "A video",
+                "description": "Description",
+                "publishedAt": "2026-12-10T12:00:00Z",
+                "channelTitle": "Channel",
+                "videoOwnerChannelTitle": "Channel",
+                "thumbnails": {
+                    "high": { "url": "https://i.ytimg.com/vi/abc/hqdefault.jpg" }
+                },
+                "resourceId": { "videoId": "abc123" }
+            },
+            "contentDetails": {
+                "videoPublishedAt": "2026-12-10T12:00:00Z"
+            }
+        });
+        let old = map_api_item(
+            serde_json::from_value(value.clone()).expect("item"),
+            "UCsBjURrPoezykLs9EqgamOA",
+        )
+        .expect("old maps");
+        let template = crate::pipeline::templates::template("youtube").expect("template");
+        let pipeline = (template.build)(&serde_json::json!({
+            "channel": "UCsBjURrPoezykLs9EqgamOA"
+        }))
+        .expect("pipeline");
+        let Step::Fallback(fallback) = &pipeline.steps[0] else {
+            panic!("youtube fallback");
+        };
+        let Step::Map(map) = fallback.branches[0].steps.last().expect("map") else {
+            panic!("youtube map");
+        };
+        let new =
+            crate::pipeline::mapping::map_item(&value, &map.mapping, "https://www.googleapis.com")
+                .expect("new maps");
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.content_text, old.content_text);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+        for tag in &old.tags {
+            assert!(new.tags.contains(tag));
+        }
+    }
+}

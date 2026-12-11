@@ -519,3 +519,78 @@ mod tests {
         assert!(item.tags.contains(&"rust".to_string()));
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pipeline_mapping_matches_mastodon_status() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "id": "117764999349143497",
+            "created_at": "2026-12-11T01:08:04.015Z",
+            "content": "<p>Hello #rust</p>",
+            "url": "https://mastodon.social/@alice/117764999349143497",
+            "uri": "https://mastodon.social/users/alice/statuses/117764999349143497",
+            "account": {
+                "display_name": "Alice",
+                "acct": "alice",
+                "url": "https://mastodon.social/@alice"
+            },
+            "tags": [{ "name": "rust" }],
+            "media_attachments": [{
+                "url": "https://files.example/a.jpg",
+                "preview_url": "https://files.example/a-small.jpg",
+                "description": "image"
+            }],
+            "spoiler_text": "",
+            "sensitive": false,
+            "favourites_count": 12,
+            "reblogs_count": 3,
+            "replies_count": 4,
+            "language": "en",
+            "reblog": null
+        });
+        let old = map_status(
+            serde_json::from_value(value.clone()).expect("status"),
+            "mastodon.social",
+        )
+        .expect("old maps");
+        let template = crate::pipeline::templates::template("mastodon").expect("template");
+        let pipeline = (template.build)(&json!({
+            "instance": "https://mastodon.social",
+            "mode": "tag",
+            "tag": "rust"
+        }))
+        .expect("pipeline");
+        let Step::Filter(filter) = &pipeline.steps[1] else {
+            panic!("mastodon filter");
+        };
+        let Step::Map(map) = pipeline.steps.last().expect("map") else {
+            panic!("mastodon map");
+        };
+        let filtered = crate::pipeline::filter::filter(&[value], &filter.conditions, filter.mode);
+        let new = crate::pipeline::mapping::map_item(
+            filtered.first().expect("filtered"),
+            &map.mapping,
+            "https://mastodon.social",
+        )
+        .expect("new maps");
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.author_url, old.author_url);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.content_html, old.content_html);
+        assert_eq!(new.content_warning, old.content_warning);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        assert_eq!(new.language, old.language);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+    }
+}

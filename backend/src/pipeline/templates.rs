@@ -1739,24 +1739,28 @@ fn build_wander(params: &Value) -> Result<Pipeline, PipelineError> {
                     "media_url": "source",
                     "static_tags": ["curiosities", "wikipedia"]
                 }))?;
-                steps.push(Step::Http(HttpStep {
-                    id: "wiki".to_string(),
-                    method: HttpMethod::Get,
-                    url: format!(
-                        "https://{language}.wikipedia.org/api/rest_v1/page/random/summary"
-                    ),
-                    query: json!({}),
-                    body: None,
-                    auth: None,
-                    parse: ParseMode::Json,
-                    max_bytes: None,
-                }));
-                steps.push(Step::Map(MapStep {
-                    id: "curiosities".to_string(),
-                    from: "wiki".to_string(),
-                    mapping,
-                }));
-                sources.push("curiosities".to_string());
+                for index in 0..samples as usize {
+                    let http_id = format!("wiki_{index}");
+                    let map_id = format!("curiosities_{index}");
+                    steps.push(Step::Http(HttpStep {
+                        id: http_id.clone(),
+                        method: HttpMethod::Get,
+                        url: format!(
+                            "https://{language}.wikipedia.org/api/rest_v1/page/random/summary"
+                        ),
+                        query: json!({}),
+                        body: None,
+                        auth: None,
+                        parse: ParseMode::Json,
+                        max_bytes: None,
+                    }));
+                    steps.push(Step::Map(MapStep {
+                        id: map_id.clone(),
+                        from: http_id,
+                        mapping: mapping.clone(),
+                    }));
+                    sources.push(map_id);
+                }
             }
             "tech" => {
                 let mapping = hf_mapping(json!({
@@ -1828,22 +1832,38 @@ fn build_wander(params: &Value) -> Result<Pipeline, PipelineError> {
                     "content_format": "text",
                     "static_tags": ["oldweb", "wiby"]
                 }))?;
-                steps.push(Step::Http(HttpStep {
-                    id: "wiby".to_string(),
-                    method: HttpMethod::Get,
-                    url: "https://wiby.me/json/".to_string(),
-                    query: json!({ "q": "astronomy" }),
-                    body: None,
-                    auth: None,
-                    parse: ParseMode::Json,
-                    max_bytes: None,
-                }));
-                steps.push(Step::Map(MapStep {
-                    id: "oldweb".to_string(),
-                    from: "wiby".to_string(),
-                    mapping,
-                }));
-                sources.push("oldweb".to_string());
+                const QUERIES: &[&str] = &[
+                    "astronomy",
+                    "beekeeping",
+                    "bicycles",
+                    "calligraphy",
+                    "caves",
+                    "chess",
+                    "clouds",
+                    "fossils",
+                    "gardens",
+                    "geology",
+                ];
+                for index in 0..samples as usize {
+                    let http_id = format!("wiby_{index}");
+                    let map_id = format!("oldweb_{index}");
+                    steps.push(Step::Http(HttpStep {
+                        id: http_id.clone(),
+                        method: HttpMethod::Get,
+                        url: "https://wiby.me/json/".to_string(),
+                        query: json!({ "q": QUERIES[index % QUERIES.len()] }),
+                        body: None,
+                        auth: None,
+                        parse: ParseMode::Json,
+                        max_bytes: None,
+                    }));
+                    steps.push(Step::Map(MapStep {
+                        id: map_id.clone(),
+                        from: http_id,
+                        mapping: mapping.clone(),
+                    }));
+                    sources.push(map_id);
+                }
             }
             _ => {}
         }
@@ -1857,6 +1877,7 @@ fn build_wander(params: &Value) -> Result<Pipeline, PipelineError> {
     let pipeline = Pipeline {
         steps,
         limits: Limits {
+            max_steps: 64,
             max_items: (samples as usize * decks.len()).min(40),
             ..Limits::default()
         },
@@ -2377,6 +2398,33 @@ mod tests {
     fn steam_and_civitai_templates_build() {
         build_steam(&json!({"app_id": 440, "language": "en"})).expect("steam");
         build_civitai(&json!({"site": "civitai.com", "limit": 10})).expect("civitai");
+    }
+
+    #[test]
+    fn wander_fetches_samples_per_deck() {
+        let pipeline = build_wander(&json!({
+            "decks": ["blogs", "curiosities", "tech", "oldweb"],
+            "samples": 3,
+            "language": "en"
+        }))
+        .expect("wander");
+        let wiki = pipeline
+            .steps
+            .iter()
+            .filter(|step| matches!(step, Step::Http(http) if http.id.starts_with("wiki_")))
+            .count();
+        let wiby = pipeline
+            .steps
+            .iter()
+            .filter(|step| matches!(step, Step::Http(http) if http.id.starts_with("wiby_")))
+            .count();
+        assert_eq!(wiki, 3);
+        assert_eq!(wiby, 3);
+        let Step::Sample(sample) = pipeline.steps.last().expect("sample") else {
+            panic!("wander sample");
+        };
+        assert_eq!(sample.from.len(), 8);
+        assert_eq!(sample.samples, 3);
     }
 
     #[test]

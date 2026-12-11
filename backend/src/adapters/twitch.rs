@@ -348,3 +348,86 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pipeline_mapping_matches_twitch_live_and_vod() {
+        use crate::pipeline::schema::Step;
+
+        let live = json!({
+            "id": "stream-1",
+            "user_login": "example",
+            "user_name": "Example",
+            "title": "Live now",
+            "game_name": "Rust",
+            "viewer_count": 42,
+            "started_at": "2026-12-10T12:00:00Z",
+            "language": "en",
+            "thumbnail_url": "https://static-cdn.jtvnw.net/live-{width}x{height}.jpg"
+        });
+        let old_live = live_item(&live).expect("old live");
+        let template = crate::pipeline::templates::template("twitch").expect("template");
+        let pipeline = (template.build)(&json!({
+            "channel": "example",
+            "content": "live"
+        }))
+        .expect("live pipeline");
+        let Step::Map(map) = &pipeline.steps[2] else {
+            panic!("live map");
+        };
+        let new_live =
+            crate::pipeline::mapping::map_item(&live, &map.mapping, "https://api.twitch.tv")
+                .expect("new live");
+        assert_eq!(new_live.external_id, old_live.external_id);
+        assert_eq!(new_live.title, old_live.title);
+        assert_eq!(new_live.url, old_live.url);
+        assert_eq!(new_live.author, old_live.author);
+        assert_eq!(new_live.author_url, old_live.author_url);
+        assert_eq!(new_live.published_at, old_live.published_at);
+        assert_eq!(new_live.score, old_live.score);
+        assert_eq!(new_live.language, old_live.language);
+        assert_eq!(new_live.media.len(), old_live.media.len());
+        assert!(!new_live.media.is_empty());
+
+        let vod = json!({
+            "id": "vod-1",
+            "url": "https://www.twitch.tv/videos/vod-1",
+            "title": "A VOD",
+            "type": "archive",
+            "user_login": "example",
+            "user_name": "Example",
+            "created_at": "2026-12-09T12:00:00Z",
+            "view_count": 12,
+            "language": "en",
+            "description": "Recorded stream",
+            "thumbnail_url": "https://static-cdn.jtvnw.net/vod-{width}x{height}.jpg"
+        });
+        let old_vod = vod_item(&vod).expect("old vod");
+        let pipeline = (template.build)(&json!({
+            "channel": "example",
+            "content": "vods"
+        }))
+        .expect("vod pipeline");
+        let Step::Map(map) = &pipeline.steps[2] else {
+            panic!("vod map");
+        };
+        let new_vod =
+            crate::pipeline::mapping::map_item(&vod, &map.mapping, "https://api.twitch.tv")
+                .expect("new vod");
+        assert_eq!(new_vod.external_id, old_vod.external_id);
+        assert_eq!(new_vod.title, old_vod.title);
+        assert_eq!(new_vod.url, old_vod.url);
+        assert_eq!(new_vod.dedupe_url, old_vod.dedupe_url);
+        assert_eq!(new_vod.author, old_vod.author);
+        assert_eq!(new_vod.published_at, old_vod.published_at);
+        assert_eq!(new_vod.content_text, old_vod.content_text);
+        assert_eq!(new_vod.score, old_vod.score);
+        assert_eq!(new_vod.language, old_vod.language);
+        assert_eq!(new_vod.media.len(), old_vod.media.len());
+        assert!(!new_vod.media.is_empty());
+    }
+}
