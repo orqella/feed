@@ -73,13 +73,29 @@ impl Pipeline {
         }
 
         let mut seen = Vec::new();
+        let mut expand_lineage = Vec::new();
         for step in &self.steps {
             let id = step.id();
             validate_step_id(id)?;
             if seen.iter().any(|existing| existing == id) {
                 return Err(PipelineError::Invalid(format!("duplicate step id `{id}`")));
             }
+            if let Step::Expand(expand) = step
+                && expand_lineage
+                    .iter()
+                    .any(|existing| existing == &expand.from)
+            {
+                return Err(PipelineError::Invalid(
+                    "nested expand steps are not supported".to_string(),
+                ));
+            }
             step.validate(&seen)?;
+            if matches!(step, Step::Expand(_))
+                || step_primary_from(step)
+                    .is_some_and(|from| expand_lineage.iter().any(|existing| existing == from))
+            {
+                expand_lineage.push(id.to_string());
+            }
             seen.push(id.to_string());
         }
         if !self.final_step_is_valid() {
@@ -113,6 +129,7 @@ pub enum Step {
     Feed(FeedStep),
     Expand(ExpandStep),
     Resolve(ResolveStep),
+    Transform(TransformStep),
     Filter(FilterStep),
     Map(MapStep),
     Fallback(FallbackStep),
@@ -126,6 +143,7 @@ impl Step {
             Step::Feed(step) => &step.id,
             Step::Expand(step) => &step.id,
             Step::Resolve(step) => &step.id,
+            Step::Transform(step) => &step.id,
             Step::Filter(step) => &step.id,
             Step::Map(step) => &step.id,
             Step::Fallback(step) => &step.id,
@@ -139,11 +157,23 @@ impl Step {
             Step::Feed(step) => step.validate(),
             Step::Expand(step) => step.validate(seen),
             Step::Resolve(step) => step.validate(seen),
+            Step::Transform(step) => step.validate(seen),
             Step::Filter(step) => step.validate(seen),
             Step::Map(step) => step.validate(seen),
             Step::Fallback(step) => step.validate(seen),
             Step::Sample(step) => step.validate(seen),
         }
+    }
+}
+
+fn step_primary_from(step: &Step) -> Option<&str> {
+    match step {
+        Step::Expand(step) => Some(&step.from),
+        Step::Resolve(step) => Some(&step.from),
+        Step::Transform(step) => Some(&step.from),
+        Step::Filter(step) => Some(&step.from),
+        Step::Map(step) => Some(&step.from),
+        Step::Http(_) | Step::Feed(_) | Step::Fallback(_) | Step::Sample(_) => None,
     }
 }
 
@@ -193,6 +223,10 @@ pub struct FeedStep {
     pub id: String,
     pub url: String,
     #[serde(default)]
+    pub static_tags: Vec<String>,
+    #[serde(default)]
+    pub default_language: Option<String>,
+    #[serde(default)]
     pub max_bytes: Option<usize>,
 }
 
@@ -204,6 +238,19 @@ impl FeedStep {
             return Err(PipelineError::Invalid(
                 "feed.max_bytes must be positive".to_string(),
             ));
+        }
+        if self.static_tags.len() > 20 {
+            return Err(PipelineError::Invalid(
+                "feed.static_tags may contain at most 20 tags".to_string(),
+            ));
+        }
+        if self.static_tags.iter().any(|tag| tag.trim().is_empty()) {
+            return Err(PipelineError::Invalid(
+                "feed.static_tags must not contain empty tags".to_string(),
+            ));
+        }
+        if let Some(language) = self.default_language.as_deref() {
+            require_text("feed.default_language", language)?;
         }
         Ok(())
     }
@@ -248,6 +295,14 @@ pub struct ResolveStep {
     pub fetch: String,
     pub extract: Extract,
     #[serde(default)]
+    pub auth: Option<Auth>,
+    #[serde(default)]
+    pub parse: ParseMode,
+    #[serde(default)]
+    pub transform: Option<String>,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
     pub first: bool,
 }
 
@@ -256,6 +311,17 @@ impl ResolveStep {
         validate_reference("resolve.from", &self.from, seen)?;
         require_text("resolve.fetch", &self.fetch)?;
         validate_templates(&Value::String(self.fetch.clone()))?;
+        if let Some(auth) = &self.auth {
+            auth.validate()?;
+        }
+        if let Some(transform) = &self.transform {
+            require_text("resolve.transform", transform)?;
+            if !super::transform::is_known(transform) {
+                return Err(PipelineError::Invalid(format!(
+                    "unknown resolve transform `{transform}`"
+                )));
+            }
+        }
         self.extract.validate()
     }
 }
@@ -305,9 +371,34 @@ impl Extract {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransformStep {
+    pub id: String,
+    pub from: String,
+    pub transform: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+impl TransformStep {
+    fn validate(&self, seen: &[String]) -> Result<(), PipelineError> {
+        validate_reference("transform.from", &self.from, seen)?;
+        require_text("transform.transform", &self.transform)?;
+        if !super::transform::is_known(&self.transform) {
+            return Err(PipelineError::Invalid(format!(
+                "unknown transform `{}`",
+                self.transform
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterStep {
     pub id: String,
     pub from: String,
+    #[serde(default)]
+    pub path: Option<String>,
     #[serde(rename = "where")]
     pub conditions: Vec<Condition>,
     #[serde(default)]
@@ -317,6 +408,9 @@ pub struct FilterStep {
 impl FilterStep {
     fn validate(&self, seen: &[String]) -> Result<(), PipelineError> {
         validate_reference("filter.from", &self.from, seen)?;
+        if let Some(path) = self.path.as_deref() {
+            require_text("filter.path", path)?;
+        }
         filter::validate_conditions(&self.conditions, self.mode)
     }
 }
@@ -334,6 +428,7 @@ impl MapStep {
         for template in [
             &self.mapping.title_template,
             &self.mapping.url_template,
+            &self.mapping.url_fallback_template,
             &self.mapping.author_url_template,
             &self.mapping.dedupe_url_template,
             &self.mapping.id_template,
@@ -414,6 +509,8 @@ pub struct SampleStep {
     pub samples: usize,
     #[serde(default)]
     pub from: Vec<String>,
+    #[serde(default)]
+    pub seed: Option<u64>,
 }
 
 impl SampleStep {
@@ -789,7 +886,7 @@ fn validate_reference(name: &str, from: &str, seen: &[String]) -> Result<(), Pip
     };
     if matches!(
         first,
-        "config" | "cursor" | "backfill" | "params" | "now" | "today"
+        "config" | "cursor" | "backfill" | "params" | "steps" | "now" | "today"
     ) {
         return Ok(());
     }
@@ -844,6 +941,53 @@ mod tests {
         };
         pipeline.validate().expect("pipeline");
         assert!(pipeline.final_step_is_valid());
+    }
+
+    #[test]
+    fn rejects_nested_expand_steps() {
+        let expand = |id: &str, from: &str| {
+            Step::Expand(ExpandStep {
+                id: id.to_string(),
+                from: from.to_string(),
+                url: "https://example.com/item/{item}".to_string(),
+                concurrency: 1,
+                max_items: Some(2),
+                skip_nulls: true,
+            })
+        };
+        let direct = Pipeline {
+            steps: vec![
+                http("ids"),
+                expand("a", "ids"),
+                expand("b", "a"),
+                map("items", "b"),
+            ],
+            ..Pipeline::default()
+        };
+        assert!(direct.validate().is_err());
+
+        let indirect = Pipeline {
+            steps: vec![
+                http("ids"),
+                expand("a", "ids"),
+                Step::Filter(FilterStep {
+                    id: "filtered".to_string(),
+                    from: "a".to_string(),
+                    path: None,
+                    conditions: vec![Condition {
+                        path: "type".to_string(),
+                        op: filter::Operator::Exists,
+                        value: Value::Null,
+                        case_insensitive: false,
+                    }],
+                    mode: FilterMode::All,
+                }),
+                expand("b", "filtered"),
+                map("items", "b"),
+            ],
+            ..Pipeline::default()
+        };
+        assert!(indirect.validate().is_err());
     }
 
     #[test]
@@ -975,6 +1119,7 @@ mod tests {
                 Step::Filter(FilterStep {
                     id: "filtered".to_string(),
                     from: "page".to_string(),
+                    path: None,
                     conditions: vec![Condition {
                         path: "id".to_string(),
                         op: filter::Operator::Exists,

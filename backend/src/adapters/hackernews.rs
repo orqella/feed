@@ -97,43 +97,7 @@ impl HackerNewsAdapter {
         let items = response
             .hits
             .into_iter()
-            .filter_map(|hit| {
-                let title = hit.title?;
-                let published_at = hit
-                    .created_at_i
-                    .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0));
-                let mut tags = vec!["hn".to_string(), "search".to_string()];
-                for tag in hit._tags {
-                    if !tag.starts_with("story_") && tag != "story" && !tag.starts_with("author_") {
-                        tags.push(tag);
-                    }
-                }
-                Some(NormalizedItem {
-                    external_id: hit.object_id.clone(),
-                    url: hit.url.clone().or_else(|| {
-                        Some(format!(
-                            "https://news.ycombinator.com/item?id={}",
-                            hit.object_id
-                        ))
-                    }),
-                    title,
-                    author: hit.author,
-                    author_url: None,
-                    published_at,
-                    summary_html: hit.story_text,
-                    content_warning: None,
-                    sensitive_media: false,
-                    content_html: None,
-                    content_text: None,
-                    language: Some("en".to_string()),
-                    tags,
-                    media: Vec::new(),
-                    score: hit.points.map(|value| value as f64),
-                    comments_count: hit.num_comments,
-                    dedupe_url: None,
-                    raw_json: None,
-                })
-            })
+            .filter_map(map_algolia_hit)
             .collect();
 
         Ok(FetchResult {
@@ -196,6 +160,44 @@ impl HackerNewsAdapter {
             warnings,
         })
     }
+}
+
+fn map_algolia_hit(hit: AlgoliaHit) -> Option<NormalizedItem> {
+    let title = hit.title?;
+    let published_at = hit
+        .created_at_i
+        .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0));
+    let mut tags = vec!["hn".to_string(), "search".to_string()];
+    for tag in hit._tags {
+        if !tag.starts_with("story_") && tag != "story" && !tag.starts_with("author_") {
+            tags.push(tag);
+        }
+    }
+    Some(NormalizedItem {
+        external_id: hit.object_id.clone(),
+        url: hit.url.clone().or_else(|| {
+            Some(format!(
+                "https://news.ycombinator.com/item?id={}",
+                hit.object_id
+            ))
+        }),
+        title,
+        author: hit.author,
+        author_url: None,
+        published_at,
+        summary_html: hit.story_text,
+        content_warning: None,
+        sensitive_media: false,
+        content_html: None,
+        content_text: None,
+        language: Some("en".to_string()),
+        tags,
+        media: Vec::new(),
+        score: hit.points.map(|value| value as f64),
+        comments_count: hit.num_comments,
+        dedupe_url: None,
+        raw_json: None,
+    })
 }
 
 fn map_item(item: HnItem, list: &str) -> Option<NormalizedItem> {
@@ -374,5 +376,114 @@ mod tests {
             kind: Some("comment".to_string()),
         };
         assert!(map_item(comment, "top").is_none());
+    }
+
+    fn pipeline_steps(
+        params: Value,
+    ) -> (
+        crate::pipeline::schema::FilterStep,
+        crate::pipeline::mapping::Mapping,
+    ) {
+        use crate::pipeline::schema::Step;
+        let template = crate::pipeline::templates::template("hackernews").expect("template");
+        let pipeline = (template.build)(&params).expect("pipeline");
+        let filter = pipeline
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Filter(step) => Some(step.clone()),
+                _ => None,
+            })
+            .expect("filter");
+        let mapping = pipeline
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Map(step) => Some(step.mapping.clone()),
+                _ => None,
+            })
+            .expect("map");
+        (filter, mapping)
+    }
+
+    fn pipeline_items(params: Value, value: Value, base_url: &str) -> Vec<NormalizedItem> {
+        let (filter, mapping) = pipeline_steps(params);
+        let filtered = crate::pipeline::filter::filter(&[value], &filter.conditions, filter.mode);
+        crate::pipeline::mapping::map_items(&filtered, &mapping, base_url, 10).0
+    }
+
+    #[test]
+    fn pipeline_list_mapping_matches_hackernews_item() {
+        let value = json!({
+            "by": "alice",
+            "descendants": 3,
+            "id": 42,
+            "score": 12,
+            "text": "<p>Hello</p>",
+            "time": 1_700_000_000,
+            "title": "A story",
+            "type": "story"
+        });
+        let old = map_item(
+            serde_json::from_value(value.clone()).expect("old item"),
+            "top",
+        )
+        .expect("old maps");
+        let new = pipeline_items(
+            json!({ "list": "top" }),
+            value,
+            "https://hacker-news.firebaseio.com",
+        )
+        .remove(0);
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(
+            new.url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=42")
+        );
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.author_url, old.author_url);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.summary_html, old.summary_html);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.language, old.language);
+        assert!(new.tags.contains(&"hn".to_string()));
+        assert!(new.tags.contains(&"top".to_string()));
+    }
+
+    #[test]
+    fn pipeline_search_mapping_matches_algolia_hit() {
+        let value = json!({
+            "objectID": "42",
+            "title": "A story",
+            "url": null,
+            "author": "alice",
+            "created_at_i": 1_700_000_000,
+            "points": 12,
+            "num_comments": 3,
+            "story_text": "<p>Hello</p>",
+            "_tags": ["story", "author_alice", "show_hn"]
+        });
+        let old =
+            map_algolia_hit(serde_json::from_value(value.clone()).expect("hit")).expect("old maps");
+        let new =
+            pipeline_items(json!({ "query": "rust" }), value, "https://hn.algolia.com").remove(0);
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(
+            new.url.as_deref(),
+            Some("https://news.ycombinator.com/item?id=42")
+        );
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.summary_html, old.summary_html);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.language, old.language);
+        assert!(new.tags.contains(&"hn".to_string()));
+        assert!(new.tags.contains(&"search".to_string()));
     }
 }

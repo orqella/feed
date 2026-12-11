@@ -2,7 +2,11 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{path, template::Template};
+use super::{
+    filter::{self, Condition, FilterMode},
+    path,
+    template::Template,
+};
 use crate::{
     adapters::AdapterError,
     model::{Media, NormalizedItem},
@@ -22,9 +26,11 @@ pub struct Mapping {
     pub title_fallbacks: Option<Vec<String>>,
     pub url: Option<String>,
     pub url_fallback: Option<String>,
+    pub url_fallback_template: Option<String>,
     pub url_template: Option<String>,
     pub published: Option<String>,
     pub author: Option<String>,
+    pub author_fallbacks: Option<Vec<String>>,
     pub author_url: Option<String>,
     pub author_url_template: Option<String>,
     pub summary: Option<String>,
@@ -41,14 +47,19 @@ pub struct Mapping {
     pub media_width: Option<String>,
     pub media_height: Option<String>,
     pub score: Option<String>,
+    pub score_fallbacks: Option<Vec<String>>,
     pub comments: Option<String>,
+    pub comments_fallbacks: Option<Vec<String>>,
     pub content_warning: Option<String>,
     pub sensitive_media: Option<String>,
     pub sensitive_media_values: Option<Vec<String>>,
+    pub media_filter: Option<MediaFilter>,
+    pub language_detect: Option<LanguageDetect>,
     pub next_url: Option<String>,
     /// Trusted per-source labels that are applied to every mapped item. This
     /// replaces the old recipe-level `static_tags` hook.
     pub static_tags: Option<Vec<String>>,
+    pub tags_extra: Option<Vec<String>>,
     /// Optional canonical URL path used for cross-source grouping.
     pub dedupe_url: Option<String>,
     pub dedupe_url_template: Option<String>,
@@ -65,9 +76,11 @@ impl Default for Mapping {
             title_fallbacks: None,
             url: Some("url".to_string()),
             url_fallback: None,
+            url_fallback_template: None,
             url_template: None,
             published: Some("published_at".to_string()),
             author: Some("author".to_string()),
+            author_fallbacks: None,
             author_url: Some("author_url".to_string()),
             author_url_template: None,
             summary: Some("summary".to_string()),
@@ -84,16 +97,73 @@ impl Default for Mapping {
             media_width: Some("width".to_string()),
             media_height: Some("height".to_string()),
             score: Some("score".to_string()),
+            score_fallbacks: None,
             comments: Some("comments".to_string()),
+            comments_fallbacks: None,
             content_warning: Some("content_warning".to_string()),
             sensitive_media: None,
             sensitive_media_values: None,
+            media_filter: None,
+            language_detect: None,
             next_url: None,
             static_tags: None,
+            tags_extra: None,
             dedupe_url: None,
             dedupe_url_template: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaFilter {
+    #[serde(default = "default_media_limit")]
+    pub max_items: usize,
+    #[serde(default, rename = "where")]
+    pub conditions: Vec<Condition>,
+    #[serde(default)]
+    pub mode: FilterMode,
+    /// Record an item as sensitive when any media entry matches
+    /// `sensitive_where`.
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default, rename = "sensitive_where")]
+    pub sensitive_conditions: Vec<Condition>,
+    #[serde(default)]
+    pub sensitive_mode: FilterMode,
+}
+
+impl Default for MediaFilter {
+    fn default() -> Self {
+        Self {
+            max_items: default_media_limit(),
+            conditions: Vec::new(),
+            mode: FilterMode::All,
+            sensitive: false,
+            sensitive_conditions: Vec::new(),
+            sensitive_mode: FilterMode::All,
+        }
+    }
+}
+
+fn default_media_limit() -> usize {
+    8
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LanguageDetect {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub strip_html: bool,
+    #[serde(default)]
+    pub reliable_only: bool,
+    /// Drop the item when the detected language is not in this list.
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    /// Only write the detected language when it is in this list. Empty writes
+    /// every reliable detection.
+    #[serde(default)]
+    pub set: Vec<String>,
 }
 
 impl Mapping {
@@ -142,6 +212,7 @@ impl Mapping {
             ("title_template", &self.title_template),
             ("url", &self.url),
             ("url_fallback", &self.url_fallback),
+            ("url_fallback_template", &self.url_fallback_template),
             ("url_template", &self.url_template),
             ("published", &self.published),
             ("author", &self.author),
@@ -179,6 +250,52 @@ impl Mapping {
             return Err(AdapterError::InvalidConfig(
                 "mapping.title_fallbacks must contain non-empty paths".to_string(),
             ));
+        }
+        for (name, paths) in [
+            ("score_fallbacks", &self.score_fallbacks),
+            ("comments_fallbacks", &self.comments_fallbacks),
+            ("author_fallbacks", &self.author_fallbacks),
+            ("tags_extra", &self.tags_extra),
+        ] {
+            if let Some(paths) = paths
+                && paths.iter().any(|path| path.trim().is_empty())
+            {
+                return Err(AdapterError::InvalidConfig(format!(
+                    "mapping.{name} must contain non-empty paths"
+                )));
+            }
+        }
+        if let Some(filter) = &self.media_filter {
+            if filter.max_items == 0 || filter.max_items > 8 {
+                return Err(AdapterError::InvalidConfig(
+                    "mapping.media_filter.max_items must be between 1 and 8".to_string(),
+                ));
+            }
+            if !filter.conditions.is_empty() {
+                filter::validate_conditions(&filter.conditions, filter.mode)
+                    .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+            }
+            if !filter.sensitive_conditions.is_empty() {
+                filter::validate_conditions(&filter.sensitive_conditions, filter.sensitive_mode)
+                    .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+            }
+        }
+        if let Some(detect) = &self.language_detect {
+            if detect.paths.is_empty() || detect.paths.iter().any(|path| path.trim().is_empty()) {
+                return Err(AdapterError::InvalidConfig(
+                    "mapping.language_detect.paths must contain non-empty paths".to_string(),
+                ));
+            }
+            if detect
+                .allowed
+                .iter()
+                .chain(detect.set.iter())
+                .any(|code| code.trim().is_empty())
+            {
+                return Err(AdapterError::InvalidConfig(
+                    "mapping.language_detect codes must not be empty".to_string(),
+                ));
+            }
         }
         if self.tags_separator.as_deref().is_some_and(str::is_empty) {
             return Err(AdapterError::InvalidConfig(
@@ -243,6 +360,12 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
                 .and_then(|path| path::resolve(item, path))
                 .and_then(value_string)
         })
+        .or_else(|| {
+            mapping
+                .url_fallback_template
+                .as_deref()
+                .and_then(|template| expand_template(template, item))
+        })
         .and_then(|raw| absolute_url(&raw, base_url));
     let id = mapping
         .id_template
@@ -284,7 +407,14 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
         .author
         .as_deref()
         .and_then(|path| path::resolve(item, path))
-        .and_then(value_string);
+        .and_then(value_string)
+        .or_else(|| {
+            mapping.author_fallbacks.as_deref().and_then(|paths| {
+                paths
+                    .iter()
+                    .find_map(|path| path::resolve(item, path).and_then(value_string))
+            })
+        });
     let author_url = mapping
         .author_url_template
         .as_deref()
@@ -321,6 +451,21 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
         .and_then(|path| path::resolve(item, path))
         .map(|value| value_strings(value, mapping.tags_separator.as_deref().unwrap_or(",")))
         .unwrap_or_default();
+    if let Some(paths) = &mapping.tags_extra {
+        for path in paths {
+            let Some(value) = path::resolve(item, path) else {
+                continue;
+            };
+            for tag in value_strings(value, mapping.tags_separator.as_deref().unwrap_or(",")) {
+                if !tags
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&tag))
+                {
+                    tags.push(tag);
+                }
+            }
+        }
+    }
     if let Some(static_tags) = &mapping.static_tags {
         for tag in static_tags {
             let tag = tag.trim();
@@ -333,13 +478,30 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
             }
         }
     }
+    let detected_language = mapping
+        .language_detect
+        .as_ref()
+        .and_then(|spec| detect_language(item, spec));
+    if let Some(spec) = &mapping.language_detect
+        && !spec.allowed.is_empty()
+        && !detected_language
+            .as_ref()
+            .is_some_and(|code| spec.allowed.iter().any(|allowed| allowed == code))
+    {
+        return None;
+    }
     let language = mapping
         .language
         .as_deref()
         .and_then(|path| path::resolve(item, path))
         .and_then(value_string)
+        .or_else(|| {
+            let code = detected_language?;
+            let spec = mapping.language_detect.as_ref()?;
+            (spec.set.is_empty() || spec.set.iter().any(|allowed| allowed == &code)).then_some(code)
+        })
         .or_else(|| mapping.default_language.clone());
-    let media = mapping
+    let (media, sensitive_from_media) = mapping
         .media
         .as_deref()
         .and_then(|path| path::resolve(item, path))
@@ -349,12 +511,24 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
         .score
         .as_deref()
         .and_then(|path| path::resolve(item, path))
-        .and_then(value_f64);
+        .and_then(value_f64)
+        .or_else(|| {
+            mapping
+                .score_fallbacks
+                .as_deref()
+                .and_then(|paths| first_path_f64(item, paths))
+        });
     let comments = mapping
         .comments
         .as_deref()
         .and_then(|path| path::resolve(item, path))
-        .and_then(value_i64);
+        .and_then(value_i64)
+        .or_else(|| {
+            mapping
+                .comments_fallbacks
+                .as_deref()
+                .and_then(|paths| first_path_i64(item, paths))
+        });
     let content_warning = mapping
         .content_warning
         .as_deref()
@@ -377,6 +551,7 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
             })
         })
         .unwrap_or(false);
+    let sensitive_media = sensitive_media || sensitive_from_media;
     let dedupe_url = mapping
         .dedupe_url_template
         .as_deref()
@@ -414,14 +589,29 @@ pub fn map_item(item: &Value, mapping: &Mapping, base_url: &str) -> Option<Norma
     })
 }
 
-fn map_media(value: &Value, mapping: &Mapping, base_url: &str, item: &Value) -> Vec<Media> {
+fn map_media(value: &Value, mapping: &Mapping, base_url: &str, item: &Value) -> (Vec<Media>, bool) {
     let entries: Vec<&Value> = match value {
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
     };
-    entries
+    let filter = mapping.media_filter.as_ref();
+    let sensitive = filter.is_some_and(|filter| {
+        filter.sensitive
+            && !filter.sensitive_conditions.is_empty()
+            && entries.iter().any(|entry| {
+                filter::matches(entry, &filter.sensitive_conditions, filter.sensitive_mode)
+            })
+    });
+    let max_items = filter.map_or(8, |filter| filter.max_items);
+    let media = entries
         .into_iter()
-        .take(8)
+        .filter(|entry| {
+            filter.is_none_or(|filter| {
+                filter.conditions.is_empty()
+                    || filter::matches(entry, &filter.conditions, filter.mode)
+            })
+        })
+        .take(max_items)
         .filter_map(|entry| {
             let raw_url = if entry.is_object() {
                 mapping
@@ -471,7 +661,8 @@ fn map_media(value: &Value, mapping: &Mapping, base_url: &str, item: &Value) -> 
                 height,
             })
         })
-        .collect()
+        .collect();
+    (media, sensitive)
 }
 
 pub fn value_string(value: &Value) -> Option<String> {
@@ -514,6 +705,61 @@ fn value_i64(value: &Value) -> Option<i64> {
             .as_str()
             .and_then(|value| value.trim().parse::<i64>().ok())
     })
+}
+
+fn first_path_f64(item: &Value, paths: &[String]) -> Option<f64> {
+    paths
+        .iter()
+        .find_map(|path| path::resolve(item, path).and_then(value_f64))
+}
+
+fn first_path_i64(item: &Value, paths: &[String]) -> Option<i64> {
+    paths
+        .iter()
+        .find_map(|path| path::resolve(item, path).and_then(value_i64))
+}
+
+fn detect_language(item: &Value, spec: &LanguageDetect) -> Option<String> {
+    let text = spec
+        .paths
+        .iter()
+        .filter_map(|path| path::resolve(item, path).and_then(value_string))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.trim().is_empty() {
+        return None;
+    }
+    let text = if spec.strip_html {
+        crate::normalize::html_to_text(&text)
+    } else {
+        text
+    };
+    let info = whatlang::detect(&text)?;
+    if spec.reliable_only && !info.is_reliable() {
+        return None;
+    }
+    Some(language_code(info.lang()))
+}
+
+fn language_code(language: whatlang::Lang) -> String {
+    match language {
+        whatlang::Lang::Eng => "en",
+        whatlang::Lang::Rus => "ru",
+        whatlang::Lang::Deu => "de",
+        whatlang::Lang::Fra => "fr",
+        whatlang::Lang::Spa => "es",
+        whatlang::Lang::Jpn => "ja",
+        whatlang::Lang::Cmn => "zh",
+        whatlang::Lang::Por => "pt",
+        whatlang::Lang::Ita => "it",
+        whatlang::Lang::Kor => "ko",
+        whatlang::Lang::Nld => "nl",
+        whatlang::Lang::Pol => "pl",
+        whatlang::Lang::Tur => "tr",
+        whatlang::Lang::Ukr => "uk",
+        other => other.code(),
+    }
+    .to_string()
 }
 
 fn value_warning(value: &Value) -> Option<String> {

@@ -15,6 +15,7 @@ pub const TRANSFORMS: &[&str] = &[
     "split",
     "join",
     "truncate",
+    "youtube_uploads_playlist",
 ];
 
 pub fn is_known(name: &str) -> bool {
@@ -89,6 +90,18 @@ pub fn apply(name: &str, value: &Value, params: &Value) -> Result<Value, Pipelin
                 })? as usize;
             let text = require_string(value, name)?;
             Ok(Value::String(text.chars().take(max_chars).collect()))
+        }
+        "youtube_uploads_playlist" => {
+            let channel = require_string(value, name)?;
+            let rest = channel
+                .strip_prefix("UC")
+                .or_else(|| channel.strip_prefix("UU"))
+                .ok_or_else(|| {
+                    PipelineError::Transform(
+                        "`youtube_uploads_playlist` needs a UC... channel id".to_string(),
+                    )
+                })?;
+            Ok(Value::String(format!("UU{rest}")))
         }
         _ => Err(PipelineError::Transform(format!(
             "unknown transform `{name}`"

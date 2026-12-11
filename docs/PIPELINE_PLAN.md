@@ -1,6 +1,6 @@
 # Declarative Connector Pipelines — Implementation Plan
 
-Status: Phase 3 complete
+Status: Phase 8 complete
 
 Branch: `pipeline-connector`
 
@@ -146,7 +146,7 @@ backend/src/pipeline/
   schema.rs       serde types and version checks
   path.rs         dotted paths and JSON Pointer resolution
   template.rs     variable substitution and escaping
-  steps.rs        http / expand / resolve / filter / map / fallback / sample
+  steps.rs        http / expand / resolve / transform / filter / map / fallback / sample
   pagination.rs   none / next_url / cursor / page / date / link_header / high_water
   mapping.rs      shared field mapping extracted from json_api.rs
   filters.rs      fixed condition operators
@@ -728,44 +728,44 @@ The migration tool:
 
 ### Phase 4 — hydration
 
-- [ ] `expand` step with concurrency, item cap, partial failures, and warnings.
-- [ ] Pipeline templates for Hacker News list/search modes.
-- [ ] Migration mapping and behavior comparison tests.
+- [x] `expand` step with concurrency, item cap, partial failures, and warnings.
+- [x] Pipeline templates for Hacker News list/search modes.
+- [x] Migration mapping and behavior comparison tests.
 
 ### Phase 5 — filters, transforms, fallback
 
-- [ ] Language detection and filtering transform.
-- [ ] Media filtering transform.
-- [ ] Fixed transforms needed by Steam and Civitai.
-- [ ] `fallback` step with explicit trigger reasons.
-- [ ] Pipeline templates for Steam and Civitai.
-- [ ] Migration mappings and behavior comparison tests.
+- [x] Language detection and filtering transform.
+- [x] Media filtering transform.
+- [x] Fixed transforms needed by Steam and Civitai.
+- [x] `fallback` step with explicit trigger reasons.
+- [x] Pipeline templates for Steam and Civitai.
+- [x] Migration mappings and behavior comparison tests.
 
 ### Phase 6 — auth and resolution
 
-- [ ] Wire the shared rate limiter through `FetchContext`.
-- [ ] Auth injection and redaction.
-- [ ] `resolve` step for JSON, regex, and URL parts.
-- [ ] Pipeline templates for YouTube and Twitch.
-- [ ] Migration mappings and behavior comparison tests.
+- [x] Wire the shared rate limiter through `FetchContext`.
+- [x] Auth injection and redaction.
+- [x] `resolve` step for JSON, regex, and URL parts.
+- [x] Pipeline templates for YouTube and Twitch.
+- [x] Migration mappings and behavior comparison tests.
 
 ### Phase 7 — social protocols
 
-- [ ] AT Protocol mapping transform for Bluesky.
-- [ ] ActivityPub/Mastodon/Lemmy/PieFed mapping transforms.
-- [ ] Link-header and cursor pagination for social feeds.
-- [ ] Community/feed ID resolution where needed.
-- [ ] Pipeline templates for Bluesky, Mastodon, Lemmy, and PieFed.
-- [ ] Migration mappings and behavior comparison tests.
+- [x] AT Protocol mapping transform for Bluesky.
+- [x] ActivityPub/Mastodon/Lemmy/PieFed mapping transforms.
+- [x] Link-header and cursor pagination for social feeds.
+- [x] Community/feed ID resolution where needed.
+- [x] Pipeline templates for Bluesky, Mastodon, Lemmy, and PieFed.
+- [x] Migration mappings and behavior comparison tests.
 
 ### Phase 8 — sampler
 
-- [ ] Decide whether Wander becomes a `sample` step or a sampler sub-engine
+- [x] Decide whether Wander becomes a `sample` step or a sampler sub-engine
   inside the pipeline.
-- [ ] Preserve deck selection, samples per deck, language, and dedupe behavior.
-- [ ] Make sampling deterministic in tests and avoid duplicate items across
+- [x] Preserve deck selection, samples per deck, language, and dedupe behavior.
+- [x] Make sampling deterministic in tests and avoid duplicate items across
   decks.
-- [ ] Pipeline template and migration mapping for Wander.
+- [x] Pipeline template and migration mapping for Wander.
 
 ### Phase 9 — migration tool and local DB conversion
 
@@ -1127,10 +1127,10 @@ old implementation once the pipeline and migration mapping are verified.
 - [x] Phase 1 primitives + schema columns + templates.
 - [x] Phase 2 single-request pipeline + one engine.
 - [x] Phase 3 cursors/backfill + HF/AniList.
-- [ ] Phase 4 hydration + HN.
-- [ ] Phase 5 filters/transforms/fallback + Steam/Civitai.
-- [ ] Phase 6 auth/resolve + YouTube/Twitch.
-- [ ] Phase 7 social protocols.
-- [ ] Phase 8 Wander sampler.
+- [x] Phase 4 hydration + HN.
+- [x] Phase 5 filters/transforms/fallback + Steam/Civitai.
+- [x] Phase 6 auth/resolve + YouTube/Twitch.
+- [x] Phase 7 social protocols.
+- [x] Phase 8 Wander sampler.
 - [ ] Phase 9 one-time DB migration and live audit.
 - [ ] Phase 10 delete old adapters, docs, requested release.

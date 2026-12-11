@@ -3,6 +3,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
+use futures::stream::{self, StreamExt};
+use rand::seq::SliceRandom;
+use rand::{SeedableRng, rngs::StdRng};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -19,12 +23,14 @@ use crate::{
 use super::{
     PipelineError,
     budget::Budget,
-    mapping, path,
+    filter, mapping, path,
     schema::{
-        Auth, AuthInject, Compare, Direction, HighWaterUpdate, HttpMethod, HttpStep, MapStep,
-        Pagination, PaginationKind, ParseMode, Pipeline, Step,
+        Auth, AuthInject, Compare, Direction, ExpandStep, Extract, FallbackStep, FallbackTrigger,
+        FilterStep, HighWaterUpdate, HttpMethod, HttpStep, MapStep, Pagination, PaginationKind,
+        ParseMode, Pipeline, ResolveStep, SampleStep, Step, TransformStep,
     },
     template::Template,
+    transform,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +78,14 @@ struct PageState {
     cursor_value: Option<Value>,
     url_override: Option<String>,
 }
+
+struct ExpandTarget {
+    index: usize,
+    url: String,
+    host: String,
+}
+
+type ExpandFetch = (usize, Result<Value, AdapterError>, usize);
 
 struct PageOutcome {
     items: Vec<NormalizedItem>,
@@ -348,8 +362,14 @@ impl Runner<'_> {
         };
         self.output_json(from)
             .and_then(|value| path::resolve(value, path))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .is_some_and(|value| match value {
+                Value::Bool(value) => *value,
+                Value::String(value) => !value.trim().is_empty(),
+                Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+                Value::Array(values) => !values.is_empty(),
+                Value::Object(values) => !values.is_empty(),
+                Value::Null => false,
+            })
     }
 
     fn finish_pagination(
@@ -508,15 +528,386 @@ impl Runner<'_> {
         match step {
             Step::Http(step) => self.http(step).await,
             Step::Feed(step) => self.feed(step).await,
+            Step::Expand(step) => self.expand(step).await,
+            Step::Filter(step) => self.filter(step),
             Step::Map(step) => self.map(step),
-            Step::Expand(_)
-            | Step::Resolve(_)
-            | Step::Filter(_)
-            | Step::Fallback(_)
-            | Step::Sample(_) => Err(AdapterError::InvalidConfig(
-                "this step type is not available in the phase 2 runner".to_string(),
-            )),
+            Step::Resolve(step) => self.resolve(step).await,
+            Step::Transform(step) => self.transform(step),
+            Step::Fallback(step) => self.fallback(step).await,
+            Step::Sample(step) => self.sample(step),
         }
+    }
+
+    async fn resolve(&mut self, step: &ResolveStep) -> Result<StepOutcome, AdapterError> {
+        let source = self.reference_value(&step.from).ok_or_else(|| {
+            AdapterError::InvalidConfig(format!("resolve.from `{}` was not found", step.from))
+        })?;
+        let value = path::scalar_string(&source).ok_or_else(|| {
+            AdapterError::InvalidConfig("resolve.from must resolve to a scalar".to_string())
+        })?;
+        let mut vars = self.vars();
+        if let Value::Object(map) = &mut vars {
+            map.insert("value".to_string(), Value::String(value.clone()));
+        }
+        let mut url = render_string(&step.fetch, &vars)?;
+        checking_url(&url)?;
+        let host = host_of(&url)?;
+        let max_bytes = self.pipeline.limits.max_response_bytes;
+        self.budget
+            .begin_request()
+            .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+        self.requests += 1;
+        self.wait_for_host(&host).await;
+
+        let injection = self.auth_injection(step.auth.as_ref(), &vars).await?;
+        if let Some((name, value)) = &injection.query {
+            append_query_pair(&mut url, name, value)?;
+        }
+        let headers: Vec<(&str, &str)> = injection
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let response = self
+            .ctx
+            .client
+            .get(&url, &headers, max_bytes)
+            .await
+            .map_err(AdapterError::from)?;
+        self.budget
+            .add_bytes(response.body.len())
+            .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+        if !response.is_success() {
+            return Err(AdapterError::from(HttpError::Status {
+                status: response.status,
+                retry_after: response.retry_after,
+            }));
+        }
+
+        let extracted = match &step.extract {
+            Extract::Json { path: item_path } => {
+                let value: Value = serde_json::from_slice(&response.body)
+                    .map_err(|error| AdapterError::Parse(error.to_string()))?;
+                path::resolve(&value, item_path).cloned().ok_or_else(|| {
+                    AdapterError::Parse(format!("resolve.extract.path `{item_path}` was not found"))
+                })?
+            }
+            Extract::Regex { pattern, group } => {
+                let text = String::from_utf8_lossy(&response.body);
+                let regex = Regex::new(pattern).map_err(|error| {
+                    AdapterError::InvalidConfig(format!("invalid resolve regex: {error}"))
+                })?;
+                let group = group.unwrap_or(1);
+                let mut matches = regex.captures_iter(&text);
+                let first = matches
+                    .next()
+                    .ok_or_else(|| AdapterError::Parse("resolve regex had no match".to_string()))?;
+                if !step.first && matches.next().is_some() {
+                    return Err(AdapterError::Parse(
+                        "resolve regex had multiple matches".to_string(),
+                    ));
+                }
+                Value::String(
+                    first
+                        .get(group)
+                        .map(|value| value.as_str())
+                        .ok_or_else(|| {
+                            AdapterError::Parse(format!(
+                                "resolve regex capture group {group} was not found"
+                            ))
+                        })?
+                        .to_string(),
+                )
+            }
+            Extract::UrlPart { part } => {
+                let parsed = Url::parse(&value).map_err(|error| {
+                    AdapterError::Parse(format!("resolve URL is invalid: {error}"))
+                })?;
+                let part = match part.as_str() {
+                    "host" => parsed.host_str().unwrap_or_default().to_string(),
+                    "path" => parsed.path().to_string(),
+                    "query" => parsed.query().unwrap_or_default().to_string(),
+                    "fragment" => parsed.fragment().unwrap_or_default().to_string(),
+                    _ => String::new(),
+                };
+                Value::String(part)
+            }
+        };
+        let extracted = match step.transform.as_deref() {
+            Some(name) => transform::apply(name, &extracted, &step.params)
+                .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?,
+            None => extracted,
+        };
+        Ok(StepOutcome::Output(OutputValue::Json {
+            value: extracted,
+            base_url: url,
+            link: None,
+        }))
+    }
+
+    fn reference_value(&self, from: &str) -> Option<Value> {
+        let first = path::first_segment(from)?;
+        if let Some(OutputValue::Json { value, .. }) = self.outputs.get(first) {
+            let rest = from
+                .strip_prefix(first)
+                .unwrap_or_default()
+                .trim_start_matches('.');
+            return path::resolve(value, rest).cloned();
+        }
+        let vars = self.vars();
+        path::resolve(&vars, from).cloned()
+    }
+
+    fn transform(&mut self, step: &TransformStep) -> Result<StepOutcome, AdapterError> {
+        let value = self.reference_value(&step.from).ok_or_else(|| {
+            AdapterError::InvalidConfig(format!("transform.from `{}` was not found", step.from))
+        })?;
+        let value = transform::apply(&step.transform, &value, &step.params)
+            .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+        let base_url = self
+            .outputs
+            .get(path::first_segment(&step.from).unwrap_or_default())
+            .and_then(|output| match output {
+                OutputValue::Json { base_url, .. } => Some(base_url.clone()),
+                OutputValue::Items(_) => None,
+            })
+            .unwrap_or_default();
+        Ok(StepOutcome::Output(OutputValue::Json {
+            value,
+            base_url,
+            link: None,
+        }))
+    }
+
+    async fn fallback(&mut self, step: &FallbackStep) -> Result<StepOutcome, AdapterError> {
+        let mut last_error = None;
+        for branch in &step.branches {
+            let Some(last) = branch.steps.last() else {
+                continue;
+            };
+            let mut branch_error = None;
+            for branch_step in &branch.steps {
+                match Box::pin(self.execute(branch_step)).await {
+                    Ok(StepOutcome::NotModified) => {
+                        self.trace.push(TraceStep {
+                            id: branch_step.id().to_string(),
+                            step_type: step_type(branch_step),
+                            items: None,
+                            not_modified: true,
+                        });
+                        return Ok(StepOutcome::NotModified);
+                    }
+                    Ok(StepOutcome::Output(output)) => {
+                        self.trace.push(TraceStep {
+                            id: branch_step.id().to_string(),
+                            step_type: step_type(branch_step),
+                            items: output.item_count(),
+                            not_modified: false,
+                        });
+                        self.outputs.insert(branch_step.id().to_string(), output);
+                    }
+                    Err(error) => {
+                        branch_error = Some(error);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(error) = branch_error {
+                if !fallback_triggers(&step.on, Some(&error), false) {
+                    return Err(error);
+                }
+                self.warnings
+                    .push(format!("fallback branch failed: {error}"));
+                last_error = Some(error);
+                continue;
+            }
+
+            let output = self.outputs.remove(last.id());
+            match output {
+                Some(output) if output.item_count() == Some(0) => {
+                    if fallback_triggers(&step.on, None, true) {
+                        self.warnings
+                            .push("fallback branch returned no items".to_string());
+                        continue;
+                    }
+                    return Ok(StepOutcome::Output(output));
+                }
+                Some(output) => return Ok(StepOutcome::Output(output)),
+                None => {
+                    let error = AdapterError::InvalidConfig(
+                        "fallback branch produced no output".to_string(),
+                    );
+                    if !fallback_triggers(&step.on, Some(&error), false) {
+                        return Err(error);
+                    }
+                    self.warnings
+                        .push(format!("fallback branch failed: {error}"));
+                    last_error = Some(error);
+                }
+            }
+        }
+
+        if let Some(error) = last_error {
+            return Err(error);
+        }
+        Ok(StepOutcome::Output(OutputValue::Items(Vec::new())))
+    }
+
+    async fn expand(&mut self, step: &ExpandStep) -> Result<StepOutcome, AdapterError> {
+        let Some(OutputValue::Json {
+            value, base_url, ..
+        }) = self.outputs.get(&step.from)
+        else {
+            return Err(AdapterError::InvalidConfig(format!(
+                "expand.from must reference a JSON step; `{}` is missing",
+                step.from
+            )));
+        };
+        let base_url = base_url.clone();
+        let items = value.as_array().ok_or_else(|| {
+            AdapterError::Parse("expand.from did not point at a JSON array".to_string())
+        })?;
+        let cap = step
+            .max_items
+            .unwrap_or(self.pipeline.limits.max_fanout)
+            .min(self.pipeline.limits.max_fanout);
+        let selected: Vec<Value> = items.iter().take(cap).cloned().collect();
+        let base_vars = self.vars();
+        let mut outcomes = Vec::new();
+        let mut targets = Vec::new();
+
+        for (index, item) in selected.iter().enumerate() {
+            let mut vars = base_vars.clone();
+            if let Value::Object(map) = &mut vars {
+                map.insert("item".to_string(), item.clone());
+            }
+            let rendered = render_string(&step.url, &vars).and_then(|url| {
+                checking_url(&url)?;
+                let host = host_of(&url)?;
+                Ok((url, host))
+            });
+            match rendered {
+                Ok((url, host)) => targets.push(ExpandTarget { index, url, host }),
+                Err(error) => outcomes.push((index, Err(error))),
+            }
+        }
+
+        if !targets.is_empty() {
+            for _ in &targets {
+                self.budget
+                    .begin_request()
+                    .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+            }
+            self.requests += targets.len();
+            let client = self.ctx.client;
+            let limiter = self.ctx.limiter;
+            let max_bytes = self.pipeline.limits.max_response_bytes;
+            let remaining = self.budget.remaining_duration();
+            let fetched = fetch_expand_targets(
+                targets,
+                step.concurrency,
+                remaining,
+                move |target| async move {
+                    if let Some(limiter) = limiter {
+                        limiter.wait(&target.host, Duration::from_millis(750)).await;
+                    }
+                    let response = client.get(&target.url, &[], max_bytes).await;
+                    let (result, bytes) = match response {
+                        Ok(response) => {
+                            let bytes = response.body.len();
+                            let result = if response.is_success() {
+                                serde_json::from_slice::<Value>(&response.body)
+                                    .map_err(|error| AdapterError::Parse(error.to_string()))
+                            } else {
+                                Err(AdapterError::from(HttpError::Status {
+                                    status: response.status,
+                                    retry_after: response.retry_after,
+                                }))
+                            };
+                            (result, bytes)
+                        }
+                        Err(error) => (Err(AdapterError::from(error)), 0),
+                    };
+                    (target.index, result, bytes)
+                },
+            )
+            .await?;
+            for (index, result, bytes) in fetched {
+                if bytes > 0 {
+                    self.budget
+                        .add_bytes(bytes)
+                        .map_err(|error| AdapterError::InvalidConfig(error.to_string()))?;
+                }
+                outcomes.push((index, result));
+            }
+        }
+
+        let (values, warnings) = merge_expand_outcomes(selected.len(), outcomes, step.skip_nulls)?;
+        self.warnings.extend(warnings);
+        Ok(StepOutcome::Output(OutputValue::Json {
+            value: Value::Array(values),
+            base_url,
+            link: None,
+        }))
+    }
+
+    fn sample(&mut self, step: &SampleStep) -> Result<StepOutcome, AdapterError> {
+        use std::collections::HashSet;
+
+        let mut rng = step
+            .seed
+            .map(StdRng::seed_from_u64)
+            .unwrap_or_else(StdRng::from_os_rng);
+        let mut selected = Vec::new();
+        let mut seen = HashSet::new();
+        for from in &step.from {
+            let Some(OutputValue::Items(items)) = self.outputs.get(from) else {
+                continue;
+            };
+            let mut items = items.clone();
+            items.shuffle(&mut rng);
+            for item in items.into_iter().take(step.samples) {
+                if seen.insert(item.external_id.clone()) {
+                    selected.push(item);
+                }
+            }
+        }
+        selected.truncate(
+            self.pipeline
+                .limits
+                .max_items
+                .min(self.ctx.max_items.max(1)),
+        );
+        Ok(StepOutcome::Output(OutputValue::Items(selected)))
+    }
+
+    fn filter(&mut self, step: &FilterStep) -> Result<StepOutcome, AdapterError> {
+        let Some(OutputValue::Json {
+            value,
+            base_url,
+            link,
+        }) = self.outputs.get(&step.from)
+        else {
+            return Err(AdapterError::InvalidConfig(
+                "filter.from must reference a JSON step".to_string(),
+            ));
+        };
+        let items = match step.path.as_deref() {
+            Some(path) => path::resolve(value, path).ok_or_else(|| {
+                AdapterError::Parse(format!("filter.path `{path}` was not found"))
+            })?,
+            None => value,
+        };
+        let items = items.as_array().ok_or_else(|| {
+            AdapterError::Parse("filter.from did not point at a JSON array".to_string())
+        })?;
+        let filtered = filter::filter(items, &step.conditions, step.mode);
+        Ok(StepOutcome::Output(OutputValue::Json {
+            value: Value::Array(filtered),
+            base_url: base_url.clone(),
+            link: link.clone(),
+        }))
     }
 
     async fn http(&mut self, step: &HttpStep) -> Result<StepOutcome, AdapterError> {
@@ -650,7 +1041,24 @@ impl Runner<'_> {
             self.last_modified = result.last_modified.take();
         }
         self.warnings.extend(result.warnings);
-        Ok(StepOutcome::Output(OutputValue::Items(result.items)))
+        let mut items = result.items;
+        for item in &mut items {
+            for tag in &step.static_tags {
+                let tag = tag.trim();
+                if !tag.is_empty()
+                    && !item
+                        .tags
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(tag))
+                {
+                    item.tags.push(tag.to_string());
+                }
+            }
+            if item.language.is_none() {
+                item.language = step.default_language.clone();
+            }
+        }
+        Ok(StepOutcome::Output(OutputValue::Items(items)))
     }
 
     fn map(&mut self, step: &MapStep) -> Result<StepOutcome, AdapterError> {
@@ -731,6 +1139,13 @@ impl Runner<'_> {
         vars.insert("config".to_string(), self.config.clone());
         vars.insert("cursor".to_string(), cursor_data(self.ctx.cursor));
         vars.insert("backfill".to_string(), cursor_data(self.ctx.backfill));
+        let mut steps = Map::new();
+        for (id, output) in &self.outputs {
+            if let OutputValue::Json { value, .. } = output {
+                steps.insert(id.clone(), value.clone());
+            }
+        }
+        vars.insert("steps".to_string(), Value::Object(steps));
         vars.insert(
             "cursor_value".to_string(),
             self.page_state.cursor_value.clone().unwrap_or(Value::Null),
@@ -742,6 +1157,10 @@ impl Runner<'_> {
         vars.insert("page".to_string(), json!(self.page_state.page));
         vars.insert("limit".to_string(), json!(self.ctx.max_items));
         vars.insert("now".to_string(), json!(Utc::now().to_rfc3339()));
+        vars.insert(
+            "today".to_string(),
+            json!(Utc::now().date_naive().format("%Y-%m-%d").to_string()),
+        );
         vars.insert(
             "today".to_string(),
             json!(Utc::now().date_naive().to_string()),
@@ -810,13 +1229,19 @@ impl Runner<'_> {
             .await
             .map_err(|error| AdapterError::Auth(error.to_string()))?;
         match auth.inject {
-            AuthInject::Bearer => Ok(AuthInjection {
-                headers: vec![(
+            AuthInject::Bearer => {
+                let mut headers = vec![(
                     "Authorization".to_string(),
                     format!("Bearer {}", token.access_token),
-                )],
-                query: None,
-            }),
+                )];
+                if auth.provider == crate::auth::TWITCH_PROVIDER {
+                    headers.push(("Client-Id".to_string(), token.client_id.clone()));
+                }
+                Ok(AuthInjection {
+                    headers,
+                    query: None,
+                })
+            }
             AuthInject::Header => {
                 let name = auth.name.clone().ok_or_else(|| {
                     AdapterError::InvalidConfig(
@@ -837,6 +1262,95 @@ impl Runner<'_> {
                     token.access_token,
                 )),
             }),
+        }
+    }
+}
+
+async fn fetch_expand_targets<F, Fut>(
+    targets: Vec<ExpandTarget>,
+    concurrency: usize,
+    timeout: Duration,
+    fetch: F,
+) -> Result<Vec<ExpandFetch>, AdapterError>
+where
+    F: Fn(ExpandTarget) -> Fut,
+    Fut: std::future::Future<Output = ExpandFetch>,
+{
+    let concurrency = concurrency.max(1).min(targets.len().max(1));
+    let work = stream::iter(targets)
+        .map(fetch)
+        .buffer_unordered(concurrency)
+        .collect::<Vec<_>>();
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| AdapterError::InvalidConfig("pipeline exceeded its time budget".to_string()))
+}
+
+fn merge_expand_outcomes(
+    len: usize,
+    outcomes: Vec<(usize, Result<Value, AdapterError>)>,
+    skip_nulls: bool,
+) -> Result<(Vec<Value>, Vec<String>), AdapterError> {
+    let mut slots: Vec<Option<Result<Value, AdapterError>>> = (0..len).map(|_| None).collect();
+    for (index, outcome) in outcomes {
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Some(outcome);
+        }
+    }
+
+    let mut values = Vec::new();
+    let mut warnings = Vec::new();
+    let mut successes = 0usize;
+    let mut failures = 0usize;
+    let mut first_error = None;
+    for slot in slots {
+        match slot {
+            Some(Ok(value)) => {
+                successes += 1;
+                if !(skip_nulls && value.is_null()) {
+                    values.push(value);
+                }
+            }
+            Some(Err(error)) => {
+                failures += 1;
+                warnings.push(error.to_string());
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            None => {}
+        }
+    }
+    if successes == 0
+        && failures > 0
+        && let Some(error) = first_error
+    {
+        return Err(error);
+    }
+    Ok((values, warnings))
+}
+
+fn fallback_triggers(
+    triggers: &[FallbackTrigger],
+    error: Option<&AdapterError>,
+    empty: bool,
+) -> bool {
+    if empty {
+        return triggers.contains(&FallbackTrigger::Empty);
+    }
+    let Some(error) = error else {
+        return false;
+    };
+    match error {
+        AdapterError::Parse(_) => {
+            triggers.contains(&FallbackTrigger::ParseError)
+                || triggers.contains(&FallbackTrigger::AnyError)
+        }
+        AdapterError::RateLimited { .. } => triggers.contains(&FallbackTrigger::AnyError),
+        AdapterError::InvalidConfig(_) => triggers.contains(&FallbackTrigger::AnyError),
+        _ => {
+            triggers.contains(&FallbackTrigger::HttpError)
+                || triggers.contains(&FallbackTrigger::AnyError)
         }
     }
 }
@@ -1081,6 +1595,7 @@ fn step_type(step: &Step) -> &'static str {
         Step::Feed(_) => "feed",
         Step::Expand(_) => "expand",
         Step::Resolve(_) => "resolve",
+        Step::Transform(_) => "transform",
         Step::Filter(_) => "filter",
         Step::Map(_) => "map",
         Step::Fallback(_) => "fallback",
@@ -1092,6 +1607,232 @@ fn step_type(step: &Step) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn expand_fetch_respects_concurrency_and_merges_in_input_order() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let targets: Vec<ExpandTarget> = (0..5)
+            .map(|index| ExpandTarget {
+                index,
+                url: format!("https://example.com/{index}"),
+                host: "example.com".to_string(),
+            })
+            .collect();
+        let fetched = fetch_expand_targets(targets, 2, Duration::from_secs(5), {
+            let active = active.clone();
+            let peak = peak.clone();
+            move |target| {
+                let active = active.clone();
+                let peak = peak.clone();
+                async move {
+                    let running = active.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    peak.fetch_max(running, AtomicOrdering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    active.fetch_sub(1, AtomicOrdering::SeqCst);
+                    (target.index, Ok(json!(target.index)), 0)
+                }
+            }
+        })
+        .await
+        .expect("expand");
+        assert!(peak.load(AtomicOrdering::SeqCst) <= 2);
+        let fetched = fetched
+            .into_iter()
+            .map(|(index, result, _)| (index, result))
+            .collect();
+        let (values, warnings) = merge_expand_outcomes(5, fetched, true).expect("merge");
+        assert!(warnings.is_empty());
+        assert_eq!(
+            values,
+            vec![json!(0), json!(1), json!(2), json!(3), json!(4)]
+        );
+    }
+
+    #[test]
+    fn fallback_triggers_classify_errors() {
+        let steam = [
+            FallbackTrigger::HttpError,
+            FallbackTrigger::ParseError,
+            FallbackTrigger::Empty,
+        ];
+        assert!(fallback_triggers(
+            &steam,
+            Some(&AdapterError::Transient("network".to_string())),
+            false
+        ));
+        assert!(fallback_triggers(
+            &steam,
+            Some(&AdapterError::Parse("bad json".to_string())),
+            false
+        ));
+        assert!(!fallback_triggers(
+            &steam,
+            Some(&AdapterError::RateLimited {
+                message: "HTTP 429".to_string(),
+                retry_after: None,
+            }),
+            false
+        ));
+        assert!(fallback_triggers(&steam, None, true));
+        assert!(!fallback_triggers(
+            &[FallbackTrigger::AnyError],
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn expand_merge_handles_partial_failures_nulls_and_all_failures() {
+        let (values, warnings) = merge_expand_outcomes(
+            3,
+            vec![
+                (0, Ok(json!({ "id": 1 }))),
+                (1, Err(AdapterError::Transient("boom".to_string()))),
+                (2, Ok(json!(null))),
+            ],
+            true,
+        )
+        .expect("partial");
+        assert_eq!(values, vec![json!({ "id": 1 })]);
+        assert_eq!(warnings.len(), 1);
+
+        let (values, warnings) =
+            merge_expand_outcomes(2, vec![(0, Ok(json!(null))), (1, Ok(json!("ok")))], false)
+                .expect("nulls kept");
+        assert_eq!(values, vec![json!(null), json!("ok")]);
+        assert!(warnings.is_empty());
+
+        let all_failed = merge_expand_outcomes(
+            2,
+            vec![
+                (0, Err(AdapterError::Permanent("gone".to_string()))),
+                (1, Err(AdapterError::Parse("bad".to_string()))),
+            ],
+            true,
+        );
+        assert!(all_failed.is_err());
+    }
+
+    #[tokio::test]
+    async fn sample_step_dedupes_across_sources_and_is_seeded() {
+        use crate::auth::AuthManager;
+        use crate::http_client::SafeClient;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        fn item(id: &str) -> NormalizedItem {
+            NormalizedItem {
+                external_id: id.to_string(),
+                url: Some(format!("https://example.com/{id}")),
+                dedupe_url: None,
+                title: id.to_string(),
+                author: None,
+                author_url: None,
+                published_at: None,
+                summary_html: None,
+                content_warning: None,
+                sensitive_media: false,
+                content_html: None,
+                content_text: None,
+                language: None,
+                tags: Vec::new(),
+                media: Vec::new(),
+                score: None,
+                comments_count: None,
+                raw_json: None,
+            }
+        }
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let auth = AuthManager::new(pool);
+        let client = SafeClient::new("test");
+        let config = json!({});
+        let pipeline = Pipeline::default();
+        let ctx = FetchContext {
+            client: &client,
+            auth: auth.as_ref(),
+            limiter: None,
+            config: &config,
+            cursor: None,
+            backfill: None,
+            oldest_external_id: None,
+            mode: FetchMode::Scheduled,
+            etag: None,
+            last_modified: None,
+            max_items: 10,
+        };
+        let step = SampleStep {
+            id: "items".to_string(),
+            samples: 2,
+            from: vec!["a".to_string(), "b".to_string()],
+            seed: Some(7),
+        };
+        let run = || {
+            let mut runner = Runner {
+                ctx: &ctx,
+                config: &config,
+                pipeline: &pipeline,
+                outputs: HashMap::new(),
+                warnings: Vec::new(),
+                budget: Budget::new(&pipeline.limits),
+                requests: 0,
+                etag: None,
+                last_modified: None,
+                trace: Vec::new(),
+                page_state: PageState::default(),
+                high_water: None,
+            };
+            runner.outputs.insert(
+                "a".to_string(),
+                OutputValue::Items(vec![item("x"), item("y"), item("z")]),
+            );
+            runner.outputs.insert(
+                "b".to_string(),
+                OutputValue::Items(vec![item("x"), item("w")]),
+            );
+            runner
+        };
+        let first = run().sample(&step).expect("sample");
+        let second = run().sample(&step).expect("sample");
+        let ids = |output: StepOutcome| match output {
+            StepOutcome::Output(OutputValue::Items(items)) => items
+                .into_iter()
+                .map(|item| item.external_id)
+                .collect::<Vec<_>>(),
+            _ => panic!("items"),
+        };
+        let first = ids(first);
+        let second = ids(second);
+        assert_eq!(first, second);
+        let mut unique = first.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), first.len());
+        assert!(first.len() <= 4);
+    }
+
+    #[tokio::test]
+    async fn expand_fetch_times_out() {
+        let targets = vec![ExpandTarget {
+            index: 0,
+            url: "https://example.com/0".to_string(),
+            host: "example.com".to_string(),
+        }];
+        let result =
+            fetch_expand_targets(targets, 1, Duration::from_millis(1), |target| async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                (target.index, Ok(json!(1)), 0)
+            })
+            .await;
+        assert!(result.is_err());
+    }
 
     #[test]
     fn renders_typed_and_nested_json_templates() {

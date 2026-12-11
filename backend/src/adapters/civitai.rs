@@ -322,6 +322,7 @@ fn map_model(model: CivitaiModel, site: &str, include_nsfw: bool) -> Option<Norm
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn skips_nsfw_models_when_disabled() {
@@ -392,35 +393,124 @@ mod tests {
     }
 
     #[test]
-    fn marks_included_nsfw_models_as_sensitive() {
-        let model = CivitaiModel {
-            id: 12,
-            name: "NSFW model".to_string(),
-            description: String::new(),
-            kind: "LORA".to_string(),
-            nsfw: true,
-            tags: Vec::new(),
-            creator: None,
-            stats: None,
-            versions: vec![CivitaiVersion {
-                id: 13,
-                name: "v1".to_string(),
-                published_at: None,
-                base_model: None,
-                images: vec![CivitaiImage {
-                    url: "https://example.com/nsfw.jpg".to_string(),
-                    nsfw_level: 4,
-                    width: None,
-                    height: None,
-                    minor: false,
-                    poi: false,
-                }],
-                stats: None,
-            }],
+    fn pipeline_mapping_matches_safe_civitai_model() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "id": 7,
+            "name": "A model",
+            "description": "<p>About</p>",
+            "type": "Checkpoint",
+            "nsfw": false,
+            "tags": ["art"],
+            "creator": { "username": "alice" },
+            "stats": { "downloadCount": 123, "thumbsUpCount": 10, "commentCount": 2 },
+            "modelVersions": [{
+                "id": 8,
+                "name": "v1",
+                "publishedAt": "2026-12-01T00:00:00Z",
+                "baseModel": "SDXL",
+                "images": [
+                    { "url": "https://example.com/safe.jpg", "nsfwLevel": 1, "width": 1024, "height": 1024, "minor": false, "poi": false },
+                    { "url": "https://example.com/nsfw.jpg", "nsfwLevel": 4 }
+                ],
+                "stats": null
+            }]
+        });
+        let old = map_model(
+            serde_json::from_value(value.clone()).expect("old model"),
+            "civitai.com",
+            false,
+        )
+        .expect("old maps");
+
+        let template = crate::pipeline::templates::template("civitai").expect("template");
+        let pipeline =
+            (template.build)(&json!({"site": "civitai.com", "limit": 10, "nsfw": false}))
+                .expect("pipeline");
+        let Step::Filter(filter) = &pipeline.steps[1] else {
+            panic!("civitai filter");
         };
-        let mapped = map_model(model, "civitai.red", true).expect("nsfw model maps");
-        assert!(mapped.sensitive_media);
-        assert_eq!(mapped.content_warning, None);
-        assert_eq!(mapped.media.len(), 1);
+        let Step::Map(map) = &pipeline.steps[2] else {
+            panic!("civitai map");
+        };
+        let filtered = crate::pipeline::filter::filter(&[value], &filter.conditions, filter.mode);
+        let new =
+            crate::pipeline::mapping::map_items(&filtered, &map.mapping, "https://civitai.com", 10)
+                .0
+                .remove(0);
+
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.author_url, old.author_url);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.summary_html, old.summary_html);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+        assert_eq!(new.media[0].width, old.media[0].width);
+        assert_eq!(new.media[0].height, old.media[0].height);
+        for tag in &old.tags {
+            assert!(new.tags.contains(tag), "missing tag {tag}");
+        }
+    }
+
+    #[test]
+    fn pipeline_mapping_matches_included_sensitive_civitai_model() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "id": 12,
+            "name": "A model",
+            "description": "",
+            "type": "LORA",
+            "nsfw": true,
+            "tags": [],
+            "creator": { "username": "bob" },
+            "stats": { "downloadCount": 50, "commentCount": 1 },
+            "modelVersions": [{
+                "id": 13,
+                "name": "v1",
+                "publishedAt": "2026-12-02T00:00:00Z",
+                "images": [
+                    { "url": "https://example.com/nsfw.jpg", "nsfwLevel": 4, "width": 512, "height": 512, "minor": false, "poi": false }
+                ]
+            }]
+        });
+        let old = map_model(
+            serde_json::from_value(value.clone()).expect("old model"),
+            "civitai.red",
+            true,
+        )
+        .expect("old maps");
+
+        let template = crate::pipeline::templates::template("civitai").expect("template");
+        let pipeline = (template.build)(&json!({"site": "civitai.red", "limit": 10, "nsfw": true}))
+            .expect("pipeline");
+        let Step::Filter(filter) = &pipeline.steps[1] else {
+            panic!("civitai filter");
+        };
+        let Step::Map(map) = &pipeline.steps[2] else {
+            panic!("civitai map");
+        };
+        let filtered = crate::pipeline::filter::filter(&[value], &filter.conditions, filter.mode);
+        let new =
+            crate::pipeline::mapping::map_items(&filtered, &map.mapping, "https://civitai.red", 10)
+                .0
+                .remove(0);
+
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author_url, old.author_url);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        assert!(new.sensitive_media);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
     }
 }

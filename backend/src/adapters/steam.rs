@@ -324,22 +324,100 @@ mod tests {
     }
 
     #[test]
-    fn validates_steam_language() {
-        let adapter = SteamAdapter;
+    fn pipeline_mapping_matches_steam_news() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "gid": "1",
+            "title": "Update",
+            "url": "https://store.steampowered.com/news/1/",
+            "contents": "The expansion brings a new region and a free update for all players.",
+            "author": "Valve",
+            "date": 1_700_000_000,
+            "feedname": "steam_updates",
+            "feedlabel": "Product Update"
+        });
+        let old = map_news(
+            serde_json::from_value(value.clone()).expect("old news"),
+            440,
+            LANGUAGE_ENGLISH,
+        )
+        .expect("old maps");
+
+        let template = crate::pipeline::templates::template("steam").expect("template");
+        let pipeline =
+            (template.build)(&json!({"app_id": 440, "language": "en"})).expect("pipeline");
+        let Step::Fallback(fallback) = &pipeline.steps[0] else {
+            panic!("steam fallback");
+        };
+        let Step::Filter(filter) = &fallback.branches[0].steps[1] else {
+            panic!("steam filter");
+        };
+        let Step::Map(map) = &fallback.branches[0].steps[2] else {
+            panic!("steam map");
+        };
+        let payload = json!({ "appnews": { "newsitems": [value] } });
+        let items = crate::pipeline::path::resolve(&payload, "appnews.newsitems")
+            .and_then(serde_json::Value::as_array)
+            .expect("items");
+        let filtered = crate::pipeline::filter::filter(items, &filter.conditions, filter.mode);
+        let new = crate::pipeline::mapping::map_items(
+            &filtered,
+            &map.mapping,
+            "https://api.steampowered.com",
+            10,
+        )
+        .0
+        .remove(0);
+
+        assert_eq!(new.external_id, old.external_id);
+        assert_eq!(new.title, old.title);
+        assert_eq!(new.url, old.url);
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.content_text, old.content_text);
+        assert_eq!(new.language, old.language);
+        assert_eq!(new.sensitive_media, old.sensitive_media);
+        for tag in &old.tags {
+            assert!(new.tags.contains(tag), "missing tag {tag}");
+        }
+    }
+
+    #[test]
+    fn pipeline_language_filter_matches_steam() {
+        use crate::pipeline::schema::Step;
+
+        let russian = json!({
+            "gid": "ru",
+            "title": "Дополнение Sea of Sorrow выходит в декабре",
+            "contents": "<strong>Valve</strong> <a href=\"https://store.steampowered.com/steamawards\">объявила</a> победителей Премии Steam 2025 года. Главным сюрпризом стало то, что награду «Игра года» получила Hollow Knight: Silksong.",
+            "feedname": "Gamemag.ru"
+        });
         assert!(
-            adapter
-                .validate(&serde_json::json!({"app_id": 440, "language": "en"}))
-                .is_ok()
+            map_news(
+                serde_json::from_value(russian.clone()).expect("news"),
+                1030300,
+                LANGUAGE_ENGLISH
+            )
+            .is_none()
         );
-        assert!(
-            adapter
-                .validate(&serde_json::json!({"app_id": 440, "language": "all"}))
-                .is_ok()
-        );
-        assert!(
-            adapter
-                .validate(&serde_json::json!({"app_id": 440, "language": "fr"}))
-                .is_err()
-        );
+
+        let template = crate::pipeline::templates::template("steam").expect("template");
+        let pipeline =
+            (template.build)(&json!({"app_id": 1030300, "language": "en"})).expect("pipeline");
+        let Step::Fallback(fallback) = &pipeline.steps[0] else {
+            panic!("steam fallback");
+        };
+        let Step::Map(map) = &fallback.branches[0].steps[2] else {
+            panic!("steam map");
+        };
+        let mapped = crate::pipeline::mapping::map_items(
+            &[russian],
+            &map.mapping,
+            "https://api.steampowered.com",
+            10,
+        )
+        .0;
+        assert!(mapped.is_empty());
     }
 }

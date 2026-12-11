@@ -121,21 +121,6 @@ pub fn auth_provider(pipeline: &Pipeline) -> Result<Option<&'static str>, Adapte
     Ok(None)
 }
 
-pub fn primary_host(pipeline: &Pipeline) -> Result<String, AdapterError> {
-    for step in &pipeline.steps {
-        let Some(url) = step_url(step) else {
-            continue;
-        };
-        let candidate = url.split('{').next().unwrap_or(url);
-        if let Ok(host) = host_of(candidate) {
-            return Ok(host);
-        }
-    }
-    Err(AdapterError::InvalidConfig(
-        "pipeline needs an HTTP or feed URL".to_string(),
-    ))
-}
-
 fn step_auth(step: &Step) -> Option<&crate::pipeline::schema::Auth> {
     match step {
         Step::Http(step) => step.auth.as_ref(),
@@ -143,21 +128,40 @@ fn step_auth(step: &Step) -> Option<&crate::pipeline::schema::Auth> {
     }
 }
 
-fn step_url(step: &Step) -> Option<&str> {
+pub fn primary_host(pipeline: &Pipeline) -> Result<String, AdapterError> {
+    for step in &pipeline.steps {
+        for url in step_urls(step) {
+            let candidate = url.split('{').next().unwrap_or(url);
+            if let Ok(host) = host_of(candidate) {
+                return Ok(host);
+            }
+        }
+    }
+    Err(AdapterError::InvalidConfig(
+        "pipeline needs an HTTP or feed URL".to_string(),
+    ))
+}
+
+fn step_urls(step: &Step) -> Vec<&str> {
     match step {
-        Step::Http(HttpStep { url, .. }) => Some(url),
-        Step::Feed(step) => Some(&step.url),
-        _ => None,
+        Step::Http(HttpStep { url, .. }) => vec![url],
+        Step::Feed(step) => vec![&step.url],
+        Step::Resolve(step) => vec![&step.fetch],
+        Step::Fallback(step) => step
+            .branches
+            .iter()
+            .flat_map(|branch| branch.steps.iter().flat_map(step_urls))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
 fn validate_static_urls(pipeline: &Pipeline) -> Result<(), AdapterError> {
     for step in &pipeline.steps {
-        let Some(url) = step_url(step) else {
-            continue;
-        };
-        if !url.contains('{') {
-            checking_url(url)?;
+        for url in step_urls(step) {
+            if !url.contains('{') {
+                checking_url(url)?;
+            }
         }
     }
     Ok(())

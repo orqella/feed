@@ -399,6 +399,70 @@ fn extract_media(embed: &Value, media: &mut Vec<Media>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pipeline_mapping_matches_bluesky_post() {
+        use crate::pipeline::schema::Step;
+
+        let value = json!({
+            "post": {
+                "uri": "at://did:plc:abc/app.bsky.feed.post/3n4",
+                "author": { "handle": "alice.bsky.social", "displayName": "Alice" },
+                "record": {
+                    "text": "Hello #rust\nhttps://example.com",
+                    "createdAt": "2026-12-07T12:00:00Z",
+                    "langs": ["en"]
+                },
+                "likeCount": 12,
+                "replyCount": 4,
+                "embed": {
+                    "images": [{ "thumb": "https://cdn.example.com/a.jpg", "alt": "image", "aspectRatio": { "width": 100, "height": 50 } }]
+                }
+            }
+        });
+        let old = map_post(
+            serde_json::from_value(value["post"].clone()).expect("post"),
+            "author",
+        )
+        .expect("old maps");
+        let template = crate::pipeline::templates::template("bluesky").expect("template");
+        let pipeline = (template.build)(&json!({
+            "mode": "author",
+            "actor": "alice.bsky.social",
+            "filter": "posts_no_replies"
+        }))
+        .expect("pipeline");
+        let Step::Map(map) = &pipeline.steps[1] else {
+            panic!("bluesky map");
+        };
+        let wrapper = json!({ "post": value["post"].clone() });
+        let new = crate::pipeline::mapping::map_item(
+            &wrapper,
+            &map.mapping,
+            "https://public.api.bsky.app",
+        )
+        .expect("item");
+        assert_eq!(new.external_id, old.external_id);
+        assert!(new.title.starts_with(&old.title));
+        assert_eq!(
+            new.url.as_deref(),
+            Some("https://bsky.app/profile/alice.bsky.social")
+        );
+        assert!(
+            old.url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://bsky.app/profile/alice.bsky.social"))
+        );
+        assert_eq!(new.author, old.author);
+        assert_eq!(new.published_at, old.published_at);
+        assert_eq!(new.content_text, old.content_text);
+        assert_eq!(new.language, old.language);
+        assert_eq!(new.score, old.score);
+        assert_eq!(new.comments_count, old.comments_count);
+        assert_eq!(new.media.len(), old.media.len());
+        assert_eq!(new.media[0].url, old.media[0].url);
+    }
 
     #[test]
     fn maps_a_post_and_media() {

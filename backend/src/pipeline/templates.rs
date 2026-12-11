@@ -9,9 +9,10 @@ use crate::{
         filter::{Condition, FilterMode, Operator},
         mapping::Mapping,
         schema::{
-            Compare, ContentMode, Direction, ExpandStep, FeedStep, FilterStep, HighWaterUpdate,
-            HttpMethod, HttpStep, Limits, MapStep, Output, Pagination, PaginationKind, ParseMode,
-            Pipeline, Step,
+            Auth, AuthInject, Branch, Compare, ContentMode, Direction, ExpandStep, Extract,
+            FallbackStep, FallbackTrigger, FeedStep, FilterStep, HighWaterUpdate, HttpMethod,
+            HttpStep, Limits, MapStep, Output, Pagination, PaginationKind, ParseMode, Pipeline,
+            ResolveStep, SampleStep, Step, TransformStep,
         },
     },
 };
@@ -186,6 +187,261 @@ pub fn templates() -> Vec<PipelineTemplate> {
             ],
             build: build_hackernews,
         },
+        PipelineTemplate {
+            id: "steam",
+            label: "Steam News",
+            description: "News and announcements for one Steam app, with an RSS fallback.",
+            family: "Games",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 1800,
+            min_interval_seconds: 600,
+            supports_backfill: false,
+            fields: vec![
+                number_field("app_id", "Steam App ID", 440),
+                select_field(
+                    "language",
+                    "Language",
+                    "all",
+                    &[("all", "All languages"), ("en", "English only")],
+                ),
+                text_field(
+                    "feeds",
+                    "Feed filter",
+                    false,
+                    "steam_community_announcements",
+                ),
+            ],
+            build: build_steam,
+        },
+        PipelineTemplate {
+            id: "civitai",
+            label: "Model gallery",
+            description: "Trending models from a public model gallery, with an optional mirror.",
+            family: "Media",
+            content_mode: ContentMode::Media,
+            default_interval_seconds: 3600,
+            min_interval_seconds: 900,
+            supports_backfill: false,
+            fields: vec![
+                select_field(
+                    "site",
+                    "Site",
+                    "civitai.com",
+                    &[("civitai.com", "Primary"), ("civitai.red", "Mirror")],
+                ),
+                select_field(
+                    "sort",
+                    "Sort",
+                    "Most Downloaded",
+                    &[
+                        ("Most Downloaded", "Most downloaded"),
+                        ("Most Liked", "Most liked"),
+                        ("Newest", "Newest"),
+                        ("Most Discussed", "Most discussed"),
+                        ("Most Collected", "Most collected"),
+                    ],
+                ),
+                select_field(
+                    "period",
+                    "Period",
+                    "Week",
+                    &[
+                        ("Day", "Day"),
+                        ("Week", "Week"),
+                        ("Month", "Month"),
+                        ("Year", "Year"),
+                        ("AllTime", "All time"),
+                    ],
+                ),
+                text_field("types", "Types", false, "Checkpoint,LORA"),
+                text_field("query", "Search", false, "anime"),
+                text_field("tag", "Tag", false, "illustration"),
+                boolean_field("nsfw", "Include sensitive media", false),
+                number_field("limit", "Limit", 20),
+            ],
+            build: build_civitai,
+        },
+        PipelineTemplate {
+            id: "youtube",
+            label: "YouTube",
+            description: "A channel's uploads, with an API path and a public-feed fallback.",
+            family: "Video",
+            content_mode: ContentMode::Media,
+            default_interval_seconds: 3600,
+            min_interval_seconds: 900,
+            supports_backfill: false,
+            fields: vec![text_field("channel", "Channel", true, "UC... or @handle")],
+            build: build_youtube,
+        },
+        PipelineTemplate {
+            id: "twitch",
+            label: "Twitch",
+            description: "A channel's live streams or recent videos.",
+            family: "Video",
+            content_mode: ContentMode::Media,
+            default_interval_seconds: 1800,
+            min_interval_seconds: 900,
+            supports_backfill: false,
+            fields: vec![
+                text_field("channel", "Channel", true, "some_channel"),
+                select_field(
+                    "content",
+                    "Content",
+                    "live",
+                    &[("live", "Live"), ("vods", "Videos"), ("both", "Both")],
+                ),
+            ],
+            build: build_twitch,
+        },
+        PipelineTemplate {
+            id: "bluesky",
+            label: "Bluesky",
+            description: "A custom feed or one author's posts.",
+            family: "Social",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 600,
+            min_interval_seconds: 300,
+            supports_backfill: true,
+            fields: vec![
+                select_field(
+                    "mode",
+                    "Mode",
+                    "feed",
+                    &[("feed", "Custom feed"), ("author", "Author")],
+                ),
+                text_field(
+                    "feed_uri",
+                    "Feed URI",
+                    false,
+                    "at://did:plc:.../app.bsky.feed.generator/...",
+                ),
+                text_field("actor", "Actor", false, "alice.bsky.social"),
+                select_field(
+                    "filter",
+                    "Author filter",
+                    "posts_no_replies",
+                    &[
+                        ("posts_no_replies", "Posts, no replies"),
+                        ("posts_with_replies", "Posts and replies"),
+                        ("posts_and_author_threads", "Author threads"),
+                        ("posts_with_media", "Posts with media"),
+                    ],
+                ),
+            ],
+            build: build_bluesky,
+        },
+        PipelineTemplate {
+            id: "mastodon",
+            label: "Mastodon",
+            description: "A hashtag, public timeline, trends, or one account.",
+            family: "Social",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 900,
+            min_interval_seconds: 300,
+            supports_backfill: false,
+            fields: vec![
+                text_field("instance", "Instance", true, "https://mastodon.social"),
+                select_field(
+                    "mode",
+                    "Mode",
+                    "tag",
+                    &[
+                        ("tag", "Hashtag"),
+                        ("public", "Public timeline"),
+                        ("trends", "Trends"),
+                        ("author", "Account"),
+                    ],
+                ),
+                text_field("tag", "Hashtag", false, "rust"),
+                text_field("author", "Account", false, "@alice@example.social"),
+                boolean_field("local", "Local only", true),
+            ],
+            build: build_mastodon,
+        },
+        PipelineTemplate {
+            id: "lemmy",
+            label: "Lemmy",
+            description: "An instance or community listing.",
+            family: "Social",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 900,
+            min_interval_seconds: 300,
+            supports_backfill: true,
+            fields: vec![
+                text_field("instance", "Instance", true, "https://lemmy.world"),
+                text_field("community", "Community", false, "technology"),
+                select_field(
+                    "sort",
+                    "Sort",
+                    "Hot",
+                    &[
+                        ("Hot", "Hot"),
+                        ("New", "New"),
+                        ("TopDay", "Top day"),
+                        ("TopWeek", "Top week"),
+                        ("Active", "Active"),
+                    ],
+                ),
+                boolean_field("include_nsfw", "Include sensitive posts", false),
+            ],
+            build: build_lemmy,
+        },
+        PipelineTemplate {
+            id: "piefed",
+            label: "PieFed",
+            description: "A PieFed instance or community listing.",
+            family: "Social",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 900,
+            min_interval_seconds: 300,
+            supports_backfill: true,
+            fields: vec![
+                text_field("instance", "Instance", true, "https://piefed.social"),
+                text_field("community", "Community", false, "technology"),
+                text_field("topic_id", "Topic ID", false, ""),
+                text_field("feed_id", "Feed ID", false, ""),
+                select_field(
+                    "sort",
+                    "Sort",
+                    "Hot",
+                    &[
+                        ("Hot", "Hot"),
+                        ("New", "New"),
+                        ("TopDay", "Top day"),
+                        ("TopWeek", "Top week"),
+                        ("Active", "Active"),
+                    ],
+                ),
+                boolean_field("include_nsfw", "Include sensitive posts", false),
+            ],
+            build: build_piefed,
+        },
+        PipelineTemplate {
+            id: "wander",
+            label: "Wander",
+            description: "A small sampled mix of blogs, curiosities, tech, and old-web finds.",
+            family: "Discovery",
+            content_mode: ContentMode::Article,
+            default_interval_seconds: 6 * 60 * 60,
+            min_interval_seconds: 30 * 60,
+            supports_backfill: false,
+            fields: vec![
+                checks_field(
+                    "decks",
+                    "Decks",
+                    &[
+                        ("blogs", "Blogs"),
+                        ("curiosities", "Curiosities"),
+                        ("tech", "Tech"),
+                        ("oldweb", "Old web"),
+                    ],
+                    &["blogs", "curiosities", "tech"],
+                ),
+                number_field("samples", "Samples per deck", 2),
+                text_field("language", "Wikipedia language", false, "en"),
+            ],
+            build: build_wander,
+        },
     ]
 }
 
@@ -245,6 +501,8 @@ fn build_rss(params: &Value) -> Result<Pipeline, PipelineError> {
         steps: vec![Step::Feed(FeedStep {
             id: "items".to_string(),
             url,
+            static_tags: Vec::new(),
+            default_language: None,
             max_bytes: None,
         })],
         ..Pipeline::default()
@@ -271,11 +529,13 @@ fn build_hackernews(params: &Value) -> Result<Pipeline, PipelineError> {
             "id": "objectID",
             "title": "title",
             "url": "url",
-            "published": "created_at",
+            "url_fallback_template": "https://news.ycombinator.com/item?id={objectID}",
+            "published": "created_at_i",
             "author": "author",
             "summary": "story_text",
             "score": "points",
             "comments": "num_comments",
+            "default_language": "en",
             "static_tags": ["hn", "search"]
         }))?;
         let pipeline = Pipeline {
@@ -290,9 +550,21 @@ fn build_hackernews(params: &Value) -> Result<Pipeline, PipelineError> {
                     parse: ParseMode::Json,
                     max_bytes: None,
                 }),
+                Step::Filter(FilterStep {
+                    id: "hits".to_string(),
+                    from: "page".to_string(),
+                    path: Some("hits".to_string()),
+                    conditions: vec![Condition {
+                        path: "title".to_string(),
+                        op: Operator::NotEquals,
+                        value: Value::Null,
+                        case_insensitive: false,
+                    }],
+                    mode: FilterMode::All,
+                }),
                 Step::Map(MapStep {
                     id: "items".to_string(),
-                    from: "page".to_string(),
+                    from: "hits".to_string(),
                     mapping,
                 }),
             ],
@@ -324,10 +596,14 @@ fn build_hackernews(params: &Value) -> Result<Pipeline, PipelineError> {
         "id": "id",
         "title": "title",
         "url": "url",
+        "url_fallback_template": "https://news.ycombinator.com/item?id={id}",
         "published": "time",
         "author": "by",
+        "author_url_template": "https://news.ycombinator.com/user?id={by}",
+        "summary": "text",
         "score": "score",
         "comments": "descendants",
+        "default_language": "en",
         "static_tags": ["hn", list]
     }))?;
     let pipeline = Pipeline {
@@ -353,12 +629,21 @@ fn build_hackernews(params: &Value) -> Result<Pipeline, PipelineError> {
             Step::Filter(FilterStep {
                 id: "stories_filtered".to_string(),
                 from: "stories".to_string(),
-                conditions: vec![Condition {
-                    path: "type".to_string(),
-                    op: Operator::In,
-                    value: json!(["story", "job", "poll"]),
-                    case_insensitive: false,
-                }],
+                path: None,
+                conditions: vec![
+                    Condition {
+                        path: "type".to_string(),
+                        op: Operator::In,
+                        value: json!(["story", "job", "poll"]),
+                        case_insensitive: false,
+                    },
+                    Condition {
+                        path: "title".to_string(),
+                        op: Operator::NotEquals,
+                        value: Value::Null,
+                        case_insensitive: false,
+                    },
+                ],
                 mode: FilterMode::All,
             }),
             Step::Map(MapStep {
@@ -370,6 +655,1209 @@ fn build_hackernews(params: &Value) -> Result<Pipeline, PipelineError> {
         limits: Limits {
             max_items: 40,
             max_fanout: 40,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_steam(params: &Value) -> Result<Pipeline, PipelineError> {
+    let app_id = params
+        .get("app_id")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+        })
+        .filter(|value| *value > 0)
+        .ok_or_else(|| PipelineError::Invalid("Steam app_id must be positive".to_string()))?;
+    let language = params
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or("all")
+        .to_ascii_lowercase();
+    if !matches!(language.as_str(), "all" | "en") {
+        return Err(PipelineError::Invalid(
+            "Steam language must be `all` or `en`".to_string(),
+        ));
+    }
+    let feeds = params
+        .get("feeds")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let mut query = json!({
+        "appid": app_id,
+        "count": 50,
+        "maxlength": 2000,
+        "format": "json",
+    });
+    if let (Some(feeds), Value::Object(map)) = (feeds, &mut query) {
+        map.insert("feeds".to_string(), Value::String(feeds.to_string()));
+    }
+    let mapping = hf_mapping(json!({
+        "id": "gid",
+        "title": "title",
+        "url": "url",
+        "published": "date",
+        "author": "author",
+        "content": "contents",
+        "content_format": "text",
+        "tags_extra": ["feedname", "feedlabel"],
+        "static_tags": ["steam", app_id.to_string()],
+        "language_detect": {
+            "paths": ["title", "contents"],
+            "strip_html": true,
+            "reliable_only": true,
+            "allowed": if language == "en" { json!(["en"]) } else { json!([]) },
+            "set": ["en"]
+        }
+    }))?;
+    let api = Step::Http(HttpStep {
+        id: "api".to_string(),
+        method: HttpMethod::Get,
+        url: "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/".to_string(),
+        query,
+        body: None,
+        auth: None,
+        parse: ParseMode::Json,
+        max_bytes: None,
+    });
+    let filter = Step::Filter(FilterStep {
+        id: "news".to_string(),
+        from: "api".to_string(),
+        path: Some("appnews.newsitems".to_string()),
+        conditions: vec![Condition {
+            path: "title".to_string(),
+            op: Operator::LengthGt,
+            value: json!(0),
+            case_insensitive: false,
+        }],
+        mode: FilterMode::All,
+    });
+    let map = Step::Map(MapStep {
+        id: "api_items".to_string(),
+        from: "news".to_string(),
+        mapping,
+    });
+    let fallback = Step::Feed(FeedStep {
+        id: "rss_items".to_string(),
+        url: format!("https://store.steampowered.com/feeds/news/app/{app_id}/?cc=US&l=english"),
+        static_tags: vec!["steam".to_string(), app_id.to_string()],
+        default_language: Some("en".to_string()),
+        max_bytes: None,
+    });
+    let pipeline = Pipeline {
+        steps: vec![Step::Fallback(FallbackStep {
+            id: "items".to_string(),
+            branches: vec![
+                Branch {
+                    steps: vec![api, filter, map],
+                },
+                Branch {
+                    steps: vec![fallback],
+                },
+            ],
+            on: vec![
+                FallbackTrigger::HttpError,
+                FallbackTrigger::ParseError,
+                FallbackTrigger::Empty,
+            ],
+        })],
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_civitai(params: &Value) -> Result<Pipeline, PipelineError> {
+    let site = params
+        .get("site")
+        .and_then(Value::as_str)
+        .unwrap_or("civitai.com")
+        .to_ascii_lowercase();
+    if !matches!(site.as_str(), "civitai.com" | "civitai.red") {
+        return Err(PipelineError::Invalid(
+            "Civitai site must be civitai.com or civitai.red".to_string(),
+        ));
+    }
+    let sort = params
+        .get("sort")
+        .and_then(Value::as_str)
+        .unwrap_or("Most Downloaded");
+    let period = params
+        .get("period")
+        .and_then(Value::as_str)
+        .unwrap_or("Week");
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, 100);
+    let nsfw = params.get("nsfw").and_then(Value::as_bool).unwrap_or(false);
+    let mut query = json!({
+        "limit": limit,
+        "sort": sort,
+        "period": period,
+        "nsfw": nsfw,
+    });
+    for key in ["query", "tag", "types"] {
+        let value = params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let (Some(value), Value::Object(map)) = (value, &mut query) {
+            map.insert(key.to_string(), Value::String(value.to_string()));
+        }
+    }
+
+    let media_filter = if nsfw {
+        json!({
+            "max_items": 4,
+            "sensitive": true,
+            "sensitive_where": [
+                { "path": "nsfwLevel", "op": "gt", "value": 1 },
+                { "path": "minor", "op": "equals", "value": true },
+                { "path": "poi", "op": "equals", "value": true }
+            ],
+            "sensitive_mode": "any"
+        })
+    } else {
+        json!({
+            "max_items": 4,
+            "where": [
+                { "path": "nsfwLevel", "op": "lte", "value": 1 },
+                { "path": "minor", "op": "not_equals", "value": true },
+                { "path": "poi", "op": "not_equals", "value": true }
+            ],
+            "mode": "all"
+        })
+    };
+    let mapping = hf_mapping(json!({
+        "id": "id",
+        "title": "name",
+        "url_template": format!("https://{site}/models/{{id}}?modelVersionId={{modelVersions.0.id}}"),
+        "published": "modelVersions.0.publishedAt",
+        "author": "creator.username",
+        "author_url_template": format!("https://{site}/user/{{creator.username}}"),
+        "summary": "description",
+        "tags": "tags",
+        "tags_extra": ["type", "modelVersions.0.baseModel"],
+        "static_tags": ["civitai"],
+        "score_fallbacks": [
+            "modelVersions.0.stats.downloadCount",
+            "modelVersions.0.stats.thumbsUpCount",
+            "stats.downloadCount",
+            "stats.thumbsUpCount"
+        ],
+        "comments_fallbacks": [
+            "modelVersions.0.stats.commentCount",
+            "stats.commentCount"
+        ],
+        "media": "modelVersions.0.images",
+        "media_url": "url",
+        "media_width": "width",
+        "media_height": "height",
+        "media_filter": media_filter,
+        "sensitive_media": "nsfw"
+    }))?;
+    let mut conditions = vec![Condition {
+        path: "modelVersions.0.id".to_string(),
+        op: Operator::Exists,
+        value: Value::Null,
+        case_insensitive: false,
+    }];
+    if !nsfw {
+        conditions.push(Condition {
+            path: "nsfw".to_string(),
+            op: Operator::NotEquals,
+            value: Value::Bool(true),
+            case_insensitive: false,
+        });
+    }
+    let pipeline = Pipeline {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "page".to_string(),
+                method: HttpMethod::Get,
+                url: format!("https://{site}/api/v1/models"),
+                query,
+                body: None,
+                auth: None,
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Filter(FilterStep {
+                id: "models".to_string(),
+                from: "page".to_string(),
+                path: Some("items".to_string()),
+                conditions,
+                mode: FilterMode::All,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "models".to_string(),
+                mapping,
+            }),
+        ],
+        limits: Limits {
+            max_items: limit as usize,
+            ..Limits::default()
+        },
+        output: Output {
+            content_mode: ContentMode::Media,
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_youtube(params: &Value) -> Result<Pipeline, PipelineError> {
+    let channel = required_text(params, "channel")?;
+    let channel = channel.trim();
+    let static_id = youtube_channel_id(channel);
+    let page_url = if channel.starts_with("http://") || channel.starts_with("https://") {
+        channel.to_string()
+    } else if channel.starts_with('@') {
+        format!("https://www.youtube.com/{channel}")
+    } else if channel.starts_with("UC") {
+        format!("https://www.youtube.com/channel/{channel}")
+    } else {
+        format!("https://www.youtube.com/@{channel}")
+    };
+    let mapping = hf_mapping(json!({
+        "items": "items",
+        "id_template": "yt:video:{snippet.resourceId.videoId}",
+        "title": "snippet.title",
+        "url_template": "https://www.youtube.com/watch?v={snippet.resourceId.videoId}",
+        "published": "contentDetails.videoPublishedAt",
+        "author": "snippet.videoOwnerChannelTitle",
+        "content": "snippet.description",
+        "content_format": "text",
+        "media": "snippet.thumbnails",
+        "media_url": "high.url",
+        "media_preview": "medium.url",
+        "static_tags": ["video", "youtube"]
+    }))?;
+    let (mut api_steps, playlist_id, feed_url) = if let Some(channel_id) = static_id {
+        (
+            Vec::new(),
+            format!("UU{}", &channel_id[2..]),
+            format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"),
+        )
+    } else {
+        (
+            vec![
+                Step::Resolve(ResolveStep {
+                    id: "channel".to_string(),
+                    from: "config.params.channel".to_string(),
+                    fetch: page_url,
+                    extract: Extract::Regex {
+                        pattern: "\"channelId\":\"(UC[A-Za-z0-9_-]{22})\"".to_string(),
+                        group: Some(1),
+                    },
+                    auth: None,
+                    parse: ParseMode::Html,
+                    transform: None,
+                    params: Value::Null,
+                    first: true,
+                }),
+                Step::Transform(TransformStep {
+                    id: "uploads".to_string(),
+                    from: "steps.channel.value".to_string(),
+                    transform: "youtube_uploads_playlist".to_string(),
+                    params: Value::Null,
+                }),
+            ],
+            "{steps.uploads.value}".to_string(),
+            "https://www.youtube.com/feeds/videos.xml?channel_id={steps.channel.value}".to_string(),
+        )
+    };
+    api_steps.extend([
+        Step::Http(HttpStep {
+            id: "videos".to_string(),
+            method: HttpMethod::Get,
+            url: "https://www.googleapis.com/youtube/v3/playlistItems".to_string(),
+            query: json!({
+                "part": "snippet,contentDetails",
+                "playlistId": playlist_id,
+                "maxResults": 50
+            }),
+            body: None,
+            auth: Some(Auth {
+                provider: "youtube".to_string(),
+                credential: None,
+                inject: AuthInject::Query,
+                name: Some("key".to_string()),
+            }),
+            parse: ParseMode::Json,
+            max_bytes: None,
+        }),
+        Step::Map(MapStep {
+            id: "api_items".to_string(),
+            from: "videos".to_string(),
+            mapping,
+        }),
+    ]);
+    let pipeline = Pipeline {
+        steps: vec![Step::Fallback(FallbackStep {
+            id: "items".to_string(),
+            branches: vec![
+                Branch { steps: api_steps },
+                Branch {
+                    steps: vec![Step::Feed(FeedStep {
+                        id: "feed_items".to_string(),
+                        url: feed_url,
+                        static_tags: vec!["youtube".to_string()],
+                        default_language: None,
+                        max_bytes: None,
+                    })],
+                },
+            ],
+            on: vec![
+                FallbackTrigger::HttpError,
+                FallbackTrigger::ParseError,
+                FallbackTrigger::Empty,
+            ],
+        })],
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        output: Output {
+            content_mode: ContentMode::Media,
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn youtube_channel_id(channel: &str) -> Option<String> {
+    let candidate = channel
+        .split('/')
+        .find(|part| part.len() == 24 && part.starts_with("UC"))
+        .or_else(|| (channel.len() == 24 && channel.starts_with("UC")).then_some(channel))?;
+    candidate
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        .then(|| candidate.to_string())
+}
+
+fn build_twitch(params: &Value) -> Result<Pipeline, PipelineError> {
+    let channel = required_text(params, "channel")?
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase();
+    if channel.is_empty()
+        || !channel
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return Err(PipelineError::Invalid(
+            "Twitch channel logins contain letters, numbers, and underscores".to_string(),
+        ));
+    }
+    let content = params
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("live");
+    if !matches!(content, "live" | "vods" | "both") {
+        return Err(PipelineError::Invalid(
+            "Twitch content must be live, vods, or both".to_string(),
+        ));
+    }
+    let resolve = Step::Resolve(ResolveStep {
+        id: "user".to_string(),
+        from: "config.params.channel".to_string(),
+        fetch: format!(
+            "https://api.twitch.tv/helix/users?login={}",
+            url::form_urlencoded::byte_serialize(channel.as_bytes()).collect::<String>()
+        ),
+        extract: Extract::Json {
+            path: "data.0.id".to_string(),
+        },
+        auth: Some(Auth {
+            provider: "twitch".to_string(),
+            credential: None,
+            inject: AuthInject::Bearer,
+            name: None,
+        }),
+        parse: ParseMode::Json,
+        transform: None,
+        params: Value::Null,
+        first: true,
+    });
+    let live_mapping = hf_mapping(json!({
+        "items": "data",
+        "id_template": "live:{id}",
+        "title": "title",
+        "url_template": "https://www.twitch.tv/{user_login}",
+        "published": "started_at",
+        "author": "user_name",
+        "author_url_template": "https://www.twitch.tv/{user_login}",
+        "content": "game_name",
+        "content_format": "text",
+        "tags": "game_name",
+        "media": "thumbnail_url",
+        "score": "viewer_count",
+        "language": "language",
+        "static_tags": ["twitch", "live"]
+    }))?;
+    let vod_mapping = hf_mapping(json!({
+        "items": "data",
+        "id_template": "vod:{id}",
+        "title": "title",
+        "url": "url",
+        "dedupe_url": "url",
+        "published": "created_at",
+        "author": "user_name",
+        "author_url_template": "https://www.twitch.tv/{user_login}",
+        "content": "description",
+        "content_format": "text",
+        "tags_extra": ["type"],
+        "media": "thumbnail_url",
+        "score": "view_count",
+        "language": "language",
+        "static_tags": ["twitch", "vod"]
+    }))?;
+    let live = Branch {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "live".to_string(),
+                method: HttpMethod::Get,
+                url: "https://api.twitch.tv/helix/streams".to_string(),
+                query: json!({ "user_login": channel, "first": 1 }),
+                body: None,
+                auth: Some(Auth {
+                    provider: "twitch".to_string(),
+                    credential: None,
+                    inject: AuthInject::Bearer,
+                    name: None,
+                }),
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "live_items".to_string(),
+                from: "live".to_string(),
+                mapping: live_mapping.clone(),
+            }),
+        ],
+    };
+    let vods = Branch {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "videos".to_string(),
+                method: HttpMethod::Get,
+                url: "https://api.twitch.tv/helix/videos".to_string(),
+                query: json!({ "user_id": "{steps.user.value}", "first": 50, "type": "archive" }),
+                body: None,
+                auth: Some(Auth {
+                    provider: "twitch".to_string(),
+                    credential: None,
+                    inject: AuthInject::Bearer,
+                    name: None,
+                }),
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "vod_items".to_string(),
+                from: "videos".to_string(),
+                mapping: vod_mapping.clone(),
+            }),
+        ],
+    };
+    let steps = match content {
+        "live" => vec![
+            resolve,
+            Step::Http(HttpStep {
+                id: "live".to_string(),
+                method: HttpMethod::Get,
+                url: "https://api.twitch.tv/helix/streams".to_string(),
+                query: json!({ "user_login": channel, "first": 1 }),
+                body: None,
+                auth: Some(Auth {
+                    provider: "twitch".to_string(),
+                    credential: None,
+                    inject: AuthInject::Bearer,
+                    name: None,
+                }),
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "live".to_string(),
+                mapping: live_mapping,
+            }),
+        ],
+        "vods" => vec![
+            resolve,
+            Step::Http(HttpStep {
+                id: "videos".to_string(),
+                method: HttpMethod::Get,
+                url: "https://api.twitch.tv/helix/videos".to_string(),
+                query: json!({ "user_id": "{steps.user.value}", "first": 50, "type": "archive" }),
+                body: None,
+                auth: Some(Auth {
+                    provider: "twitch".to_string(),
+                    credential: None,
+                    inject: AuthInject::Bearer,
+                    name: None,
+                }),
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "videos".to_string(),
+                mapping: vod_mapping,
+            }),
+        ],
+        _ => vec![
+            resolve,
+            Step::Fallback(FallbackStep {
+                id: "items".to_string(),
+                branches: vec![live, vods],
+                on: vec![
+                    FallbackTrigger::HttpError,
+                    FallbackTrigger::ParseError,
+                    FallbackTrigger::Empty,
+                ],
+            }),
+        ],
+    };
+    let pipeline = Pipeline {
+        steps,
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        output: Output {
+            content_mode: ContentMode::Media,
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn social_instance(params: &Value) -> Result<(String, String), PipelineError> {
+    let raw = required_text(params, "instance")?;
+    let raw = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw
+    } else {
+        format!("https://{raw}")
+    };
+    let url = Url::parse(&raw)
+        .map_err(|error| PipelineError::Invalid(format!("invalid instance URL: {error}")))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| PipelineError::Invalid("instance URL has no host".to_string()))?
+        .to_string();
+    Ok((url.to_string().trim_end_matches('/').to_string(), host))
+}
+
+fn build_bluesky(params: &Value) -> Result<Pipeline, PipelineError> {
+    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("feed");
+    let filter = params
+        .get("filter")
+        .and_then(Value::as_str)
+        .unwrap_or("posts_no_replies");
+    if !matches!(
+        filter,
+        "posts_no_replies" | "posts_with_replies" | "posts_and_author_threads" | "posts_with_media"
+    ) {
+        return Err(PipelineError::Invalid(
+            "unknown Bluesky author filter".to_string(),
+        ));
+    }
+    let mut query = json!({ "limit": 50, "cursor": "{backfill.cursor}" });
+    let endpoint = match mode {
+        "feed" => {
+            let feed = required_text(params, "feed_uri")?;
+            if !feed.starts_with("at://") || !feed.contains("/app.bsky.feed.generator/") {
+                return Err(PipelineError::Invalid(
+                    "feed_uri must be an at:// feed generator URI".to_string(),
+                ));
+            }
+            if let Value::Object(map) = &mut query {
+                map.insert("feed".to_string(), Value::String(feed.to_string()));
+            }
+            "app.bsky.feed.getFeed"
+        }
+        "author" => {
+            let actor = required_text(params, "actor")?;
+            if let Value::Object(map) = &mut query {
+                map.insert("actor".to_string(), Value::String(actor.to_string()));
+                map.insert("filter".to_string(), Value::String(filter.to_string()));
+            }
+            "app.bsky.feed.getAuthorFeed"
+        }
+        _ => {
+            return Err(PipelineError::Invalid(
+                "Bluesky mode must be feed or author".to_string(),
+            ));
+        }
+    };
+    let mapping = hf_mapping(json!({
+        "items": "feed",
+        "id": "post.uri",
+        "title": "post.record.text",
+        "url_template": "https://bsky.app/profile/{post.author.handle}",
+        "published": "post.record.createdAt",
+        "author": "post.author.displayName",
+        "author_fallbacks": ["post.author.handle"],
+        "author_url_template": "https://bsky.app/profile/{post.author.handle}",
+        "content": "post.record.text",
+        "content_format": "text",
+        "language": "post.record.langs.0",
+        "media": "post.embed.images",
+        "media_url": "thumb",
+        "media_alt": "alt",
+        "media_width": "aspectRatio.width",
+        "media_height": "aspectRatio.height",
+        "score": "post.likeCount",
+        "comments": "post.replyCount",
+        "static_tags": ["bluesky", mode]
+    }))?;
+    let pagination = Pagination {
+        kind: PaginationKind::Cursor,
+        from: Some("feed".to_string()),
+        cursor: Some("cursor".to_string()),
+        param: Some("cursor".to_string()),
+        cursor_key: Some("cursor".to_string()),
+        has_more: Some("cursor".to_string()),
+        ..Pagination::default()
+    };
+    let pipeline = Pipeline {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "feed".to_string(),
+                method: HttpMethod::Get,
+                url: format!("https://public.api.bsky.app/xrpc/{endpoint}"),
+                query,
+                body: None,
+                auth: None,
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "feed".to_string(),
+                mapping,
+            }),
+        ],
+        pagination: pagination.clone(),
+        backfill: pagination,
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_mastodon(params: &Value) -> Result<Pipeline, PipelineError> {
+    let (instance, host) = social_instance(params)?;
+    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("tag");
+    let local = params.get("local").and_then(Value::as_bool).unwrap_or(true);
+    let mut steps = Vec::new();
+    let (url, query) = match mode {
+        "tag" => {
+            let tag = required_text(params, "tag")?;
+            if !tag.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+                return Err(PipelineError::Invalid(
+                    "Mastodon hashtag contains unsupported characters".to_string(),
+                ));
+            }
+            (
+                format!("{instance}/api/v1/timelines/tag/{tag}"),
+                json!({ "limit": 40, "local": local }),
+            )
+        }
+        "public" => (
+            format!("{instance}/api/v1/timelines/public"),
+            json!({ "limit": 40, "local": local }),
+        ),
+        "trends" => (
+            format!("{instance}/api/v1/trends/statuses"),
+            json!({ "limit": 20 }),
+        ),
+        "author" => {
+            let author = required_text(params, "author")?
+                .trim_start_matches('@')
+                .to_string();
+            let lookup = format!(
+                "{instance}/api/v1/accounts/lookup?acct={}",
+                url::form_urlencoded::byte_serialize(author.as_bytes()).collect::<String>()
+            );
+            steps.push(Step::Resolve(ResolveStep {
+                id: "account".to_string(),
+                from: "config.params.author".to_string(),
+                fetch: lookup,
+                extract: Extract::Json {
+                    path: "id".to_string(),
+                },
+                auth: None,
+                parse: ParseMode::Json,
+                transform: None,
+                params: Value::Null,
+                first: true,
+            }));
+            (
+                format!("{instance}/api/v1/accounts/{{steps.account.value}}/statuses"),
+                json!({ "limit": 40, "exclude_replies": true, "exclude_reblogs": true }),
+            )
+        }
+        _ => {
+            return Err(PipelineError::Invalid(
+                "Mastodon mode must be tag, public, trends, or author".to_string(),
+            ));
+        }
+    };
+    steps.push(Step::Filter(FilterStep {
+        id: "statuses".to_string(),
+        from: if mode == "author" {
+            "account".to_string()
+        } else {
+            "page".to_string()
+        },
+        path: None,
+        conditions: vec![Condition {
+            path: "reblog".to_string(),
+            op: Operator::Equals,
+            value: Value::Null,
+            case_insensitive: false,
+        }],
+        mode: FilterMode::All,
+    }));
+    // Author mode fetches statuses after the account lookup; other modes
+    // fetch the timeline first. Insert the HTTP step in the right position.
+    let http_step = Step::Http(HttpStep {
+        id: if mode == "author" {
+            "statuses_raw".to_string()
+        } else {
+            "page".to_string()
+        },
+        method: HttpMethod::Get,
+        url,
+        query,
+        body: None,
+        auth: None,
+        parse: ParseMode::Json,
+        max_bytes: None,
+    });
+    if mode == "author" {
+        steps.insert(1, http_step);
+        steps[2] = Step::Filter(FilterStep {
+            id: "statuses".to_string(),
+            from: "statuses_raw".to_string(),
+            path: None,
+            conditions: vec![Condition {
+                path: "reblog".to_string(),
+                op: Operator::Equals,
+                value: Value::Null,
+                case_insensitive: false,
+            }],
+            mode: FilterMode::All,
+        });
+    } else {
+        steps.insert(0, http_step);
+    }
+    let mapping = hf_mapping(json!({
+        "id_template": format!("{{id}}@{host}"),
+        "title": "spoiler_text",
+        "title_fallbacks": ["content"],
+        "url": "url",
+        "url_fallback": "uri",
+        "published": "created_at",
+        "author": "account.display_name",
+        "author_fallbacks": ["account.acct"],
+        "author_url": "account.url",
+        "content": "content",
+        "content_format": "html",
+        "content_warning": "spoiler_text",
+        "sensitive_media": "sensitive",
+        "language": "language",
+        "media": "media_attachments",
+        "media_url": "preview_url",
+        "media_alt": "description",
+        "score": "favourites_count",
+        "comments": "replies_count",
+        "static_tags": ["mastodon", mode]
+    }))?;
+    steps.push(Step::Map(MapStep {
+        id: "items".to_string(),
+        from: "statuses".to_string(),
+        mapping,
+    }));
+    let pipeline = Pipeline {
+        steps,
+        limits: Limits {
+            max_items: 40,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_lemmy(params: &Value) -> Result<Pipeline, PipelineError> {
+    build_fediverse(params, "lemmy", "https://{instance}/api/v3/post/list")
+}
+
+fn build_piefed(params: &Value) -> Result<Pipeline, PipelineError> {
+    build_fediverse(params, "piefed", "https://{instance}/api/alpha/post/list")
+}
+
+fn build_fediverse(params: &Value, kind: &str, endpoint: &str) -> Result<Pipeline, PipelineError> {
+    let (instance, host) = social_instance(params)?;
+    let sort = params.get("sort").and_then(Value::as_str).unwrap_or("Hot");
+    if !matches!(sort, "Hot" | "New" | "TopDay" | "TopWeek" | "Active") {
+        return Err(PipelineError::Invalid(format!("unknown {kind} sort")));
+    }
+    let include_nsfw = params
+        .get("include_nsfw")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut query = json!({
+        "type_": "All",
+        "sort": sort,
+        "limit": 50,
+        "page": "{page}"
+    });
+    for key in ["community", "topic_id", "feed_id"] {
+        if let Some(value) = params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            && let Value::Object(map) = &mut query
+        {
+            let query_key = if key == "community" {
+                "community_name".to_string()
+            } else {
+                key.to_string()
+            };
+            map.insert(query_key, Value::String(value.to_string()));
+        }
+    }
+    let url = endpoint.replace("{instance}", &instance);
+    let mut conditions = vec![
+        Condition {
+            path: "post.deleted".to_string(),
+            op: Operator::NotEquals,
+            value: Value::Bool(true),
+            case_insensitive: false,
+        },
+        Condition {
+            path: "post.removed".to_string(),
+            op: Operator::NotEquals,
+            value: Value::Bool(true),
+            case_insensitive: false,
+        },
+    ];
+    if !include_nsfw {
+        conditions.push(Condition {
+            path: "post.nsfw".to_string(),
+            op: Operator::NotEquals,
+            value: Value::Bool(true),
+            case_insensitive: false,
+        });
+    }
+    let mapping = if kind == "lemmy" {
+        hf_mapping(json!({
+            "id_template": format!("{{post.id}}@{host}"),
+            "title": "post.name",
+            "url": "post.url",
+            "url_fallback_template": format!("{instance}/post/{{post.id}}"),
+            "published": "post.published",
+            "author": "creator.name",
+            "author_url": "creator.actor_id",
+            "content": "post.body",
+            "content_format": "text",
+            "tags_extra": ["community.name"],
+            "media": "post.thumbnail_url",
+            "score": "counts.score",
+            "comments": "counts.comments",
+            "sensitive_media": "post.nsfw",
+            "static_tags": ["lemmy"]
+        }))?
+    } else {
+        hf_mapping(json!({
+            "id_template": format!("{{post.id}}@{host}"),
+            "title": "post.title",
+            "url": "post.url",
+            "url_fallback": "post.ap_id",
+            "url_fallback_template": format!("{instance}/post/{{post.id}}"),
+            "published": "post.published",
+            "author": "creator.user_name",
+            "author_url": "creator.actor_id",
+            "content": "post.body",
+            "content_format": "text",
+            "tags": "post.tags",
+            "tags_separator": ",",
+            "tags_extra": ["community.name"],
+            "media": "post.thumbnail_url",
+            "score": "counts.score",
+            "comments": "counts.comments",
+            "sensitive_media": "post.nsfw",
+            "static_tags": ["piefed"]
+        }))?
+    };
+    let scheduled = Pagination {
+        kind: PaginationKind::Page,
+        from: Some("page".to_string()),
+        param: Some("page".to_string()),
+        start: Some(1),
+        has_more: Some("posts".to_string()),
+        max_pages: Some(10),
+        ..Pagination::default()
+    };
+    let backfill = Pagination {
+        kind: PaginationKind::Page,
+        from: Some("page".to_string()),
+        param: Some("page".to_string()),
+        start: Some(2),
+        has_more: Some("posts".to_string()),
+        max_pages: Some(10),
+        ..Pagination::default()
+    };
+    let pipeline = Pipeline {
+        steps: vec![
+            Step::Http(HttpStep {
+                id: "page".to_string(),
+                method: HttpMethod::Get,
+                url,
+                query,
+                body: None,
+                auth: None,
+                parse: ParseMode::Json,
+                max_bytes: None,
+            }),
+            Step::Filter(FilterStep {
+                id: "filtered".to_string(),
+                from: "page".to_string(),
+                path: Some("posts".to_string()),
+                conditions,
+                mode: FilterMode::All,
+            }),
+            Step::Map(MapStep {
+                id: "items".to_string(),
+                from: "filtered".to_string(),
+                mapping,
+            }),
+        ],
+        pagination: scheduled,
+        backfill,
+        limits: Limits {
+            max_items: 50,
+            ..Limits::default()
+        },
+        ..Pipeline::default()
+    };
+    pipeline.validate()?;
+    Ok(pipeline)
+}
+
+fn build_wander(params: &Value) -> Result<Pipeline, PipelineError> {
+    let mut decks: Vec<String> = match params.get("decks") {
+        Some(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+        Some(Value::String(value)) => value
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        _ => vec![
+            "blogs".to_string(),
+            "curiosities".to_string(),
+            "tech".to_string(),
+        ],
+    };
+    decks.retain(|deck| matches!(deck.as_str(), "blogs" | "curiosities" | "tech" | "oldweb"));
+    if decks.is_empty() {
+        return Err(PipelineError::Invalid(
+            "Wander needs at least one deck".to_string(),
+        ));
+    }
+    let samples = params
+        .get("samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(1, 10);
+    let language = params
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+
+    let mut steps = Vec::new();
+    let mut sources = Vec::new();
+    for deck in &decks {
+        match deck.as_str() {
+            "blogs" => {
+                steps.push(Step::Feed(FeedStep {
+                    id: "blogs".to_string(),
+                    url: format!("https://indieblog.page/dailyfeed?num={}", samples + 1),
+                    static_tags: vec!["blogs".to_string(), "indieblog".to_string()],
+                    default_language: None,
+                    max_bytes: None,
+                }));
+                sources.push("blogs".to_string());
+            }
+            "curiosities" => {
+                let mapping = hf_mapping(json!({
+                    "id": "pageid",
+                    "title": "title",
+                    "url": "content_urls.desktop.page",
+                    "summary": "extract",
+                    "content": "extract",
+                    "content_format": "text",
+                    "media": "originalimage",
+                    "media_url": "source",
+                    "static_tags": ["curiosities", "wikipedia"]
+                }))?;
+                steps.push(Step::Http(HttpStep {
+                    id: "wiki".to_string(),
+                    method: HttpMethod::Get,
+                    url: format!(
+                        "https://{language}.wikipedia.org/api/rest_v1/page/random/summary"
+                    ),
+                    query: json!({}),
+                    body: None,
+                    auth: None,
+                    parse: ParseMode::Json,
+                    max_bytes: None,
+                }));
+                steps.push(Step::Map(MapStep {
+                    id: "curiosities".to_string(),
+                    from: "wiki".to_string(),
+                    mapping,
+                }));
+                sources.push("curiosities".to_string());
+            }
+            "tech" => {
+                let mapping = hf_mapping(json!({
+                    "id": "id",
+                    "title": "title",
+                    "url": "url",
+                    "url_fallback_template": "https://news.ycombinator.com/item?id={id}",
+                    "published": "time",
+                    "author": "by",
+                    "author_url_template": "https://news.ycombinator.com/user?id={by}",
+                    "summary": "text",
+                    "score": "score",
+                    "comments": "descendants",
+                    "default_language": "en",
+                    "static_tags": ["tech", "hn", "wander"]
+                }))?;
+                steps.push(Step::Http(HttpStep {
+                    id: "ids".to_string(),
+                    method: HttpMethod::Get,
+                    url: "https://hacker-news.firebaseio.com/v0/topstories.json".to_string(),
+                    query: json!({}),
+                    body: None,
+                    auth: None,
+                    parse: ParseMode::Json,
+                    max_bytes: None,
+                }));
+                steps.push(Step::Expand(ExpandStep {
+                    id: "stories".to_string(),
+                    from: "ids".to_string(),
+                    url: "https://hacker-news.firebaseio.com/v0/item/{item}.json".to_string(),
+                    concurrency: 4,
+                    max_items: Some(((samples * 4).max(8)) as usize),
+                    skip_nulls: true,
+                }));
+                steps.push(Step::Filter(FilterStep {
+                    id: "stories_filtered".to_string(),
+                    from: "stories".to_string(),
+                    path: None,
+                    conditions: vec![
+                        Condition {
+                            path: "type".to_string(),
+                            op: Operator::In,
+                            value: json!(["story", "job", "poll"]),
+                            case_insensitive: false,
+                        },
+                        Condition {
+                            path: "title".to_string(),
+                            op: Operator::NotEquals,
+                            value: Value::Null,
+                            case_insensitive: false,
+                        },
+                    ],
+                    mode: FilterMode::All,
+                }));
+                steps.push(Step::Map(MapStep {
+                    id: "tech".to_string(),
+                    from: "stories_filtered".to_string(),
+                    mapping,
+                }));
+                sources.push("tech".to_string());
+            }
+            "oldweb" => {
+                let mapping = hf_mapping(json!({
+                    "id": "URL",
+                    "title": "Title",
+                    "url": "URL",
+                    "summary": "Snippet",
+                    "content": "Snippet",
+                    "content_format": "text",
+                    "static_tags": ["oldweb", "wiby"]
+                }))?;
+                steps.push(Step::Http(HttpStep {
+                    id: "wiby".to_string(),
+                    method: HttpMethod::Get,
+                    url: "https://wiby.me/json/".to_string(),
+                    query: json!({ "q": "astronomy" }),
+                    body: None,
+                    auth: None,
+                    parse: ParseMode::Json,
+                    max_bytes: None,
+                }));
+                steps.push(Step::Map(MapStep {
+                    id: "oldweb".to_string(),
+                    from: "wiby".to_string(),
+                    mapping,
+                }));
+                sources.push("oldweb".to_string());
+            }
+            _ => {}
+        }
+    }
+    steps.push(Step::Sample(SampleStep {
+        id: "items".to_string(),
+        samples: samples as usize,
+        from: sources,
+        seed: None,
+    }));
+    let pipeline = Pipeline {
+        steps,
+        limits: Limits {
+            max_items: (samples as usize * decks.len()).min(40),
             ..Limits::default()
         },
         ..Pipeline::default()
@@ -826,6 +2314,7 @@ fn checks_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::Adapter;
 
     #[test]
     fn templates_are_unique_and_build_valid_pipelines() {
@@ -842,6 +2331,19 @@ mod tests {
                 "json" => json!({ "url": "https://example.com/api" }),
                 "rss" => json!({ "url": "https://example.com/feed.xml" }),
                 "hackernews" => json!({ "list": "top" }),
+                "steam" => json!({ "app_id": 440 }),
+                "civitai" => json!({ "site": "civitai.com" }),
+                "youtube" => json!({ "channel": "@example" }),
+                "twitch" => json!({ "channel": "example", "content": "live" }),
+                "bluesky" => {
+                    json!({ "mode": "feed", "feed_uri": "at://did:plc:abc/app.bsky.feed.generator/whats-hot" })
+                }
+                "mastodon" => {
+                    json!({ "instance": "https://mastodon.social", "mode": "tag", "tag": "rust" })
+                }
+                "lemmy" => json!({ "instance": "https://lemmy.world" }),
+                "piefed" => json!({ "instance": "https://piefed.social" }),
+                "wander" => json!({ "decks": ["blogs", "tech"], "samples": 1 }),
                 "huggingface" => json!({ "mode": "daily_papers" }),
                 _ => json!({}),
             };
@@ -849,6 +2351,10 @@ mod tests {
             pipeline.validate().expect("pipeline validates");
             assert_eq!(pipeline.output.content_mode, template.content_mode);
             assert_eq!(pipeline.supports_backfill(), template.supports_backfill);
+            let config = json!({ "pipeline": serde_json::to_value(&pipeline).expect("json") });
+            crate::adapters::pipeline::PipelineAdapter
+                .validate(&config)
+                .expect("adapter validation");
         }
         assert!(ids.contains("json"));
         assert!(ids.contains("rss"));
@@ -868,6 +2374,12 @@ mod tests {
     }
 
     #[test]
+    fn steam_and_civitai_templates_build() {
+        build_steam(&json!({"app_id": 440, "language": "en"})).expect("steam");
+        build_civitai(&json!({"site": "civitai.com", "limit": 10})).expect("civitai");
+    }
+
+    #[test]
     fn hackernews_template_builds_hydration_and_search() {
         let list = build_hackernews(&json!({ "list": "top" })).expect("list pipeline");
         assert!(
@@ -881,6 +2393,10 @@ mod tests {
             Step::Http(http) => http.url.contains("hn.algolia.com"),
             _ => false,
         }));
+        assert!(search.steps.iter().any(|step| matches!(
+            step,
+            Step::Filter(FilterStep { path: Some(path), .. }) if path == "hits"
+        )));
     }
 
     #[test]
