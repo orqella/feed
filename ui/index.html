@@ -363,9 +363,9 @@
             <div id="feed-source-examples" class="feed-examples"></div>
           </div>
           <label class="field">
-            <span>Connector <small class="muted">(advanced)</small></span>
+            <span>Pipeline template <small class="muted">(advanced)</small></span>
             <select id="feed-source-kind" required></select>
-            <small class="muted" id="feed-source-kind-help">The engine that fetches and normalizes this source.</small>
+            <small class="muted" id="feed-source-kind-help">Choose a template, then edit its fields or replace the generated pipeline JSON.</small>
           </label>
           <div id="feed-source-presets" class="feed-presets" hidden></div>
           <div class="feed-form-checks">
@@ -380,6 +380,17 @@
           </div>
           <p class="small muted feed-form-note">Uncheck automatic refresh to add the source paused. Manual refresh still works.</p>
           <div id="feed-source-fields" class="feed-form-fields"></div>
+          <details class="feed-pipeline-editor" id="feed-source-pipeline-editor">
+            <summary>Pipeline JSON <small class="muted">(advanced)</small></summary>
+            <p class="small muted">The pipeline is authoritative. Editing this JSON saves a custom pipeline; leave it untouched to keep using the template fields.</p>
+            <textarea id="feed-source-pipeline" class="mono" rows="14" spellcheck="false" placeholder="Generated from the selected template when you validate, trace, or save."></textarea>
+            <div class="row">
+              <button class="button ghost" type="button" id="feed-source-validate">Validate</button>
+              <button class="button ghost" type="button" id="feed-source-trace">Trace</button>
+              <button class="button ghost" type="button" id="feed-source-reload">Reload from template</button>
+            </div>
+            <pre class="feed-pipeline-output small mono" id="feed-source-pipeline-output" hidden></pre>
+          </details>
           <div class="feed-form-grid">
             <label class="field">
               <span>Name <small class="muted">(optional)</small></span>

@@ -33,6 +33,8 @@
     editSourceId: null,
     editChannelId: null,
     currentKind: null,
+    pipelineDirty: false,
+    customPipeline: false,
     presets: new Map(),
     channelPreviewTimer: null,
     impressionIds: new Set(),
@@ -2677,8 +2679,10 @@
   const applySourceExample = (example) => {
     if (!example) return;
     state.currentKind = example.kind;
+    state.customPipeline = false;
     populateConnectorSelect(example.kind);
     buildSourceFields(example.kind, example.config || {});
+    setPipelineEditor(null);
     const name = $("feed-source-name");
     if (name) name.value = example.name || "";
     const labels = $("feed-source-labels");
@@ -2752,7 +2756,9 @@
 
   const applySourcePreset = (preset) => {
     if (!state.currentKind) return;
+    state.customPipeline = false;
     buildSourceFields(state.currentKind, preset.config || {});
+    setPipelineEditor(null);
     const name = $("feed-source-name");
     if (name && preset.name) name.value = preset.name;
     const interval = $("feed-source-interval");
@@ -2916,6 +2922,105 @@
       }
     });
     return config;
+  };
+
+  const pipelineTextarea = () => $("feed-source-pipeline");
+  const pipelineOutput = () => $("feed-source-pipeline-output");
+  const showPipelineOutput = (value) => {
+    const output = pipelineOutput();
+    if (!output) return;
+    output.hidden = false;
+    output.textContent =
+      typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  };
+  const setPipelineEditor = (pipeline, { dirty = false, open = false } = {}) => {
+    const textarea = pipelineTextarea();
+    if (!textarea) return;
+    textarea.value = pipeline ? JSON.stringify(pipeline, null, 2) : "";
+    textarea.dataset.dirty = dirty ? "1" : "0";
+    state.pipelineDirty = dirty;
+    if (open) $("feed-source-pipeline-editor")?.setAttribute("open", "");
+    const output = pipelineOutput();
+    if (output) {
+      output.hidden = true;
+      output.textContent = "";
+    }
+  };
+  const templatePipeline = async () => {
+    const template = $("feed-source-kind")?.value;
+    if (!template) throw new Error("Choose a pipeline template first.");
+    const built = await api("POST", "/api/v1/sources/pipeline/build", {
+      template,
+      params: collectSourceConfig(),
+    });
+    setPipelineEditor(built.pipeline, { dirty: false });
+    return built.pipeline;
+  };
+  const editorPipeline = async ({ reload = false } = {}) => {
+    const textarea = pipelineTextarea();
+    const raw = String(textarea?.value || "").trim();
+    const dirty = textarea?.dataset.dirty === "1" || state.pipelineDirty;
+    if (!reload && raw && dirty) {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        throw new Error("Pipeline JSON is not valid JSON.");
+      }
+    }
+    return templatePipeline();
+  };
+  const validatePipelineEditor = async () => {
+    const status = $("feed-source-status");
+    try {
+      if (status) {
+        status.textContent = "Validating…";
+        status.dataset.tone = "";
+      }
+      const pipeline = await editorPipeline();
+      const result = await api("POST", "/api/v1/sources/pipeline/validate", {
+        pipeline,
+        template: state.pipelineDirty ? null : $("feed-source-kind")?.value || null,
+      });
+      showPipelineOutput(result);
+      if (status) {
+        status.textContent = "Pipeline is valid.";
+        status.dataset.tone = "good";
+      }
+    } catch (error) {
+      showPipelineOutput(errorMessage(error));
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+    }
+  };
+  const tracePipelineEditor = async () => {
+    const status = $("feed-source-status");
+    try {
+      if (status) {
+        status.textContent = "Tracing…";
+        status.dataset.tone = "";
+      }
+      const pipeline = await editorPipeline();
+      const trace = await api("POST", "/api/v1/sources/pipeline/trace", {
+        pipeline,
+        template: state.pipelineDirty ? null : $("feed-source-kind")?.value || null,
+        max_items: 3,
+      });
+      showPipelineOutput(trace);
+      if (status) {
+        status.textContent = trace.items?.length
+          ? `Trace returned ${trace.items.length} item(s).`
+          : "Trace completed with no items.";
+        status.dataset.tone = trace.items?.length ? "good" : "";
+      }
+    } catch (error) {
+      showPipelineOutput(errorMessage(error));
+      if (status) {
+        status.textContent = errorMessage(error);
+        status.dataset.tone = "bad";
+      }
+    }
   };
 
   const rememberModalFocus = () => {
@@ -3170,6 +3275,12 @@
     rememberModalFocus();
     state.editSourceId = duplicate ? null : source?.id || null;
     state.currentKind = source?.template || source?.kind || null;
+    state.customPipeline = Boolean(source && !source.template);
+    const sourcePipeline = duplicate ? null : source?.config?.pipeline || null;
+    setPipelineEditor(sourcePipeline, {
+      dirty: state.customPipeline,
+      open: state.customPipeline,
+    });
     const modal = $("feed-source-modal");
     if (!modal) return;
     setText(
@@ -3270,9 +3381,12 @@
       : $("feed-source-kind")?.value;
     if (!kind) return;
     const status = $("feed-source-status");
+    const custom = state.pipelineDirty || state.customPipeline;
     let config;
+    let saveKind = kind;
     try {
-      config = collectSourceConfig();
+      config = custom ? { pipeline: await editorPipeline() } : collectSourceConfig();
+      if (custom) saveKind = "pipeline";
     } catch (error) {
       if (status) {
         status.textContent = errorMessage(error);
@@ -3301,7 +3415,7 @@
       return;
     }
     const body = {
-      kind,
+      kind: saveKind,
       config,
       labels,
       enabled,
@@ -3350,9 +3464,11 @@
         status.textContent = "Testing…";
         status.dataset.tone = "";
       }
+      const custom = state.pipelineDirty || state.customPipeline;
+      const config = custom ? { pipeline: await editorPipeline() } : collectSourceConfig();
       const result = await api("POST", "/api/v1/sources/test", {
-        kind,
-        config: collectSourceConfig(),
+        kind: custom ? "pipeline" : kind,
+        config,
       });
       const sample = result?.items?.[0];
       if (status) {
@@ -5605,7 +5721,9 @@
 
     $("feed-source-kind")?.addEventListener("change", (event) => {
       state.currentKind = event.target.value;
+      state.customPipeline = false;
       buildSourceFields(state.currentKind, {});
+      setPipelineEditor(null);
       const interval = $("feed-source-interval");
       const kind = kindMeta(state.currentKind);
       if (interval && kind) interval.value = String(Math.max(1, Math.round(kind.default_interval_seconds / 60)));
@@ -5613,6 +5731,29 @@
       if (status) {
         status.textContent = "";
         status.dataset.tone = "";
+      }
+    });
+    $("feed-source-pipeline")?.addEventListener("input", () => {
+      state.pipelineDirty = true;
+      state.customPipeline = true;
+      $("feed-source-pipeline-editor")?.setAttribute("open", "");
+      const output = pipelineOutput();
+      if (output) output.hidden = true;
+    });
+    $("feed-source-validate")?.addEventListener("click", validatePipelineEditor);
+    $("feed-source-trace")?.addEventListener("click", tracePipelineEditor);
+    $("feed-source-reload")?.addEventListener("click", async () => {
+      try {
+        await templatePipeline();
+        state.pipelineDirty = false;
+        state.customPipeline = false;
+        const status = $("feed-source-status");
+        if (status) {
+          status.textContent = "Pipeline regenerated from template.";
+          status.dataset.tone = "good";
+        }
+      } catch (error) {
+        showPipelineOutput(errorMessage(error));
       }
     });
     $("feed-source-form")?.addEventListener("submit", saveSource);

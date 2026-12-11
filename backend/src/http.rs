@@ -128,6 +128,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/impressions", post(record_impressions))
         .route("/api/v1/sources", get(list_sources).post(create_source))
         .route("/api/v1/sources/test", post(test_source))
+        .route("/api/v1/sources/pipeline/build", post(build_pipeline))
         .route("/api/v1/sources/pipeline/validate", post(validate_pipeline))
         .route("/api/v1/sources/pipeline/trace", post(trace_pipeline))
         .route(
@@ -1048,6 +1049,42 @@ impl PipelineRequest {
             "content_mode": self.content_mode,
         })
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildPipelineRequest {
+    template: String,
+    #[serde(default)]
+    params: Value,
+}
+
+async fn build_pipeline(Json(body): Json<BuildPipelineRequest>) -> Result<Json<Value>, ApiError> {
+    let template = crate::pipeline::templates::template(&body.template)
+        .ok_or_else(|| ApiError::bad_request("unknown_template", "Unknown pipeline template."))?;
+    let pipeline = (template.build)(&body.params).map_err(|error| {
+        ApiError::bad_request("invalid_config", format!("invalid pipeline: {error}"))
+    })?;
+    pipeline.validate().map_err(|error| {
+        ApiError::bad_request("invalid_config", format!("invalid pipeline: {error}"))
+    })?;
+    let config = json!({
+        "pipeline": pipeline,
+        "template": body.template,
+        "params": body.params,
+    });
+    let adapter = crate::adapters::pipeline::PipelineAdapter;
+    let validated = adapter.validate(&config).map_err(api_error_from_adapter)?;
+    let content_mode = match crate::adapters::pipeline::source_content_mode(&config, &pipeline) {
+        crate::pipeline::schema::ContentMode::Media => "media",
+        crate::pipeline::schema::ContentMode::Article => "article",
+    };
+    Ok(Json(json!({
+        "pipeline": pipeline,
+        "template": body.template,
+        "content_mode": content_mode,
+        "supports_backfill": pipeline.supports_backfill(),
+        "host": validated.host,
+    })))
 }
 
 async fn validate_pipeline(Json(body): Json<PipelineRequest>) -> Result<Json<Value>, ApiError> {

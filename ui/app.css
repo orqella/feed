@@ -1201,6 +1201,37 @@ body.feed-resizing {
   color: var(--mint);
 }
 
+.feed-pipeline-editor {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  padding: 0.9rem;
+}
+
+.feed-pipeline-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+
+.feed-pipeline-editor textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  margin: 0.5rem 0;
+}
+
+.feed-pipeline-output {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 260px;
+  margin: 0.5rem 0 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
 .feed-modal-actions {
   align-items: center;
   gap: 10px;
