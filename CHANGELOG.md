@@ -2,6 +2,19 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.31.2 — 2026-12-13
+
+- **For You** and the Overview card now show stories while library totals
+  load in the background. Open a story or switch channels without waiting
+  for counts to finish.
+- Speed up local ranking on large libraries by looking up recent items and
+  their embeddings in feed order. The ranking rules are unchanged.
+- Calculate total and unread counts together, and keep counts for hidden
+  sources separate from the default view.
+
+On the first start after updating, Feed builds a local database index.
+No new permissions are required.
+
 ## 0.31.1 — 2026-12-13
 
 - Add **Copy link** to the feed item menu (right-click, long-press, or

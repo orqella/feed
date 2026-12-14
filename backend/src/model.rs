@@ -163,7 +163,8 @@ pub struct Counts {
 pub struct ItemListResponse {
     pub items: Vec<ItemSummary>,
     pub next_cursor: Option<String>,
-    pub counts: Counts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Counts>,
     pub generated_at: String,
 }
 
@@ -472,8 +473,10 @@ pub struct ChannelView {
     pub hidden: bool,
     pub views: Vec<ChannelViewFilter>,
     pub source_ids: Vec<String>,
-    pub unread_count: i64,
-    pub total_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<i64>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }

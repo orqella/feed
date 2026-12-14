@@ -1071,6 +1071,8 @@ pub async fn upsert_items(
 
 #[derive(Debug, Clone, Default)]
 pub struct ItemQuery {
+    /// The page can use the channel rail's totals instead of counting twice.
+    pub omit_counts: bool,
     pub channel: String,
     pub source: Option<String>,
     /// Optional explicit item ids, used to return a just-fetched batch without
@@ -1319,10 +1321,12 @@ pub async fn recent_embedding_vectors(
     pool: &SqlitePool,
     limit: i64,
 ) -> sqlx::Result<Vec<EmbeddingVector>> {
+    // Keep items first in SQLite's join order. Scanning embeddings first
+    // sorts every vector in the library before LIMIT can take effect.
     let rows = sqlx::query(
         "SELECT e.item_id, e.vector, e.dim
-         FROM embeddings e
-         JOIN items i ON i.id = e.item_id
+         FROM items i
+         CROSS JOIN embeddings e ON e.item_id = i.id
          ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC
          LIMIT ?",
     )
@@ -1626,13 +1630,16 @@ pub async fn list_items(
     };
     let items: Vec<ItemSummary> = rows.into_iter().map(ItemSummaryRow::into_summary).collect();
 
-    let total = count_items(pool, query, fts_enabled, Some("all")).await?;
-    let unread = count_items(pool, query, fts_enabled, Some("unread")).await?;
+    let counts = if query.omit_counts {
+        None
+    } else {
+        Some(item_counts(pool, query, fts_enabled).await?)
+    };
 
     Ok(ItemListResponse {
         items,
         next_cursor,
-        counts: Counts { unread, total },
+        counts,
         generated_at: now_rfc3339(),
     })
 }
@@ -2168,25 +2175,26 @@ fn apply_filters(
     }
 }
 
-pub async fn count_items(
+pub async fn item_counts(
     pool: &SqlitePool,
     query: &ItemQuery,
     fts_enabled: bool,
-    state_override: Option<&str>,
-) -> sqlx::Result<i64> {
+) -> sqlx::Result<Counts> {
     let mut adjusted = query.clone();
-    if let Some(state) = state_override {
-        adjusted.state = state.to_string();
-    }
+    adjusted.state = "all".to_string();
     let effective_sort = effective_sort(query);
+    // Count both in one pass. A group is unread if any visible copy is unread.
     let mut builder = QueryBuilder::<Sqlite>::new(
-        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FROM items i
+        "SELECT COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)),
+                COUNT(DISTINCT COALESCE(i.dedupe_key, i.id)) FILTER (WHERE st.read_at IS NULL)
+         FROM items i
          JOIN sources s ON s.id = i.source_id
          LEFT JOIN item_state st ON st.item_id = i.id
          WHERE 1 = 1",
     );
     apply_filters(&mut builder, &adjusted, effective_sort, fts_enabled, None);
-    builder.build_query_scalar::<i64>().fetch_one(pool).await
+    let (total, unread) = builder.build_query_as().fetch_one(pool).await?;
+    Ok(Counts { unread, total })
 }
 
 fn encode_cursor(sort: &str, row: &ItemSummaryRow) -> Option<String> {
@@ -3152,7 +3160,7 @@ mod tests {
         };
         let page = list_items(&pool, &query, false).await.unwrap();
         assert_eq!(page.items.len(), 1);
-        assert_eq!(page.counts.total, 1);
+        assert_eq!(page.counts.unwrap().total, 1);
 
         let detail = get_item(&pool, &page.items[0].id)
             .await
@@ -3174,6 +3182,8 @@ mod tests {
         .expect("state");
         assert!(state.read);
         assert!(state.saved);
+        let counts = item_counts(&pool, &query, false).await.unwrap();
+        assert_eq!((counts.total, counts.unread), (1, 1));
 
         let saved_query = ItemQuery {
             channel: "saved".to_string(),
@@ -3184,6 +3194,7 @@ mod tests {
         };
         let saved = list_items(&pool, &saved_query, false).await.unwrap();
         assert_eq!(saved.items.len(), 1);
+        assert_eq!(saved.counts.unwrap().unread, 0);
 
         let generation = content_generation(&pool).await.unwrap();
         let rank_before = rank_generation(&pool).await.unwrap();

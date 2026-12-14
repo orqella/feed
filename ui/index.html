@@ -43,12 +43,12 @@
           <button class="feed-rail-toggle" type="button" id="feed-sources-toggle" aria-expanded="false" aria-controls="feed-source-list">
             <span class="feed-rail-chevron" aria-hidden="true">›</span>
             <span class="eyebrow">Sources</span>
-            <span class="feed-rail-count" id="feed-sources-count">0</span>
+            <span class="feed-rail-count" id="feed-sources-count">—</span>
           </button>
           <button class="icon-button" type="button" id="feed-add-source" aria-label="Add source or folder" aria-haspopup="menu" aria-expanded="false">+</button>
         </div>
         <div class="feed-source-list" id="feed-source-list" hidden>
-          <p class="small muted feed-rail-empty">No sources yet.</p>
+          <p class="small muted feed-rail-empty">Loading sources…</p>
         </div>
       </div>
 
@@ -59,7 +59,7 @@
         </label>
         <div class="row feed-rail-actions">
           <button class="button ghost" type="button" id="feed-refresh">Refresh</button>
-          <button class="button ghost feed-auto-refresh" type="button" id="feed-auto-refresh" aria-pressed="true" title="Automatic source refresh is on">Auto: on</button>
+          <button class="button ghost feed-auto-refresh" type="button" id="feed-auto-refresh" disabled>Auto: —</button>
           <button class="button ghost feed-rail-config" type="button" id="feed-manage" aria-label="Configure Feed" title="Configure Feed">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <circle cx="12" cy="12" r="3"></circle>
@@ -107,7 +107,9 @@
         </div>
       </div>
 
-      <div class="feed-list" id="feed-list" tabindex="-1" aria-live="polite" aria-busy="false"></div>
+      <div class="feed-list" id="feed-list" tabindex="-1" aria-live="polite" aria-busy="true">
+        <p class="small muted">Loading stories…</p>
+      </div>
 
       <div class="feed-load">
         <button class="button ghost" type="button" id="feed-load-more" hidden>Load more</button>

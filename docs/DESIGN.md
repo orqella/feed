@@ -358,6 +358,7 @@ CREATE TABLE items (
 );
 
 CREATE INDEX items_published_idx ON items (published_at DESC);
+CREATE INDEX items_recent_idx    ON items (COALESCE(published_at, fetched_at) DESC, id DESC);
 CREATE INDEX items_source_idx    ON items (source_id, published_at DESC);
 CREATE INDEX items_canonical_idx ON items (canonical_url);
 CREATE INDEX items_dedupe_idx    ON items (dedupe_key);
@@ -714,7 +715,9 @@ For a channel, the SQL query applies hard filters:
 - optional unread-only.
 
 The candidate set is capped at 5,000 items (most recent first) before ranking.
-At 50k items this is a few milliseconds of indexed work.
+Migration 0015 indexes the feed's effective timestamp and id. The recent
+embedding lookup walks items in that order and stops after the requested
+number of matches instead of sorting every stored vector.
 
 ### 8.3 Features
 
@@ -932,6 +935,10 @@ Responses are JSON; errors use:
 - `q` — full-text query.
 - `cursor` — opaque base64 `(published_at, id)` cursor.
 - `limit` — capped at 100 (default 30).
+- `include_counts` — defaults to `true`. With `false`, skip the library
+  aggregation and omit `counts`; items, ordering and cursor are unchanged.
+  `GET /api/v1/channels` accepts the same flag to omit `total_count` and
+  `unread_count` from each channel while retaining its filters and views.
 - `include_read` — boolean; overrides `state` for channel previews.
 - `max_age_hours` — optional override.
 
@@ -1031,6 +1038,13 @@ output data only, never request headers, credentials, or module tokens.
 ## 10. UI
 
 ### 10.1 Layout
+
+On entry, load preferences and metadata together. Once visibility and media
+preferences are known, request the first For You page and the navigation
+rail without counts, alongside source and status requests. Populate badges
+from the counted channel response in place. A delayed count must not replace
+the list, move focus, or undo a channel switch. The overview card also
+renders stories independently of library statistics.
 
 Desktop:
 

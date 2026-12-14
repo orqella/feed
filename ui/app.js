@@ -9,18 +9,20 @@
     meta: null,
     status: null,
     sources: [],
+    sourcesLoaded: false,
     folders: [],
     credentials: [],
     channels: [],
     items: [],
     cursor: null,
-    counts: { unread: 0, total: 0 },
+    counts: {},
     channel: "for-you",
     channelViewId: null,
     source: null,
     search: "",
     loading: false,
     loadToken: 0,
+    channelToken: 0,
     openToken: 0,
     relatedToken: 0,
     aiTimer: null,
@@ -283,14 +285,15 @@
     return "Channel";
   };
 
-  const channelTotal = (channel) => channel?.total_count ?? 0;
+  const channelTotal = (channel) => channel?.total_count;
 
   const channelIsRanked = () =>
     Boolean(
       state.meta?.features?.recommendations &&
         !state.search &&
         !state.source &&
-        channelMeta()?.sort === "recommended"
+        (channelMeta()?.sort === "recommended" ||
+          (!channelMeta() && ["for-you", "today"].includes(state.channel)))
     );
 
   const updateModeChip = () => {
@@ -426,6 +429,7 @@
   const updateAutoRefreshButton = () => {
     const button = $("feed-auto-refresh");
     if (!button) return;
+    button.disabled = false;
     const enabled = state.status?.scheduler?.auto_refresh !== false;
     button.textContent = enabled ? "Auto: on" : "Auto: off";
     button.dataset.off = String(!enabled);
@@ -630,6 +634,7 @@
       api("GET", "/api/v1/credentials").catch(() => ({ credentials: [] })),
     ]);
     state.sources = Array.isArray(payload?.sources) ? payload.sources : [];
+    state.sourcesLoaded = true;
     state.folders = Array.isArray(folderPayload?.folders) ? folderPayload.folders : [];
     state.credentials = Array.isArray(credentialPayload?.credentials)
       ? credentialPayload.credentials
@@ -653,14 +658,23 @@
       state.channel = "all";
     }
     renderSources();
-    renderManageSources();
-    renderManageCredentials();
-    renderManageChannels();
+    if (state.manageOpen) {
+      renderManageSources();
+      renderManageCredentials();
+      renderManageChannels();
+    }
     updateCounts();
+    if (!state.loading && state.meta) {
+      if (!state.items.length) renderList();
+      else updateLoadMoreVisibility();
+    }
   };
 
-  const loadChannels = async () => {
-    const payload = await api("GET", withVisibility("/api/v1/channels"));
+  const loadChannels = async ({ progressive = false } = {}) => {
+    const token = ++state.channelToken;
+    const path = "/api/v1/channels";
+    const payload = await api("GET", withVisibility(progressive ? `${path}?include_counts=false` : path));
+    if (token !== state.channelToken) return;
     state.channels = Array.isArray(payload?.channels) ? payload.channels : [];
     const current = state.channels.find((channel) => channel.id === state.channel);
     if (current?.hidden && !state.showHiddenSources) {
@@ -668,7 +682,7 @@
       state.channelViewId = null;
       state.source = null;
     }
-    if (!state.channels.some((channel) => channel.id === state.channel)) {
+    if (state.channel !== "all" && !current) {
       state.channel = "for-you";
       state.channelViewId = null;
     } else if (
@@ -680,9 +694,23 @@
       state.channelViewId = null;
     }
     renderChannels();
-    renderManageChannels();
+    if (state.manageOpen) renderManageChannels();
     updateHeader();
     updateCounts();
+    // Older sidecars already sent totals. Otherwise fill badges in place so
+    // a slow count can't replace a focused button or change the current view.
+    if (!progressive || !state.channels.some((c) => c.total_count == null)) return;
+    const full = await api("GET", withVisibility(path));
+    if (token !== state.channelToken) return;
+    const byId = new Map(full.channels.map((channel) => [channel.id, channel]));
+    for (const channel of state.channels) {
+      const counted = byId.get(channel.id);
+      if (!counted) continue;
+      channel.total_count = counted.total_count;
+      channel.unread_count = counted.unread_count;
+    }
+    updateCounts();
+    if (state.manageOpen) renderManageChannels();
   };
 
   const switchChannel = (id) => {
@@ -706,9 +734,9 @@
       state.channels.length
         ? state.channels
         : [
-            { id: "for-you", name: "For You", builtin: true, total_count: 0 },
-            { id: "today", name: "Today", builtin: true, total_count: 0 },
-            { id: "saved", name: "Saved", builtin: true, total_count: 0 },
+            { id: "for-you", name: "For You", builtin: true },
+            { id: "today", name: "Today", builtin: true },
+            { id: "saved", name: "Saved", builtin: true },
           ]
     ).filter((channel) => !channel.hidden || state.showHiddenSources);
 
@@ -1575,6 +1603,7 @@
     const list = $("feed-list");
     const empty = $("feed-empty");
     if (!list) return;
+    if (!state.items.length && !state.sourcesLoaded) return;
     list.replaceChildren();
 
     if (!state.items.length) {
@@ -1840,9 +1869,9 @@
     }
   };
 
-  const loadItems = async ({ reset = false, append = false } = {}) => {
+  const loadItems = async ({ reset = false, append = false, deferCounts = false } = {}) => {
     const token = ++state.loadToken;
-    await loadMediaPrefix();
+    const media = loadMediaPrefix();
     if (reset) {
       state.openToken += 1;
       state.items = [];
@@ -1865,6 +1894,7 @@
     params.set("state", "all");
     params.set("sort", "new");
     params.set("limit", "30");
+    if (deferCounts) params.set("include_counts", "false");
     if (state.source) params.set("source", state.source);
     if (state.search) params.set("q", state.search);
     if (state.channelViewId) params.set("view", state.channelViewId);
@@ -1872,7 +1902,10 @@
     if (append && state.cursor) params.set("cursor", state.cursor);
 
     try {
-      const payload = await api("GET", `/api/v1/items?${params.toString()}`);
+      const [payload] = await Promise.all([
+        api("GET", `/api/v1/items?${params.toString()}`),
+        media,
+      ]);
       if (token !== state.loadToken) return;
       if (append) {
         state.items = state.items.concat(payload.items || []);
@@ -1880,7 +1913,7 @@
         state.items = payload.items || [];
       }
       state.cursor = payload.next_cursor || null;
-      state.counts = payload.counts || { unread: 0, total: 0 };
+      state.counts = payload.counts || {};
       clearError();
       renderList();
       updateHeader();
@@ -2009,7 +2042,7 @@
   const adjustSavedCount = (delta) => {
     if (!delta) return;
     const savedChannel = channelMeta("saved");
-    if (savedChannel) {
+    if (savedChannel?.total_count != null) {
       savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) + delta);
     }
     if (state.status?.storage) {
@@ -2022,14 +2055,14 @@
 
   const adjustRemovedCounts = (item) => {
     if (!item) return;
-    state.counts.total = Math.max(0, (state.counts.total || 0) - 1);
+    if (state.counts.total != null) state.counts.total = Math.max(0, state.counts.total - 1);
     const active = channelMeta();
-    if (active) {
+    if (active?.total_count != null) {
       active.total_count = Math.max(0, (active.total_count || 0) - 1);
     }
     if (item.state?.saved && active?.id !== "saved") {
       const savedChannel = channelMeta("saved");
-      if (savedChannel) {
+      if (savedChannel?.total_count != null) {
         savedChannel.total_count = Math.max(0, (savedChannel.total_count || 0) - 1);
       }
     }
@@ -5091,13 +5124,17 @@
     });
     $("feed-error-retry")?.addEventListener("click", async () => {
       clearError();
-      await Promise.all([
-        loadMeta(),
-        loadSources(),
-        loadChannels(),
-        loadItems({ reset: true }),
-        loadStatus(),
-      ]);
+      if (!state.meta) return startPage();
+      try {
+        await Promise.all([
+          loadSources(),
+          loadChannels(),
+          loadItems({ reset: true }),
+          loadStatus(),
+        ]);
+      } catch (error) {
+        showError(error);
+      }
     });
 
     const search = $("feed-search");
@@ -5504,13 +5541,10 @@
     showError(error);
   };
 
-  window.orqella.ready(async (context) => {
-    state.context = context;
-    wireEvents();
+  const startPage = async () => {
     try {
-      await loadMeta();
       await Promise.all([
-        loadMediaPrefix(),
+        loadMeta(),
         loadRailWidth(),
         loadReaderWidth(),
         loadShowHiddenSources(),
@@ -5518,14 +5552,32 @@
         loadSourcesExpanded(),
         loadCollapsedFolders(),
       ]);
-      await Promise.all([loadSources(), loadStatus()]);
-      await loadChannels();
-      await loadRankStatus();
-      await loadItems({ reset: true });
+      // For You needs preferences, not the source catalog or library totals.
+      // Keep the list usable if a supplemental request fails.
+      renderChannels();
+      const items = loadItems({ reset: true, deferCounts: true });
+      const firstLoad = state.loadToken;
+      const sidebarError = async (error) => {
+        await items;
+        if (!state.sourcesLoaded && !state.items.length) setText("feed-list", "");
+        showError(error);
+      };
+      loadChannels({ progressive: true }).catch(sidebarError);
+      loadSources().catch(sidebarError);
+      loadStatus();
+      await items;
       const linked = new URLSearchParams(window.location.search).get("item");
-      if (linked) openItem(linked, { forceReader: true });
+      if (linked && firstLoad === state.loadToken && !state.manageOpen && !state.selected) {
+        openItem(linked, { forceReader: true });
+      }
     } catch (error) {
       handleOffline(error);
     }
+  };
+
+  window.orqella.ready((context) => {
+    state.context = context;
+    wireEvents();
+    return startPage();
   });
 })();

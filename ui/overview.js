@@ -82,16 +82,21 @@
           .call("storage.get", { key: "feed.show_hidden_sources" })
           .catch(() => false)) === true;
       const visibility = showHidden ? "&include_hidden_sources=true" : "";
-      const [status, payload] = await Promise.all([
-        window.orqella.call("backend.request", {
-          method: "GET",
-          path: `/api/v1/status${showHidden ? "?include_hidden_sources=true" : ""}`,
-        }),
-        window.orqella.call("backend.request", {
-          method: "GET",
-          path: `/api/v1/items?channel=for-you&state=all&sort=new&limit=3${visibility}`,
-        }),
-      ]);
+      const statusRequest = window.orqella.call("backend.request", {
+        method: "GET",
+        path: `/api/v1/status${showHidden ? "?include_hidden_sources=true" : ""}`,
+      }).catch(() => null);
+      const payload = await window.orqella.call("backend.request", {
+        method: "GET",
+        path: `/api/v1/items?channel=for-you&state=all&sort=new&limit=3&include_counts=false${visibility}`,
+      });
+      renderItems(Array.isArray(payload?.items) ? payload.items : []);
+      const status = await statusRequest;
+      if (!status) {
+        setBadge("Ready", "ok");
+        setText("feed-ov-note", "Counts unavailable");
+        return;
+      }
       const storage = status.storage || {};
       const sources = storage.sources ?? 0;
       setBadge(sources > 0 ? "Ready" : "Setup", sources > 0 ? "ok" : "wait");
@@ -99,7 +104,6 @@
       setText("feed-ov-items", String(storage.items ?? 0));
       setText("feed-ov-saved", String(storage.saved ?? 0));
       setText("feed-ov-note", storage.fts5 ? "FTS5 · local only" : "Local only");
-      renderItems(Array.isArray(payload?.items) ? payload.items : []);
     } catch (error) {
       setBadge("Offline", "offline");
       setText("feed-ov-sources", "—");

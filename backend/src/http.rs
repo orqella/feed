@@ -1194,18 +1194,44 @@ struct VisibilityParams {
     include_hidden_sources: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ChannelListParams {
+    include_hidden_sources: Option<bool>,
+    include_counts: Option<bool>,
+}
+
+// Rail, editor and ranked pages can share totals only for the same scope.
+fn channel_count_key(
+    row: &crate::model::ChannelRow,
+    view: Option<&str>,
+    include_hidden_sources: bool,
+) -> String {
+    format!(
+        "channel:{}:{}:{}:{include_hidden_sources}",
+        row.id,
+        row.updated_at,
+        view.unwrap_or_default()
+    )
+}
+
 async fn list_channels(
     State(state): State<AppState>,
-    Query(params): Query<VisibilityParams>,
+    Query(params): Query<ChannelListParams>,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
     Ok(Json(ChannelsResponse {
-        channels: channel_views(&state, params.include_hidden_sources.unwrap_or(false)).await?,
+        channels: channel_views(
+            &state,
+            params.include_hidden_sources.unwrap_or(false),
+            params.include_counts.unwrap_or(true),
+        )
+        .await?,
     }))
 }
 
 async fn channel_views(
     state: &AppState,
     include_hidden_sources: bool,
+    include_counts: bool,
 ) -> Result<Vec<ChannelView>, ApiError> {
     let generation = repo::content_generation(&state.pool)
         .await
@@ -1222,8 +1248,10 @@ async fn channel_views(
             sort = "recommended".to_string();
             filter = Some(for_you_filter());
         }
-        if id == "today" && state.config.recommendations {
-            sort = "recommended".to_string();
+        if id == "today" {
+            if state.config.recommendations {
+                sort = "recommended".to_string();
+            }
             filter = Some(today_filter());
         }
         let query = repo::ItemQuery {
@@ -1239,16 +1267,11 @@ async fn channel_views(
             include_hidden_sources,
             ..repo::ItemQuery::default()
         };
-        let counts = cached_channel_counts(
-            state,
-            format!("builtin:{id}:{generation}:{include_hidden_sources}"),
-            query,
-        )
-        .await?;
-        let unread = if id == "saved" {
-            counts.total
+        let counts = if include_counts {
+            let key = format!("builtin:{id}:{include_hidden_sources}:{generation}");
+            Some(cached_channel_counts(state, key, query).await?)
         } else {
-            counts.unread
+            None
         };
         views.push(ChannelView {
             id: id.to_string(),
@@ -1261,8 +1284,10 @@ async fn channel_views(
             hidden: false,
             views: Vec::new(),
             source_ids: Vec::new(),
-            unread_count: unread,
-            total_count: counts.total,
+            unread_count: counts
+                .as_ref()
+                .map(|c| if id == "saved" { c.total } else { c.unread }),
+            total_count: counts.map(|c| c.total),
             created_at: None,
             updated_at: None,
         });
@@ -1275,12 +1300,13 @@ async fn channel_views(
         let source_ids = repo::channel_source_ids(&state.pool, &row.id)
             .await
             .map_err(|error| ApiError::internal("channels_unavailable", error))?;
-        let query = channel_query(&row, &source_ids, "all", include_hidden_sources);
-        let key = format!(
-            "channel:{}:{}:{}:{}",
-            row.id, row.updated_at, generation, include_hidden_sources
-        );
-        let counts = cached_channel_counts(state, key, query).await?;
+        let counts = if include_counts {
+            let query = channel_query(&row, &source_ids, "all", include_hidden_sources);
+            let key = channel_count_key(&row, None, include_hidden_sources);
+            Some(cached_channel_counts(state, format!("{key}:{generation}"), query).await?)
+        } else {
+            None
+        };
         let filter = row.filter();
         let enabled = row.enabled();
         let hidden = row.hidden();
@@ -1296,8 +1322,8 @@ async fn channel_views(
             hidden,
             views: channel_views,
             source_ids,
-            unread_count: counts.unread,
-            total_count: counts.total,
+            unread_count: counts.as_ref().map(|c| c.unread),
+            total_count: counts.map(|c| c.total),
             created_at: Some(row.created_at),
             updated_at: Some(row.updated_at),
         });
@@ -1343,15 +1369,9 @@ async fn cached_channel_counts(
             return Ok(counts.clone());
         }
     }
-    let total = repo::count_items(&state.pool, &query, state.fts_enabled, Some("all"))
+    let counts = repo::item_counts(&state.pool, &query, state.fts_enabled)
         .await
         .map_err(|error| ApiError::internal("channel_counts_unavailable", error))?;
-    let mut unread_query = query;
-    unread_query.state = "unread".to_string();
-    let unread = repo::count_items(&state.pool, &unread_query, state.fts_enabled, None)
-        .await
-        .map_err(|error| ApiError::internal("channel_counts_unavailable", error))?;
-    let counts = Counts { unread, total };
     let mut cache = state.channel_counts.lock().await;
     cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
     cache.insert(key, (Instant::now(), counts.clone()));
@@ -1538,12 +1558,8 @@ async fn insert_channel(
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-    let counts = cached_channel_counts(
-        state,
-        format!("channel:{}:{}:{}", row.id, row.updated_at, generation),
-        query,
-    )
-    .await?;
+    let key = channel_count_key(&row, None, false);
+    let counts = cached_channel_counts(state, format!("{key}:{generation}"), query).await?;
     let filter = row.filter();
     let enabled = row.enabled();
     let hidden = row.hidden();
@@ -1559,8 +1575,8 @@ async fn insert_channel(
         hidden,
         views: channel_views,
         source_ids,
-        unread_count: counts.unread,
-        total_count: counts.total,
+        unread_count: Some(counts.unread),
+        total_count: Some(counts.total),
         created_at: Some(row.created_at),
         updated_at: Some(row.updated_at),
     })
@@ -1649,12 +1665,8 @@ async fn update_channel(
     let generation = repo::content_generation(&state.pool)
         .await
         .map_err(|error| ApiError::internal("channel_unavailable", error))?;
-    let counts = cached_channel_counts(
-        &state,
-        format!("channel:{}:{}:{}", row.id, row.updated_at, generation),
-        query,
-    )
-    .await?;
+    let key = channel_count_key(&row, None, false);
+    let counts = cached_channel_counts(&state, format!("{key}:{generation}"), query).await?;
     let filter = row.filter();
     let enabled = row.enabled();
     let hidden = row.hidden();
@@ -1670,8 +1682,8 @@ async fn update_channel(
         hidden,
         views: channel_views,
         source_ids,
-        unread_count: counts.unread,
-        total_count: counts.total,
+        unread_count: Some(counts.unread),
+        total_count: Some(counts.total),
         created_at: Some(row.created_at),
         updated_at: Some(row.updated_at),
     }))
@@ -1709,7 +1721,8 @@ async fn reorder_channels(
         .await
         .map_err(|error| ApiError::internal("channel_reorder_failed", error))?;
     Ok(Json(ChannelsResponse {
-        channels: channel_views(&state, params.include_hidden_sources.unwrap_or(false)).await?,
+        channels: channel_views(&state, params.include_hidden_sources.unwrap_or(false), true)
+            .await?,
     }))
 }
 
@@ -1738,15 +1751,10 @@ async fn preview_channel(
         channel_sources: source_ids,
         ..repo::ItemQuery::default()
     };
-    let total = repo::count_items(&state.pool, &query, state.fts_enabled, Some("all"))
+    let counts = repo::item_counts(&state.pool, &query, state.fts_enabled)
         .await
         .map_err(|error| ApiError::internal("channel_preview_failed", error))?;
-    let mut unread_query = query;
-    unread_query.state = "unread".to_string();
-    let unread = repo::count_items(&state.pool, &unread_query, state.fts_enabled, None)
-        .await
-        .map_err(|error| ApiError::internal("channel_preview_failed", error))?;
-    Ok(Json(Counts { unread, total }))
+    Ok(Json(counts))
 }
 
 #[derive(Serialize)]
@@ -1874,11 +1882,10 @@ async fn resolve_channel_query(
                 .map(|value| !value.labels.is_empty())
                 .unwrap_or(false);
         if simple_counts {
-            count_key = Some(format!(
-                "channel:{}:{}:{}",
-                row.id,
-                row.updated_at,
-                view.as_deref().unwrap_or("")
+            count_key = Some(channel_count_key(
+                &row,
+                view.as_deref(),
+                include_hidden_sources,
             ));
         }
         sort = row.sort;
@@ -1906,6 +1913,7 @@ async fn resolve_channel_query(
 
     Ok(ChannelQuerySpec {
         query: repo::ItemQuery {
+            omit_counts: false,
             channel,
             source,
             ids: Vec::new(),
@@ -2092,21 +2100,25 @@ async fn ranked_list_response(
     } else {
         None
     };
-    let count_key = spec.count_key.clone().unwrap_or_else(|| {
-        format!(
-            "rank-count:{}",
-            rank_cache_key(
-                &spec.query,
-                spec.explicit_sources,
-                learned_events,
-                interactions,
-                generation,
-                spec.query.include_hidden_sources
+    let counts = if spec.query.omit_counts {
+        None
+    } else {
+        let count_key = spec.count_key.clone().unwrap_or_else(|| {
+            format!(
+                "rank-count:{}",
+                rank_cache_key(
+                    &spec.query,
+                    spec.explicit_sources,
+                    learned_events,
+                    interactions,
+                    generation,
+                    spec.query.include_hidden_sources
+                )
             )
-        )
-    });
-    let count_key = format!("{count_key}:{generation}");
-    let counts = cached_channel_counts(state, count_key, spec.query.clone()).await?;
+        });
+        let count_key = format!("{count_key}:{generation}");
+        Some(cached_channel_counts(state, count_key, spec.query.clone()).await?)
+    };
     Ok(ItemListResponse {
         items,
         next_cursor,
@@ -2174,6 +2186,7 @@ async fn get_item_related(
 
 #[derive(Debug, Deserialize)]
 struct ItemsParams {
+    include_counts: Option<bool>,
     #[serde(default)]
     channel: Option<String>,
     #[serde(default)]
@@ -2207,7 +2220,7 @@ async fn list_items(
         }
         .to_string()
     });
-    let spec = resolve_channel_query(
+    let mut spec = resolve_channel_query(
         &state,
         ChannelQueryInput {
             channel_id,
@@ -2222,6 +2235,7 @@ async fn list_items(
         },
     )
     .await?;
+    spec.query.omit_counts = params.include_counts == Some(false);
     if spec.ranked {
         return Ok(Json(ranked_list_response(&state, &spec).await?));
     }
@@ -2429,19 +2443,14 @@ async fn fetch_more_items(
             },
         )
         .await?;
-        let mut count_query = spec.query.clone();
-        count_query.ids.clear();
-        count_query.limit = 1;
-        let total = repo::count_items(&state.pool, &count_query, state.fts_enabled, Some("all"))
-            .await
-            .map_err(|error| ApiError::internal("items_unavailable", error))?;
-        count_query.state = "unread".to_string();
-        let unread = repo::count_items(&state.pool, &count_query, state.fts_enabled, None)
-            .await
-            .map_err(|error| ApiError::internal("items_unavailable", error))?;
-        counts = Some(json!({ "unread": unread, "total": total }));
+        counts = Some(
+            repo::item_counts(&state.pool, &spec.query, state.fts_enabled)
+                .await
+                .map_err(|error| ApiError::internal("items_unavailable", error))?,
+        );
         for chunk in new_ids.chunks(100) {
             let mut query = spec.query.clone();
+            query.omit_counts = true;
             query.ids = chunk.to_vec();
             query.limit = chunk.len() as i64;
             let page = repo::list_items(&state.pool, &query, state.fts_enabled)
@@ -3266,7 +3275,7 @@ async fn mcp_state(
     let sources = repo::source_views(&state.pool)
         .await
         .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
-    let channels = channel_views(&state, true).await?;
+    let channels = channel_views(&state, true, true).await?;
     let folders = repo::list_folders(&state.pool)
         .await
         .map_err(|error| ApiError::internal("mcp_state_unavailable", error))?;
@@ -5417,7 +5426,23 @@ mod tests {
     }
     #[tokio::test]
     async fn channel_list_has_one_normal_all_channel() {
-        let app = router(test_state().await);
+        let state = test_state().await;
+        let app = router(state.clone());
+        let (name, value) = token_header();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/channels?include_counts=false")
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let fast: Value = serde_json::from_slice(&body).unwrap();
+        assert!(state.channel_counts.lock().await.is_empty());
         let (name, value) = token_header();
         let response = app
             .oneshot(
@@ -5433,6 +5458,13 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let channels: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let channels = channels["channels"].as_array().unwrap();
+        let mut metadata = channels.clone();
+        for channel in &mut metadata {
+            let row = channel.as_object_mut().unwrap();
+            assert_eq!(row.remove("total_count"), Some(json!(0)));
+            assert_eq!(row.remove("unread_count"), Some(json!(0)));
+        }
+        assert_eq!(fast["channels"], json!(metadata));
         assert!(channels.iter().all(|channel| channel["id"] != "all"));
         let all: Vec<_> = channels
             .iter()
@@ -5512,21 +5544,34 @@ mod tests {
         .unwrap();
 
         let app = router(state.clone());
-        let (name, value) = token_header();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/items?channel=for-you&state=all&limit=10")
-                    .header(name, value)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(page["items"][0]["title"], "Fresh item");
+        for channel in ["for-you", "all"] {
+            let mut pages = Vec::new();
+            for suffix in ["&include_counts=false", ""] {
+                let (name, value) = token_header();
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!(
+                                "/api/v1/items?channel={channel}&state=all&limit=1{suffix}"
+                            ))
+                            .header(name, value)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                pages.push(serde_json::from_slice::<Value>(&body).unwrap());
+            }
+            assert!(pages[0].get("counts").is_none());
+            assert_eq!(pages[1]["counts"], json!({"total": 2, "unread": 2}));
+            assert_eq!(pages[0]["items"][0]["title"], "Fresh item");
+            assert_eq!(pages[0]["items"], pages[1]["items"]);
+            assert!(pages[0]["next_cursor"].is_string());
+            assert_eq!(pages[0]["next_cursor"], pages[1]["next_cursor"]);
+        }
     }
 
     #[tokio::test]

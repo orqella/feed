@@ -23,6 +23,8 @@ M1, M2, M3, and M4 are implemented in this repository:
 - [x] Reader UI, source management, health panel, keyboard actions, overview card.
 - [x] Recommendation interaction log (the ranker itself is Phase 4).
 - [x] Channel CRUD, filters, preview counts, rail, and 30s count cache (M4 step 1).
+- [x] First page and overview independent of library counts; indexed recent
+  items and embedding lookup, with channel totals filled in after navigation.
 - [x] M2/M3 polish: backfill, content warnings, presets, error classification,
   Steam RSS fallback.
 - [x] Deterministic ranking v1: 5k candidates, freshness/engagement/affinity,
@@ -401,6 +403,8 @@ If the goal is a usable private reader quickly:
 - Leave the module running for 48 hours; check for leaks, duplicate items,
   rate-limit errors, and DB growth.
 - Phone at 390 px; desktop at 1440 px; both built-in light and dark themes.
+- On a large library, delay status and channel totals, then switch channels
+  before they finish. Check first story paint and that the selection sticks.
 - Stop the sidecar and confirm the page/overview degrade gracefully.
 - Restore a backup on a clean install.
 

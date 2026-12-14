@@ -118,6 +118,10 @@ format, auth rules, and rate-limit guidance, see
 
 ## Channels, ranking, and learning
 
+Feed shows the first **For You** stories as soon as they’re ranked. On large
+libraries, counts may briefly show a dash while they load in the background.
+You can open stories or switch channels during that time.
+
 A channel is a saved view, not a folder. **For You** and **Today** are built-in;
 **Saved** is a built-in shortcut above the Sources rail. **All** is seeded as a
 normal editable channel with every enabled source. User channels add source
