@@ -183,8 +183,8 @@ single binary; no runtime toolchain is required.
    or a custom channel. Channels are saved views; their editor chooses source
    membership and filters. All can be customized or deleted like any channel.
 6. Open an item to read it. Link-only items open their original page directly;
-   right-click or long-press items for save, hide, feedback, reader mode, or
-   the original page.
+   right-click or long-press items for save, hide, feedback, reader mode, the
+   original page, or copying the link.
 
 Nothing is fetched until you add a source. The page remains usable when the
 sidecar is stopped.

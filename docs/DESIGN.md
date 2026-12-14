@@ -1076,8 +1076,9 @@ items plus source, item, and saved counts.
   deletes every source in the folder subtree and their items/saved state.
   Unchecked, sources and child folders move up one level.
 - Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
-  this, Reader mode/Feed view, and Open original. The same menu opens from the
-  reader pane. These actions are no longer duplicated in the reader header.
+  this, Reader mode/Feed view, Open original, and Copy link. The same menu
+  opens from the reader pane. These actions are no longer duplicated in the
+  reader header.
 - Right-click or long-press a custom channel for **Configure…**. The
   empty-state action for a custom channel opens the same editor with the
   source picker focused, rather than the new-source form.

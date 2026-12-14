@@ -2,6 +2,13 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.31.1 — 2026-12-13
+
+- Add **Copy link** to the feed item menu (right-click, long-press, or
+  Shift+F10), including the reader pane. It copies the same safe original URL
+  that **Open original** opens and confirms with a toast; it is disabled for
+  items without an external link.
+
 ## 0.31.0 — 2026-12-11
 
 - Replace the hardcoded Twitch/YouTube credential providers with reusable

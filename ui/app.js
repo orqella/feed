@@ -1121,6 +1121,8 @@
     }
     const open = $("feed-item-menu-open");
     if (open) open.disabled = !safeLink(item.url);
+    const copy = $("feed-item-menu-copy");
+    if (copy) copy.disabled = !safeLink(item.url);
     menu.hidden = false;
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
@@ -2169,6 +2171,22 @@
     const autoReadSeconds = Number(state.meta?.features?.auto_read_seconds ?? 5);
     if (!item.state?.read && autoReadSeconds > 0) markRead(item.id, true);
     return true;
+  };
+
+  const copyItemLink = async (item) => {
+    const href = safeLink(item?.url);
+    if (!href) {
+      if (item) showToast("No external URL for this item", "bad");
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(href);
+      showToast("Link copied");
+      return true;
+    } catch {
+      showToast("Could not copy the link", "bad");
+      return false;
+    }
   };
 
   const openItem = async (id, { forceReader = false, summary = null } = {}) => {
@@ -5171,6 +5189,12 @@
       }
       if (item) recordInteraction(item.id, "open_original", "menu");
       openExternalUrl(href);
+    });
+    $("feed-item-menu-copy")?.addEventListener("click", async () => {
+      const item = itemById(state.itemMenuId);
+      const detail = state.selected?.id === item?.id ? state.selected : item;
+      closeItemMenu({ restoreFocus: false });
+      await copyItemLink(detail || item);
     });
     $("feed-item-menu")?.addEventListener("focusout", (event) => {
       const menu = $("feed-item-menu");
