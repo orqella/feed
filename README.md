@@ -188,7 +188,8 @@ single binary; no runtime toolchain is required.
    membership and filters. All can be customized or deleted like any channel.
 6. Open an item to read it. Link-only items open their original page directly;
    right-click or long-press items for save, hide, feedback, reader mode, the
-   original page, or copying the link.
+   original page, or copying the link. If your browser blocks automatic
+   copying, touch and hold the selected link and choose **Copy**.
 
 Nothing is fetched until you add a source. The page remains usable when the
 sidecar is stopped.

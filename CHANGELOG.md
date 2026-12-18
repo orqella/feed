@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## Unreleased
+
+- **Copy link** now falls back to copying selected text in sandboxed web apps.
+  If the browser blocks both methods, the link stays selected for manual copy.
+
 ## 0.31.2 — 2026-12-13
 
 - **For You** and the Overview card now show stories while library totals

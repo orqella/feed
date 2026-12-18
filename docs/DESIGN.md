@@ -1092,7 +1092,9 @@ items plus source, item, and saved counts.
 - Right-click or long-press a feed item for Save/Unsave, Hide, More/Less like
   this, Reader mode/Feed view, Open original, and Copy link. The same menu
   opens from the reader pane. These actions are no longer duplicated in the
-  reader header.
+  reader header. **Copy link** uses the validated original URL. If the
+  browser blocks clipboard writes and selection copy, leave the link selected
+  in a read-only field for system Copy. Never request clipboard read access.
 - Right-click or long-press a custom channel for **Configure…**. The
   empty-state action for a custom channel opens the same editor with the
   source picker focused, rather than the new-source form.

@@ -1692,6 +1692,12 @@ body.feed-resizing {
   font-size: 0.72rem;
 }
 
+#feed-copy-url {
+  font-size: 1rem;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .feed-about p {
   margin: 0 0 8px;
 }

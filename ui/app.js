@@ -2206,7 +2206,7 @@
     return true;
   };
 
-  const copyItemLink = async (item) => {
+  const copyItemLink = async (item, returnFocus) => {
     const href = safeLink(item?.url);
     if (!href) {
       if (item) showToast("No external URL for this item", "bad");
@@ -2217,7 +2217,25 @@
       showToast("Link copied");
       return true;
     } catch {
-      showToast("Could not copy the link", "bad");
+      // A sandboxed Home Screen page can expose the Clipboard API but
+      // refuse the write. Try a selection copy while the tap is still live.
+      const field = $("feed-copy-url");
+      $("feed-toast").hidden = true;
+      state.modalReturnFocus = returnFocus;
+      field.value = href;
+      $("feed-copy-modal").hidden = false;
+      field.focus({ preventScroll: true });
+      field.select();
+      field.setSelectionRange(0, href.length);
+      try {
+        if (document.execCommand("copy")) {
+          closeModal("feed-copy-modal");
+          showToast("Link copied");
+          return true;
+        }
+      } catch {
+        // Keep the exact URL selected for the system Copy menu.
+      }
       return false;
     }
   };
@@ -5230,12 +5248,15 @@
     $("feed-item-menu-copy")?.addEventListener("click", async () => {
       const item = itemById(state.itemMenuId);
       const detail = state.selected?.id === item?.id ? state.selected : item;
-      closeItemMenu({ restoreFocus: false });
-      await copyItemLink(detail || item);
+      const returnFocus = state.itemMenuReturnFocus;
+      closeItemMenu();
+      await copyItemLink(detail?.url ? detail : item, returnFocus);
     });
+    // Tapping a button in Safari can blur the previous item with no
+    // relatedTarget before click fires. Outside taps close via pointerdown.
     $("feed-item-menu")?.addEventListener("focusout", (event) => {
       const menu = $("feed-item-menu");
-      if (menu && !menu.contains(event.relatedTarget)) {
+      if (menu && event.relatedTarget && !menu.contains(event.relatedTarget)) {
         closeItemMenu({ restoreFocus: false });
       }
     });
