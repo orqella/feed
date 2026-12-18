@@ -2,7 +2,7 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
-## Unreleased
+## 0.31.3 — 2026-12-18
 
 - **Copy link** now falls back to copying selected text in sandboxed web apps.
   If the browser blocks both methods, the link stays selected for manual copy.
