@@ -41,4 +41,7 @@ Add this to module.toml before publishing:
 platform = "$platform"
 url = "$base/$artifact"
 sha256 = "$digest"
+
+After committing the artifact hashes, run scripts/sign-release.sh with
+an ML-DSA-65 capable Orqella CLI and commit ORQELLA_SIGNATURE.json.
 EOF

@@ -170,7 +170,7 @@ From a checkout:
 orqella module dev ./feed
 ```
 
-Release artifacts, signing, and the clean-machine checklist are in
+Release artifacts, ML-DSA-65 signing, and the clean-machine checklist are in
 [`docs/RELEASE.md`](docs/RELEASE.md). The current sidecar is Rust and ships as a
 single binary; no runtime toolchain is required.
 

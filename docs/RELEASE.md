@@ -42,7 +42,11 @@ template only if the manifest has no released artifacts yet.
 
 ## Sign and publish
 
-Commit all release files first, then sign the committed tree:
+Use an ML-DSA-65 capable Orqella CLI. The release script requires signature
+schema 2. Verify the new `ml-dsa-65:` fingerprint independently before
+publishing, and upgrade receivers before switching the publisher. Existing
+Ed25519 trust does not carry over. Commit all release files first, then sign
+the committed tree:
 
 ```bash
 # Exports HEAD, signs it, and copies the signature back. Running `module sign`

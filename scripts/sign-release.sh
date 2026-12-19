@@ -29,12 +29,16 @@ git archive HEAD | tar -x -C "$work"
   cd "$work"
   orqella module sign .
 )
-cp "$work/ORQELLA_SIGNATURE.json" ORQELLA_SIGNATURE.json
-
-digest="$(python3 - <<'EOF'
+digest="$(python3 - "$work/ORQELLA_SIGNATURE.json" <<'EOF'
 import json
-print(json.load(open("ORQELLA_SIGNATURE.json"))["digest"])
+import sys
+with open(sys.argv[1]) as source:
+    signature = json.load(source)
+if signature["schema"] != 2 or signature["algorithm"] != "ml-dsa-65":
+    sys.exit("Use an ML-DSA-65 capable Orqella CLI to sign new releases")
+print(signature["digest"], signature["fingerprint"])
 EOF
 )"
+cp "$work/ORQELLA_SIGNATURE.json" ORQELLA_SIGNATURE.json
 printf 'signed HEAD (%s)\n' "$digest"
 printf 'commit ORQELLA_SIGNATURE.json to publish this signature\n'

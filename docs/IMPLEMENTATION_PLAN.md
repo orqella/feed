@@ -350,7 +350,7 @@ This is the first version worth using daily.
 ### Acceptance
 
 - Fresh Linux install works from the signed artifact with no toolchain
-  (release workflow, package script, signing, and docs are ready; publishing
+  (release workflow, package script, ML-DSA-65 signing, and docs are ready; publishing
   the five hosted artifacts is the remaining external step).
 - macOS and Windows artifacts have CI build coverage; manual startup and any
   code-signing caveats still need a release run.
