@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.31.4 — 2026-12-19
+
+- Feed now uses the ML-DSA-65 module publisher. Install Core 0.26.0
+  first, then verify the new publisher and review permissions.
+
 ## 0.31.3 — 2026-12-18
 
 - **Copy link** now falls back to copying selected text in sandboxed web apps.
