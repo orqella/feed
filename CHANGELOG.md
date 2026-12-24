@@ -2,6 +2,11 @@
 
 Feed uses semantic-ish versions while it is in the pre-1.0 module phase.
 
+## 0.31.5
+
+- Subscribe from a feed URL or try the offline example before connecting a
+  source. A failed refresh now has a separate message from an empty inbox.
+
 ## 0.31.4 — 2026-12-19
 
 - Feed now uses the ML-DSA-65 module publisher. Install Core 0.26.0
