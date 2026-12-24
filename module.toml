@@ -1,7 +1,7 @@
 schema = 1
 id = "feed"
 name = "Feed"
-version = "0.31.4"
+version = "0.31.5"
 api_version = "1"
 description = "A local-first feed reader and personal recommender for free public sources."
 entry = "ui/index.html"
@@ -30,28 +30,28 @@ sandbox = false
 
 [[backend.artifacts]]
 platform = "linux-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.31.4/feed-server-linux-x86_64"
-sha256 = "5acda58ddd690a24ea4dec6d928a8b69d791523d20e4e4e51e4f0a5dc5df6a35"
+url = "https://github.com/orqella/feed/releases/download/v0.31.5/feed-server-linux-x86_64"
+sha256 = "2c0f2b3a2f065b49004c7e3ee4d8c77f4af8b6b7de7bc8893e0a3f12e4d50cac"
 
 [[backend.artifacts]]
 platform = "linux-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.31.4/feed-server-linux-aarch64"
-sha256 = "babcab3a0b8f34eb54d490557b6b8178b8affd3207794fc91e943798d64ba621"
+url = "https://github.com/orqella/feed/releases/download/v0.31.5/feed-server-linux-aarch64"
+sha256 = "4859c558da43935bbd6ac825000026cdc2a4878b80f2aa71c74942f24085ce3f"
 
 [[backend.artifacts]]
 platform = "macos-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.31.4/feed-server-macos-x86_64"
-sha256 = "c1a9ed308968656f849e686634aa8fb202fcf9dc4a57101b57e08e8438ca63f8"
+url = "https://github.com/orqella/feed/releases/download/v0.31.5/feed-server-macos-x86_64"
+sha256 = "c03f1404968786c847ea50538f11c7ba6a1ebfd8409c7e4e0cb247bc78abfa5e"
 
 [[backend.artifacts]]
 platform = "macos-aarch64"
-url = "https://github.com/orqella/feed/releases/download/v0.31.4/feed-server-macos-aarch64"
-sha256 = "76507a18b29f456fdafbae2fedabac39c3e3abb814f9c98ec9d36f7bdf4cf7dd"
+url = "https://github.com/orqella/feed/releases/download/v0.31.5/feed-server-macos-aarch64"
+sha256 = "c849392759d102aa1e8c19069c4db7d5f11e82d46cd6ef752cbe3204ffc4c90a"
 
 [[backend.artifacts]]
 platform = "windows-x86_64"
-url = "https://github.com/orqella/feed/releases/download/v0.31.4/feed-server-windows-x86_64.exe"
-sha256 = "3438275780534d36868f979a989b0c8a59f00fc452c7c1b5b31799d41aab84d4"
+url = "https://github.com/orqella/feed/releases/download/v0.31.5/feed-server-windows-x86_64.exe"
+sha256 = "d5d12625135c286de0179eb2b1a255bc25e67f1ad0c23f2cd721d99ef426b04c"
 
 [[config.fields]]
 key = "default_refresh_minutes"
