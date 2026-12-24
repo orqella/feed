@@ -784,7 +784,11 @@ button {
 .feed-banner {
   margin: 22px 24px;
   padding: 22px;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
+#feed-url { box-sizing: border-box; width: 100%; min-width: 0; margin: 6px 0; }
+#feed-subscribe button, #feed-url { min-height: 44px; }
 
 .feed-empty h2,
 .feed-banner h2 {

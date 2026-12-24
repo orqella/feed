@@ -1599,6 +1599,38 @@
     }
   };
 
+  async function subscribe(event) {
+    event.preventDefault();
+    const submit = event.currentTarget.querySelector("[type=submit]");
+    const field = $("feed-url");
+    if (submit.disabled || state.context?.paused || state.sources.length) return;
+    const url = safeLink(field.value.trim());
+    if (!url) return setText("feed-subscribe-status", "Use a public HTTP or HTTPS feed address without sign-in details.");
+    submit.disabled = field.disabled = true;
+    setText("feed-subscribe-status", "Adding subscription…");
+    let accepted = false;
+    try {
+      const result = await api("POST", "/api/v1/sources", {
+        kind: "rss", name: new URL(url).hostname, config: { url },
+      });
+      if (!result?.id) throw new Error();
+      accepted = true;
+      field.value = "";
+      setText("feed-subscribe-status", "Subscribed. Checking saved sources…");
+      await loadSources();
+      showToast("Subscribed. Items appear after the first scheduled refresh.");
+      await loadItems({ reset: true });
+    } catch {
+      setText("feed-subscribe-status", accepted
+        ? "Subscribed. Refresh the list to see the saved source."
+        : "Subscription unconfirmed. Check Manage sources before trying again.");
+      await loadSources().catch(() => {});
+    } finally {
+      field.disabled = false;
+      submit.disabled = !!state.context?.paused;
+    }
+  }
+
   const renderList = () => {
     const list = $("feed-list");
     const empty = $("feed-empty");
@@ -1611,13 +1643,15 @@
       const selectedSource = state.source
         ? state.sources.find((source) => source.id === state.source)
         : null;
+      $("feed-subscribe").hidden = state.sources.length > 0;
       if (!state.sources.length) {
         setText("feed-empty-eyebrow", "Get started");
         setText("feed-empty-title", "Add your first source");
         setText(
           "feed-empty-text",
-          "Feed reads public APIs and RSS feeds, keeps everything in one local SQLite file, and never asks for an account."
+          "No sources yet. Use RSS, Atom or JSON Feed. No AI or MCP access needed."
         );
+        setText("feed-fetch-scope", `Subscribe lets ${state.context?.node?.name || "this computer"} regularly fetch this address and save items locally. The site sees its network address. Use public links without secrets.`);
       } else if (selectedSource?.hidden && !state.showHiddenSources) {
         setText("feed-empty-eyebrow", "Hidden source");
         setText("feed-empty-title", selectedSource.name);
@@ -1647,9 +1681,13 @@
         setText("feed-empty-eyebrow", "Search");
         setText("feed-empty-title", "No matching items");
         setText("feed-empty-text", "Try a different word, or clear the search to see the full channel.");
+      } else if (selectedSource ? selectedSource.last_error : state.sources.some(s => s.enabled && !s.hidden && s.last_error)) {
+        setText("feed-empty-eyebrow", "Check sources");
+        setText("feed-empty-title", "Source failed");
+        setText("feed-empty-text", "Open Manage sources to see the error and check the address before refreshing.");
       } else {
         setText("feed-empty-eyebrow", "All clear");
-        setText("feed-empty-title", "Nothing here yet");
+        setText("feed-empty-title", "No new items");
         setText(
           "feed-empty-text",
           "New items will appear as sources refresh. Use Load more to check the sources behind this view now."
@@ -1670,7 +1708,7 @@
         addSource.hidden =
           hiddenSource ||
           Boolean(customChannel && !activeChannel?.filter?.explicit_sources);
-        addSource.textContent = customChannel ? "Add sources" : "Add source";
+        addSource.textContent = customChannel ? "Add sources" : state.sources.length ? "Add source" : "Advanced source editor";
       }
       const manage = $("feed-empty-manage");
       if (manage) manage.hidden = customChannel;
@@ -4972,6 +5010,12 @@
       if (state.manageOpen) closeReader();
       else openManage();
     });
+    $("feed-subscribe").addEventListener("submit", subscribe);
+    $("feed-example").addEventListener("click", event => {
+      const sample = $("feed-sample");
+      sample.hidden = !sample.hidden;
+      event.currentTarget.setAttribute("aria-expanded", String(!sample.hidden));
+    });
     $("feed-empty-add")?.addEventListener("click", () => {
       const channel = channelMeta();
       if (channel && !channel.builtin) {
@@ -5598,6 +5642,12 @@
 
   window.orqella.ready((context) => {
     state.context = context;
+    window.orqella.onContext?.(next => {
+      const resumed = state.context?.paused && !next.paused;
+      state.context = next;
+      $("feed-subscribe").querySelector("[type=submit]").disabled = !!next.paused || $("feed-url").disabled;
+      if (resumed) loadSources().catch(showError);
+    });
     wireEvents();
     return startPage();
   });

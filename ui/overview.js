@@ -99,6 +99,8 @@
       }
       const storage = status.storage || {};
       const sources = storage.sources ?? 0;
+      const empty = document.querySelector(".feed-ov-empty");
+      if (empty) empty.textContent = sources ? "No new items. Open Feed to check source status." : "No sources. Open Feed to paste a feed URL.";
       setBadge(sources > 0 ? "Ready" : "Setup", sources > 0 ? "ok" : "wait");
       setText("feed-ov-sources", String(sources));
       setText("feed-ov-items", String(storage.items ?? 0));

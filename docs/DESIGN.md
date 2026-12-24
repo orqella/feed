@@ -81,8 +81,10 @@ place; release packaging and polish are the remaining major phase.
 
 ### 3.1 Sources
 
-A source is one configured ingestion endpoint. The user adds it from a form
-generated from pipeline-template metadata.
+A source is one configured ingestion endpoint. The empty reader offers a public
+RSS, Atom or JSON Feed URL first. Its example is offline. Subscribe sends one
+request using the existing RSS template and starts scheduled fetching. Other
+sources use the editor generated from pipeline-template metadata.
 
 Examples:
 
